@@ -57,8 +57,7 @@ func (s EnrichmentJobStatus) IsTerminal() bool {
 type EnrichmentJobBookStatus string
 
 const (
-	// EnrichmentJobBookStatusPending indicates the worker has not yet
-	// reached this book.
+	// EnrichmentJobBookStatusPending indicates no outcome was recorded.
 	EnrichmentJobBookStatusPending EnrichmentJobBookStatus = "pending"
 	// EnrichmentJobBookStatusSucceeded indicates the per-book enrichment
 	// call returned without error.

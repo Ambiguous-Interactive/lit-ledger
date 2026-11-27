@@ -337,14 +337,45 @@ func (r *EnrichmentJobsRepository) MarkJobCompleted(
 	query := r.db.Dialect().RewritePlaceholders(
 		`UPDATE enrichment_jobs
 		    SET status=?, finished_at=?, last_error=?
-		  WHERE id=?`)
+		  WHERE id=? AND status=?`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; values are still bound as parameters
-	if _, err := r.db.Writer().ExecContext(ctx, query,
-		string(status), finishedAt, errVal, jobID,
-	); err != nil {
+	result, err := r.db.Writer().ExecContext(ctx, query, string(status), finishedAt, errVal, jobID, string(current))
+	if err != nil {
 		return fmt.Errorf("enrichment repo: mark job completed: %w", err)
 	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("enrichment repo: mark completed rows affected: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("enrichment repo: job %d is no longer %s", jobID, current)
+	}
 	return nil
+}
+
+// MarkJobAuditIncomplete records an unconfirmed per-book write or cancellation
+// sweep. Pending rows remain available for inspection. A cancellation
+// already written by the API keeps its status and finish time.
+func (r *EnrichmentJobsRepository) MarkJobAuditIncomplete(ctx context.Context, jobID int64, cancelled bool, reason string) (models.EnrichmentJobStatus, error) {
+	query := r.db.Dialect().RewritePlaceholders(
+		`UPDATE enrichment_jobs
+		    SET status=CASE
+		            WHEN status IN ('failed','cancelled') THEN status
+		            WHEN ? THEN 'cancelled'
+		            ELSE 'failed' END,
+		        finished_at=COALESCE(finished_at, ?), last_error=?
+		  WHERE id=? AND (status IN ('running','cancelled') OR (status='failed' AND last_error=?))
+		  RETURNING status`)
+	var status models.EnrichmentJobStatus
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; values are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx, query, cancelled, models.Now(), reason, jobID, reason).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("enrichment repo: record incomplete audit: %w", err)
+	}
+	return status, nil
 }
 
 // CancelJob flips a queued or running job to 'cancelled'. Already-terminal
@@ -360,10 +391,18 @@ func (r *EnrichmentJobsRepository) CancelJob(ctx context.Context, jobID int64) e
 	}
 	finishedAt := models.Now()
 	query := r.db.Dialect().RewritePlaceholders(
-		`UPDATE enrichment_jobs SET status='cancelled', finished_at=? WHERE id=?`)
+		`UPDATE enrichment_jobs SET status='cancelled', finished_at=? WHERE id=? AND status IN ('queued','running')`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; values are still bound as parameters
-	if _, err := r.db.Writer().ExecContext(ctx, query, finishedAt, jobID); err != nil {
+	result, err := r.db.Writer().ExecContext(ctx, query, finishedAt, jobID)
+	if err != nil {
 		return fmt.Errorf("enrichment repo: cancel job: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("enrichment repo: cancel job rows affected: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("enrichment repo: job %d is no longer queued or running", jobID)
 	}
 	return nil
 }

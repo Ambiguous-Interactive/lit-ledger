@@ -47,6 +47,78 @@ func TestEnrichmentJobsRepositoryContract(t *testing.T) {
 	})
 }
 
+func runEnrichmentJobIncompleteAuditContract(t *testing.T, database *DB) {
+	t.Helper()
+	repo := NewEnrichmentJobsRepository(database)
+	if _, err := repo.MarkJobAuditIncomplete(t.Context(), -1, false, "incomplete book audit"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("MarkJobAuditIncomplete missing job: %v, want ErrNotFound", err)
+	}
+	for _, tc := range []struct {
+		name             string
+		requestCancelled bool
+		alreadyCancelled bool
+		wantStatus       models.EnrichmentJobStatus
+	}{
+		{name: "running", wantStatus: models.EnrichmentJobStatusFailed},
+		{name: "shutdown", requestCancelled: true, wantStatus: models.EnrichmentJobStatusCancelled},
+		{name: "cancelled by API", alreadyCancelled: true, wantStatus: models.EnrichmentJobStatusCancelled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			job := &models.EnrichmentJob{Filter: models.EnrichmentFilter{TitleContains: enrichmentJobsContractMarker + " incomplete-audit"}}
+			if err := repo.CreateJob(ctx, job, []int64{7001, 7002}); err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.MarkRunning(ctx, job.ID); err != nil {
+				t.Fatal(err)
+			}
+			const skipReason = "select an edition manually"
+			if err := repo.MarkBookProcessed(ctx, job.ID, 7001, models.EnrichmentJobBookStatusSkipped, skipReason); err != nil {
+				t.Fatal(err)
+			}
+			if tc.alreadyCancelled {
+				if err := repo.CancelJob(ctx, job.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := repo.GetJob(ctx, job.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			finishedAt := before.FinishedAt
+			const reason = "incomplete book audit"
+			cancelledCtx, cancel := context.WithCancel(ctx)
+			cancel()
+			if _, err := repo.MarkJobAuditIncomplete(cancelledCtx, job.ID, tc.requestCancelled, reason); !errors.Is(err, context.Canceled) {
+				t.Fatalf("MarkJobAuditIncomplete cancelled context: %v, want context.Canceled", err)
+			}
+			for range 2 {
+				status, err := repo.MarkJobAuditIncomplete(ctx, job.ID, tc.requestCancelled, reason)
+				if err != nil || status != tc.wantStatus {
+					t.Fatalf("MarkJobAuditIncomplete = %q, %v, want %q", status, err, tc.wantStatus)
+				}
+				after, err := repo.GetJob(ctx, job.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if after.FinishedAt == nil || (finishedAt != nil && *after.FinishedAt != *finishedAt) ||
+					after.LastError == nil || *after.LastError != reason || after.ProcessedBooks != 1 {
+					t.Fatalf("finalized job = %+v, want original finish time and counters with audit error", after)
+				}
+				finishedAt = after.FinishedAt
+			}
+			rows, _, err := repo.ListJobBooks(ctx, job.ID, 10, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 2 || rows[0].Status != models.EnrichmentJobBookStatusSkipped ||
+				rows[0].Error == nil || *rows[0].Error != skipReason || rows[1].Status != models.EnrichmentJobBookStatusPending {
+				t.Fatalf("audit rows = %+v, want the original skip and one pending book", rows)
+			}
+		})
+	}
+}
+
 // cleanEnrichmentJobsContractTables removes every contract-tagged row this
 // slice might have written. enrichment_job_books.job_id is ON DELETE
 // CASCADE on the parent FK, so deleting the parent rows by filter_json
@@ -738,6 +810,10 @@ func runEnrichmentJobsRepositoryContract(t *testing.T, database *DB) {
 	if err := repo.MarkJobCompleted(ctx, raceLossJob.ID, models.EnrichmentJobStatusCompleted, nil); err != nil {
 		t.Fatalf("MarkJobCompleted(race-loss cleanup) returned error: %v", err)
 	}
+
+	t.Run("incomplete audit", func(t *testing.T) {
+		runEnrichmentJobIncompleteAuditContract(t, database)
+	})
 
 	// --- MarkBookProcessed ----------------------------------------------
 

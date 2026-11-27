@@ -365,6 +365,10 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Retry bulk metadata audit writes without rerunning enrichment. If the
+  outcome cannot be confirmed, the job reports the audit failure and keeps
+  pending books available for inspection before a retry.
+
 - Bulk metadata enrichment asks for manual review when verified sources return unrelated titles for one ISBN, or when a matching ISBN points to a substantially different title and publication year from the catalog.
 
 - Dialogs keep keyboard focus inside when their form controls are disabled during a request.

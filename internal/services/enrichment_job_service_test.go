@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -151,6 +150,26 @@ func (f *fakeEnrichmentRepo) MarkJobCompleted(_ context.Context, jobID int64, st
 		}
 	}
 	return nil
+}
+
+func (f *fakeEnrichmentRepo) MarkJobAuditIncomplete(_ context.Context, jobID int64, cancelled bool, reason string) (models.EnrichmentJobStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	job, ok := f.jobs[jobID]
+	if !ok {
+		return "", db.ErrNotFound
+	}
+	if cancelled || job.Status == models.EnrichmentJobStatusCancelled {
+		job.Status = models.EnrichmentJobStatusCancelled
+	} else {
+		job.Status = models.EnrichmentJobStatusFailed
+	}
+	if job.FinishedAt == nil {
+		now := models.Now()
+		job.FinishedAt = &now
+	}
+	job.LastError = &reason
+	return job.Status, nil
 }
 
 func (f *fakeEnrichmentRepo) GetActiveJob(_ context.Context) (*models.EnrichmentJob, error) {
@@ -579,52 +598,54 @@ func TestEnrichmentJobService_StartRepairsOrphans(t *testing.T) {
 
 func TestEnrichmentJobService_CancelObservedBetweenBooks(t *testing.T) {
 	t.Parallel()
-	var ctr atomic.Int32
-	enricher := &fakeBookEnricher{fn: func(int64) error {
-		ctr.Add(1)
-		// Slow each book down so cancellation has a chance to land
-		// between books in the worker loop.
-		time.Sleep(30 * time.Millisecond)
-		return nil
-	}}
-	svc, repo := newTestEnrichmentService(t, []int64{1, 2, 3, 4, 5, 6, 7, 8}, enricher)
-	if err := svc.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	t.Cleanup(func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = svc.Stop(stopCtx)
-	})
-
-	id, _, err := svc.Enqueue(context.Background(), EnqueueRequest{Filter: models.EnrichmentFilter{}})
-	if err != nil {
-		t.Fatalf("Enqueue: %v", err)
-	}
-	// Wait until the worker actually starts so the cancel goes through the
-	// in-flight code path rather than queued state.
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		if ctr.Load() > 0 {
-			break
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		allowEnrichment := sync.OnceFunc(func() { close(release) })
+		enricher := &fakeBookEnricher{fn: func(int64) error {
+			<-release
+			return nil
+		}}
+		bookIDs := []int64{1, 2, 3}
+		svc, repo := newTestEnrichmentService(t, bookIDs, enricher)
+		svc.workerLimit = 1
+		if err := svc.Start(t.Context()); err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if err := svc.Cancel(context.Background(), id); err != nil {
-		t.Fatalf("Cancel: %v", err)
-	}
-	deadline = time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		j, _ := repo.GetJob(context.Background(), id)
-		if j != nil && j.Status == models.EnrichmentJobStatusCancelled {
-			if j.ProcessedBooks >= int(8) {
-				t.Errorf("expected fewer than 8 processed, got %d", j.ProcessedBooks)
+		defer func() {
+			allowEnrichment()
+			if err := svc.Stop(t.Context()); err != nil {
+				t.Error(err)
 			}
-			return
+		}()
+		id, _, err := svc.Enqueue(t.Context(), EnqueueRequest{})
+		if err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatalf("job did not reach cancelled state")
+		synctest.Wait()
+		if calls := enricher.callCount(); calls != 1 {
+			t.Fatalf("in-flight enrichment calls = %d, want 1", calls)
+		}
+		if err := svc.Cancel(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
+
+		// Let the cancellation watcher see the persisted status before the
+		// first book releases the only worker slot.
+		time.Sleep(svc.cancelCheck)
+		synctest.Wait()
+		allowEnrichment()
+		synctest.Wait()
+		if calls := enricher.callCount(); calls != 1 {
+			t.Errorf("total enrichment calls = %d, want 1", calls)
+		}
+		job, err := repo.GetJob(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if job.Status != models.EnrichmentJobStatusCancelled || job.ProcessedBooks != len(bookIDs) || job.SucceededBooks != 1 {
+			t.Errorf("job = %+v, want cancelled with one success and %d audited books", job, len(bookIDs))
+		}
+	})
 }
 
 func TestEnrichmentJobService_StopMidJobMarksAuditRows(t *testing.T) {

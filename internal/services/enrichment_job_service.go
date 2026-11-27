@@ -34,6 +34,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wallstop/lit-ledger/internal/db"
@@ -64,6 +65,8 @@ const defaultEnrichmentPollInterval = 30 * time.Second
 // cancellation indefinitely. The value is conservative — most enrichment
 // calls finish in <2s, so the practical observation latency is one book.
 const defaultCancellationCheckInterval = 1 * time.Second
+
+const enrichmentAuditTimeout = 5 * time.Second
 
 // enrichmentBookEnricher is the minimal surface EnrichmentJobService needs
 // from EnrichmentService. Defining it here lets tests inject a fake without
@@ -99,6 +102,7 @@ type enrichmentRepoIface interface {
 	MarkRunning(ctx context.Context, jobID int64) error
 	MarkBookProcessed(ctx context.Context, jobID, bookID int64, status models.EnrichmentJobBookStatus, errStr string) error
 	MarkJobCompleted(ctx context.Context, jobID int64, status models.EnrichmentJobStatus, lastErr *string) error
+	MarkJobAuditIncomplete(ctx context.Context, jobID int64, cancelled bool, reason string) (models.EnrichmentJobStatus, error)
 	MarkRemainingSkipped(ctx context.Context, jobID int64) (int, error)
 	GetActiveJob(ctx context.Context) (*models.EnrichmentJob, error)
 	GetActiveJobForLibraries(ctx context.Context, libraryIDs []int64) (*models.EnrichmentJob, error)
@@ -795,53 +799,115 @@ func (s *EnrichmentJobService) runOnePending() error {
 		return fmt.Errorf("list pending: %w", err)
 	}
 
-	cancelled := s.runJob(ctx, job.ID, pending, policy)
-
-	// Audit-write context: derive from Background, not from the worker
-	// ctx that may have been cancelled by Stop. Without this, any
-	// in-flight MarkBookProcessed / MarkJobCompleted calls would fail
-	// with the cancellation error and leave the per-book audit rows
-	// permanently `pending` — exactly the inconsistency the operator
-	// view of cancellations is meant to surface. A 5s deadline keeps
-	// shutdown bounded.
-	auditCtx, auditCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer auditCancel()
-
-	// Bulk-mark-skipped runs after wg.Wait() returns: at this point no
-	// per-book goroutine is racing the per-row state, so the bulk
-	// UPDATE is unambiguous (vs the prior per-id loop that could race
-	// with workers still completing).
-	if cancelled {
-		if _, err := s.repo.MarkRemainingSkipped(auditCtx, job.ID); err != nil {
-			s.logger.Info("enrichment job service: mark remaining skipped",
-				"jobID", job.ID,
-				"error", err)
-		}
+	cancelled, auditFailures := s.runJob(ctx, job.ID, pending, policy)
+	if auditFailures > 0 {
+		reason := fmt.Sprintf("Unconfirmed book audit outcomes: %d. Check pending books for applied metadata before choosing which books to retry.", auditFailures)
+		return s.finishIncompleteAudit(ctx, job.ID, cancelled, reason)
 	}
+
+	auditCtx, auditCancel := context.WithTimeout(context.WithoutCancel(ctx), enrichmentAuditTimeout)
+	defer auditCancel()
 
 	final := models.EnrichmentJobStatusCompleted
 	if cancelled {
 		final = models.EnrichmentJobStatusCancelled
+		// Keep the job eligible for restart repair until its pending rows
+		// are swept or the incomplete audit is recorded.
+		status, sweepErr := s.skipRemainingOnCancellation(auditCtx, job.ID)
+		if sweepErr != nil {
+			if status.IsTerminal() {
+				s.publishStatus(job.ID, string(status))
+			}
+			return sweepErr
+		}
 	}
-	if err := s.repo.MarkJobCompleted(auditCtx, job.ID, final, nil); err != nil {
-		// Cancellation may have already been recorded by the API path;
-		// in that case MarkJobCompleted returns a transition error which
-		// we log but don't surface.
-		s.logger.Info("enrichment job service: mark completed",
-			"jobID", job.ID,
-			"finalStatus", final,
-			"error", err)
+	// Leave time for readback if the write times out without returning its outcome.
+	deadline, _ := auditCtx.Deadline()
+	writeCtx, cancelWrite := context.WithDeadline(auditCtx, deadline.Add(-time.Second))
+	writeErr := s.repo.MarkJobCompleted(writeCtx, job.ID, final, nil)
+	cancelWrite()
+	if writeErr != nil {
+		// The write may have committed, or API cancellation may have won the race.
+		current, readErr := s.repo.GetJob(auditCtx, job.ID)
+		if readErr != nil || current == nil ||
+			(current.Status != final && current.Status != models.EnrichmentJobStatusCancelled) {
+			return fmt.Errorf("mark job completed: %w", errors.Join(writeErr, readErr))
+		}
+		final = current.Status
 	}
-	s.publishStatus(job.ID, string(final))
+	defer s.publishStatus(job.ID, string(final))
+	if !cancelled && final == models.EnrichmentJobStatusCancelled {
+		// The API cancelled the job before the worker could sweep it.
+		_, err := s.skipRemainingOnCancellation(auditCtx, job.ID)
+		return err
+	}
 	return nil
 }
 
-// runJob fans out per-book enrichment with bounded concurrency. Returns
-// true when the job was cancelled mid-flight. The caller (runOnePending)
-// is responsible for the post-loop bulk MarkRemainingSkipped sweep —
-// this function only feeds books to workers and waits for them to
-// finish. policy is the resolved BulkApplyPolicy for this job (read
-// once by runOnePending) and threaded through every per-book call.
+// skipRemainingOnCancellation returns a terminal status if it recorded a failed sweep.
+func (s *EnrichmentJobService) skipRemainingOnCancellation(auditCtx context.Context, jobID int64) (models.EnrichmentJobStatus, error) {
+	// Reserve time within the finalization budget to report a failed sweep.
+	deadline, _ := auditCtx.Deadline()
+	sweepCtx, cancelSweep := context.WithTimeout(auditCtx, time.Until(deadline)/2)
+	_, err := s.repo.MarkRemainingSkipped(sweepCtx, jobID)
+	cancelSweep()
+	if err == nil {
+		return "", nil
+	}
+	const reason = "Could not confirm the skip of pending books after cancellation. Check pending books before choosing which books to retry."
+	status, reportErr := s.recordIncompleteAudit(auditCtx, jobID, true, reason)
+	if reportErr != nil {
+		reportErr = fmt.Errorf("record incomplete audit: %w", reportErr)
+	}
+	return status, errors.Join(fmt.Errorf("mark remaining skipped: %w", err), reportErr)
+}
+
+// finishIncompleteAudit keeps the scheduler on finalization if the database
+// is unavailable. Polling for a new job could pick up the same pending books
+// and repeat catalog writes. Shutdown still gets one bounded write attempt.
+func (s *EnrichmentJobService) finishIncompleteAudit(ctx context.Context, jobID int64, cancelled bool, reason string) error {
+	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), enrichmentAuditTimeout)
+	status, err := s.recordIncompleteAudit(auditCtx, jobID, cancelled, reason)
+	cancel()
+	for err != nil {
+		s.logger.ErrorContext(ctx, "enrichment job service: record incomplete audit", "jobID", jobID, "error", err)
+		if errors.Is(err, db.ErrNotFound) {
+			return fmt.Errorf("record incomplete audit: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("record incomplete audit: %w", err)
+		case <-time.After(s.pollInterval):
+		}
+		retryCtx, cancel := context.WithTimeout(ctx, enrichmentAuditTimeout)
+		status, err = s.recordIncompleteAudit(retryCtx, jobID, cancelled, reason)
+		cancel()
+	}
+	s.publishStatus(jobID, string(status))
+	return nil
+}
+
+func (s *EnrichmentJobService) recordIncompleteAudit(ctx context.Context, jobID int64, cancelled bool, reason string) (models.EnrichmentJobStatus, error) {
+	// Keep time for a readback even when the cancellation sweep used part of the budget.
+	deadline, _ := ctx.Deadline()
+	writeCtx, cancel := context.WithDeadline(ctx, deadline.Add(-time.Until(deadline)/5))
+	status, err := s.repo.MarkJobAuditIncomplete(writeCtx, jobID, cancelled, reason)
+	cancel()
+	if err == nil || errors.Is(err, db.ErrNotFound) {
+		return status, err
+	}
+
+	// A cancelled status alone may be the earlier API cancellation. Confirm
+	// that this diagnostic reached disk before reporting it as recorded.
+	current, readErr := s.repo.GetJob(ctx, jobID)
+	if readErr == nil && current != nil && current.LastError != nil && *current.LastError == reason &&
+		(current.Status == models.EnrichmentJobStatusFailed || current.Status == models.EnrichmentJobStatusCancelled) {
+		return current.Status, nil
+	}
+	return "", errors.Join(err, readErr)
+}
+
+// runJob waits for per-book work and reports cancellation and unconfirmed audit writes.
 //
 // ctx is wrapped via [WithActivity] BEFORE the per-book worker fan-out
 // so every log/span emission inside processOne (and downstream
@@ -849,71 +915,61 @@ func (s *EnrichmentJobService) runOnePending() error {
 // the canonical `lit_ledger.activity.{kind,id}` attributes. This is
 // what powers the Activity drill-down filter
 // (`/api/otel/{logs,spans,events}?activityKind=enrichment_job&activityId=<jobID>`).
-func (s *EnrichmentJobService) runJob(ctx context.Context, jobID int64, bookIDs []int64, policy BulkApplyPolicy) bool {
-	ctx = WithActivity(ctx, enrichmentSubResource, strconv.FormatInt(jobID, 10))
+func (s *EnrichmentJobService) runJob(ctx context.Context, jobID int64, bookIDs []int64, policy BulkApplyPolicy) (bool, int64) {
 	sem := make(chan struct{}, s.workerLimit)
 	var wg sync.WaitGroup
-	cancelObserved := false
-	var cancelMu sync.Mutex
-	setCancel := func() {
-		cancelMu.Lock()
-		cancelObserved = true
-		cancelMu.Unlock()
-	}
-	isCancelled := func() bool {
-		cancelMu.Lock()
-		defer cancelMu.Unlock()
-		return cancelObserved
+	var auditFailures atomic.Int64
+	var cancelObserved atomic.Bool
+	stopping := func() bool {
+		select {
+		case <-s.stopCh:
+			return true
+		default:
+			return cancelObserved.Load() || ctx.Err() != nil
+		}
 	}
 
 	checkTicker := time.NewTicker(s.cancelCheck)
 	defer checkTicker.Stop()
+	checkCtx, stopCheck := context.WithCancel(ctx)
 	checkDone := make(chan struct{})
 	go func() {
 		defer close(checkDone)
 		for {
 			select {
-			case <-checkDone:
-				return
-			case <-ctx.Done():
+			case <-checkCtx.Done():
 				return
 			case <-checkTicker.C:
-				current, err := s.repo.GetJob(ctx, jobID)
+				current, err := s.repo.GetJob(checkCtx, jobID)
 				if err != nil {
 					continue
 				}
 				if current.Status == models.EnrichmentJobStatusCancelled {
-					setCancel()
+					cancelObserved.Store(true)
 					return
 				}
 			}
 		}
 	}()
 	defer func() {
-		select {
-		case <-checkDone:
-		default:
-			// best-effort signal; the goroutine also exits on ctx.Done()
-		}
+		stopCheck()
+		<-checkDone
 	}()
 
+dispatch:
 	for _, bookID := range bookIDs {
-		if isCancelled() || ctx.Err() != nil {
-			// Stop feeding new books. wg.Wait() below drains the
-			// already-launched goroutines; the post-loop bulk
-			// MarkRemainingSkipped (in runOnePending) covers every
-			// child row still in 'pending' once those workers exit.
+		if stopping() {
 			break
 		}
 		select {
 		case sem <- struct{}{}:
 		case <-s.stopCh:
-			// Same as the cancel branch above: stop feeding, let
-			// in-flight workers drain, and the bulk-skipped sweep
-			// in runOnePending handles the audit cleanup with a
-			// non-cancelled context.
-			wg.Wait()
-			return true
+			break dispatch
+		}
+		// Both the semaphore and stop channel can be ready at once.
+		if stopping() {
+			<-sem
+			break
 		}
 		wg.Add(1)
 		go func(id int64) {
@@ -928,18 +984,22 @@ func (s *EnrichmentJobService) runJob(ctx context.Context, jobID int64, bookIDs 
 						"stack", string(debug.Stack()))
 					// Keep the activity tag and give the audit write time
 					// to record the panic after worker cancellation.
-					auditCtx, auditCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+					auditCtx, auditCancel := context.WithTimeout(context.WithoutCancel(ctx), enrichmentAuditTimeout)
 					defer auditCancel()
-					s.recordBookOutcome(auditCtx, jobID, id,
+					if !s.recordBookOutcome(auditCtx, jobID, id,
 						models.EnrichmentJobBookStatusFailed,
-						fmt.Sprintf("panic: %v", r))
+						fmt.Sprintf("panic: %v", r)) {
+						auditFailures.Add(1)
+					}
 				}
 			}()
-			s.processOne(ctx, jobID, id, policy)
+			if !s.processOne(ctx, jobID, id, policy) {
+				auditFailures.Add(1)
+			}
 		}(bookID)
 	}
 	wg.Wait()
-	return isCancelled() || ctx.Err() != nil
+	return stopping(), auditFailures.Load()
 }
 
 // processOne runs a single per-book enrichment call and records the
@@ -958,9 +1018,9 @@ func (s *EnrichmentJobService) runJob(ctx context.Context, jobID int64, bookIDs 
 // (when a bus is wired) so subscribers can render live progress without
 // polling. The progress read happens AFTER MarkBookProcessed so the
 // counters reflect this call's outcome.
-func (s *EnrichmentJobService) processOne(ctx context.Context, jobID, bookID int64, policy BulkApplyPolicy) {
+func (s *EnrichmentJobService) processOne(ctx context.Context, jobID, bookID int64, policy BulkApplyPolicy) bool {
 	_, enrichErr := s.enrichmentSvc.EnrichAndApplyBook(ctx, bookID, policy)
-	auditCtx, auditCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	auditCtx, auditCancel := context.WithTimeout(context.WithoutCancel(ctx), enrichmentAuditTimeout)
 	defer auditCancel()
 	status := models.EnrichmentJobBookStatusSucceeded
 	var reason string
@@ -973,7 +1033,9 @@ func (s *EnrichmentJobService) processOne(ctx context.Context, jobID, bookID int
 	case enrichErr != nil:
 		status, reason = models.EnrichmentJobBookStatusFailed, enrichErr.Error()
 	}
-	s.recordBookOutcome(auditCtx, jobID, bookID, status, reason)
+	if !s.recordBookOutcome(auditCtx, jobID, bookID, status, reason) {
+		return false
+	}
 
 	// Best-effort progress publish. The audit context is timeout-bounded
 	// and the GetJob read is cheap enough to share it.
@@ -984,13 +1046,29 @@ func (s *EnrichmentJobService) processOne(ctx context.Context, jobID, bookID int
 				jr.ProcessedBooks, jr.TotalBooks)
 		}
 	}
+	return true
 }
 
-func (s *EnrichmentJobService) recordBookOutcome(ctx context.Context, jobID, bookID int64, status models.EnrichmentJobBookStatus, reason string) {
-	if err := s.repo.MarkBookProcessed(ctx, jobID, bookID, status, reason); err != nil {
-		s.logger.ErrorContext(ctx, "enrichment job service: mark book processed",
-			"jobID", jobID, "bookID", bookID, "status", status, "error", err)
+func (s *EnrichmentJobService) recordBookOutcome(ctx context.Context, jobID, bookID int64, status models.EnrichmentJobBookStatus, reason string) bool {
+	var err error
+attempts:
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				break attempts
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+		// The pending-only write makes a retry safe even after an ambiguous commit.
+		err = s.repo.MarkBookProcessed(ctx, jobID, bookID, status, reason)
+		if err == nil {
+			return true
+		}
 	}
+	s.logger.ErrorContext(ctx, "enrichment job service: mark book processed",
+		"jobID", jobID, "bookID", bookID, "status", status, "error", err)
+	return false
 }
 
 // enrichmentBookEnricherAdapter bridges *EnrichmentService (which returns
