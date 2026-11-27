@@ -32,6 +32,68 @@ func TestEditionReviewPublicationYear(t *testing.T) {
 	}
 }
 
+func TestBulkEditionReviewComicIssue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		catalog    string
+		provider   string
+		wantReview bool
+	}{
+		{name: "distinct dotted issues", catalog: "Amazing Spider-Man #1.1", provider: "Amazing Spider-Man #1.2", wantReview: true},
+		{name: "fractional issue differs from integer", catalog: "Hulk (1999) #1", provider: "Hulk (1999) #1/2", wantReview: true},
+		{name: "fullwidth slash", catalog: "Hulk (1999) #1/2", provider: "Hulk (1999) ＃ １／２"},
+		{name: "negative issue differs from positive", catalog: "Hulk #1", provider: "Hulk #-1", wantReview: true},
+		{name: "Unicode minus", catalog: "Hulk #-1", provider: "Hulk# −1"},
+		{name: "collection range formatting", catalog: "Hulk #1-21", provider: "Hulk # 1 – #21"},
+		{name: "slash introduces subtitle", catalog: "Hulk #1", provider: "Hulk #1 / Dogs of War"},
+		{name: "dash introduces subtitle", catalog: "Hulk #1", provider: "Hulk #1 — Dogs of War"},
+		{name: "ordinal subtitle preserves the conflicting issue", catalog: "Hulk #2", provider: "Hulk #1 — 21st Century", wantReview: true},
+		{name: "distinct letter suffix", catalog: "Superior Spider-Man #6", provider: "Superior Spider-Man #6AU", wantReview: true},
+		{name: "matching suffix spacing and case", catalog: "Superior Spider-Man #6AU", provider: "Superior Spider-Man# 6au"},
+		{name: "different fullwidth issue", catalog: "Batman #1", provider: "Batman ＃２", wantReview: true},
+		{name: "matching fullwidth issue", catalog: "Batman #1", provider: "Batman ＃１"},
+		{name: "series year before matching issue", catalog: "Batman #1", provider: "Batman (2016) #1"},
+		{name: "bare series year", catalog: "Batman #1", provider: "Batman 2016"},
+		{name: "subtitle number differs", catalog: "Batman #1: Story #2", provider: "Batman #1: Story #3"},
+		{name: "language versions", catalog: "The C#8 Handbook", provider: "The C#9 Handbook"},
+		{name: "matching issue with subtitle", catalog: "Batman# 1", provider: "Batman #1: I Am Gotham"},
+		{name: "two bare numbers", catalog: "Batman 1", provider: "Batman 2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			edition := BookMetadata{Title: tc.provider, ISBN13: "9780141439518"}
+			result := &EnrichmentResult{
+				Merged: edition,
+				Sources: []SourceResult{{
+					Candidates: []Candidate{{Metadata: edition, Reason: ReasonISBN}},
+				}},
+			}
+			if got := BulkEditionNeedsReview(result, tc.catalog, ""); got != tc.wantReview {
+				t.Fatalf("review for %q with %q = %v, want %v", tc.catalog, tc.provider, got, tc.wantReview)
+			}
+		})
+	}
+}
+
+func TestBulkEditionReviewComicIssueCompetingISBN(t *testing.T) {
+	t.Parallel()
+	merged := BookMetadata{Title: "Batman ＃１", Authors: []string{"Tom King"}, ISBN13: "9780141439518"}
+	alternative := BookMetadata{Title: "Batman １", Authors: merged.Authors, ISBN13: "9781904633013"}
+	result := &EnrichmentResult{
+		Merged: merged,
+		Sources: []SourceResult{{
+			Candidates: []Candidate{
+				{Metadata: merged, Reason: ReasonOriginal},
+				{Metadata: alternative, Reason: ReasonOriginal},
+			},
+		}},
+	}
+	if !BulkEditionNeedsReview(result, merged.Title, "") {
+		t.Fatal("expected review for equivalent issue titles with competing ISBNs")
+	}
+}
+
 type editionHoldoutProvider struct {
 	matchingEvaluationProvider
 	alternative BookMetadata

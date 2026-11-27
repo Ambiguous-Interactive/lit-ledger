@@ -1,24 +1,31 @@
 package metadata
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/text/width"
+
 	"github.com/wallstop/lit-ledger/internal/metadata/querynorm"
 )
 
-var editionTitleSymbols = strings.NewReplacer("+", " ", "#", " ")
+var (
+	editionTitleSymbols = strings.NewReplacer("+", " ", "#", " ")
+	markedComicIssue    = regexp.MustCompile(`#[\s\p{Zs}]*([-−]?)([0-9]+(?:\.[0-9]+)*(?:[/⁄][0-9]+)?[A-Za-z]*)`)
+	comicIssueRangeTail = regexp.MustCompile(`^[\s\p{Zs}]*[\p{Pd}−][\s\p{Zs}]*(?:#[\s\p{Zs}]*)?\p{Nd}+(?:$|[^\p{L}\p{N}\p{M}_])`)
+)
 
 // BulkEditionNeedsReview reports contradictory evidence that would make the
 // merged result unsafe to apply without a librarian selecting the edition.
 func BulkEditionNeedsReview(result *EnrichmentResult, catalogTitle, catalogDate string) bool {
 	merged := result.Merged
-	title := editionReviewTitleKey(merged.Title)
-	catalogKey := editionReviewTitleKey(catalogTitle)
-	if conflictingTitleSymbols(title, catalogKey) {
+	title := parseEditionReviewTitle(merged.Title)
+	catalog := parseEditionReviewTitle(catalogTitle)
+	if conflictingEditionTitles(title, catalog) {
 		return true
 	}
 
@@ -37,23 +44,23 @@ func BulkEditionNeedsReview(result *EnrichmentResult, catalogTitle, catalogDate 
 		for _, candidate := range source.Candidates {
 			md := candidate.Metadata
 			other10, other13 := editionISBNs(md)
-			otherTitle := editionReviewTitleKey(md.Title)
+			otherTitle := parseEditionReviewTitle(md.Title)
 			if matchingISBNs(isbn10, isbn13, other10, other13) {
-				symbolConflict := conflictingTitleSymbols(title, otherTitle) ||
-					conflictingTitleSymbols(catalogKey, otherTitle)
+				titleConflict := conflictingEditionTitles(title, otherTitle) ||
+					conflictingEditionTitles(catalog, otherTitle)
 				if candidate.Reason == ReasonISBN {
 					// A reused ISBN can point to an unrelated title regardless of publication date.
-					if symbolConflict || materiallyDifferentTitles(merged.Title, md.Title, true) ||
+					if titleConflict || materiallyDifferentTitles(merged.Title, md.Title, true) ||
 						conflictingVerifiedWork(catalogTitle, md.Title, catalogYear, publicationYear(md.PublicationDate)) {
 						return true
 					}
 					verifiedISBN = true
 				} else {
-					competingEdition = competingEdition || symbolConflict
+					competingEdition = competingEdition || titleConflict
 				}
 				continue
 			}
-			if title == "" || otherTitle != title || author == "" || len(md.Authors) == 0 || isOpenLibraryWork(md) {
+			if title.key == "" || otherTitle.key != title.key || author == "" || len(md.Authors) == 0 || isOpenLibraryWork(md) {
 				continue
 			}
 			otherAuthor, reorderedOtherAuthor := editionAuthorKeys(md.Authors[0])
@@ -130,6 +137,62 @@ func editionAuthorKeys(name string) (ordered, reordered string) {
 	return ordered, givenKey + " " + familyKey
 }
 
+type editionReviewTitle struct {
+	key       string
+	seriesKey string
+	issue     string
+}
+
+func parseEditionReviewTitle(title string) editionReviewTitle {
+	parsed := editionReviewTitle{key: width.Fold.String(editionReviewTitleKey(title))}
+	if parsed.key == "" || !strings.ContainsAny(title, "#＃") {
+		return parsed
+	}
+
+	// Keep punctuation within issue identifiers before title normalization
+	// splits them into words. Width folding handles fullwidth markers and digits.
+	title = width.Fold.String(title)
+	for _, match := range markedComicIssue.FindAllStringSubmatchIndex(title, -1) {
+		prefix := title[:match[0]]
+		seriesKey, _ := normalizeCandidateText(prefix)
+		lastRune, _ := utf8.DecodeLastRuneInString(prefix)
+		lastWord := seriesKey[strings.LastIndexByte(seriesKey, ' ')+1:]
+		if seriesKey == "" || (unicode.IsLetter(lastRune) && singleLetterTitleWord(lastWord)) {
+			continue
+		}
+		issueStart, digitsStart, issueEnd := match[2], match[4], match[5]
+		tail := title[issueEnd:]
+		next, _ := utf8.DecodeRuneInString(tail)
+		// A collection range or an incomplete token cannot establish a
+		// single issue. Leave it to the existing title checks.
+		if unicode.IsLetter(next) || unicode.IsNumber(next) || unicode.IsMark(next) || comicIssueRangeTail.MatchString(tail) {
+			return parsed
+		}
+
+		// Only the first applicable marker identifies the issue. Later
+		// numbers can belong to a subtitle, collection, or promotion.
+		parsed.seriesKey = seriesKey
+		number := strings.ReplaceAll(strings.ToLower(title[digitsStart:issueEnd]), "⁄", "/")
+		parsed.issue = strings.TrimLeft(number, "0")
+		if issueStart != digitsStart {
+			parsed.issue = "-" + parsed.issue
+		}
+		parsed.key = editionReviewTitleKey(prefix + " " + title[issueStart:])
+		return parsed
+	}
+	return parsed
+}
+
+func conflictingEditionTitles(left, right editionReviewTitle) bool {
+	return (left.seriesKey != "" && left.seriesKey == right.seriesKey && left.issue != right.issue) ||
+		conflictingTitleSymbols(left.key, right.key)
+}
+
+func singleLetterTitleWord(word string) bool {
+	letter, size := utf8.DecodeRuneInString(word)
+	return size == len(word) && unicode.IsLetter(letter)
+}
+
 func editionReviewTitleKey(title string) string {
 	key, _ := normalizeCandidateText(title)
 	if !strings.ContainsRune(key, '#') {
@@ -140,8 +203,7 @@ func editionReviewTitleKey(title string) string {
 	for i, word := range words {
 		if titleWord, number, hasMarker := strings.Cut(word, "#"); hasMarker {
 			// A single letter with an attached hash can be a language name.
-			letter, size := utf8.DecodeRuneInString(titleWord)
-			keepHash := size == len(titleWord) && unicode.IsLetter(letter)
+			keepHash := singleLetterTitleWord(titleWord)
 			switch {
 			case isIssueNumber(number):
 				if keepHash {

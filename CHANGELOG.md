@@ -367,6 +367,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Bulk enrichment sends conflicting marked comic issue identifiers to Skipped review before applying catalog fields or covers, even when a provider verifies the ISBN. Fullwidth issue formatting also preserves competing-edition checks.
 - Bulk enrichment sends substantially incompatible titles to manual review even when a provider verifies the ISBN and publication dates are missing or agree.
 
 - Resume queued bulk metadata enrichment automatically when the database

@@ -59,6 +59,25 @@ func TestBulkEnrichmentEditionReview(t *testing.T) {
 			winner:     metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Dune — Messiah", PublicationDate: "1969", ISBN13: "9780441172696"}, Reason: metadata.ReasonISBN},
 			wantReview: true,
 		},
+		// Titles and dates come from DC's Batman (2016) catalog. The shared
+		// ISBN deliberately simulates a provider assigning it to two issues.
+		{
+			name:  "verified ISBN points to another issue in the same series",
+			title: "Batman #1",
+			year:  "2016-06-15",
+			winner: metadata.Candidate{Reason: metadata.ReasonISBN, Metadata: metadata.BookMetadata{
+				Title: "Batman #2", PublicationDate: "2016-07-06", Authors: []string{"Tom King"},
+				ISBN13: "9780141439518", CoverURL: "https://example.com/batman-2.jpg",
+			}},
+			wantReview: true,
+		},
+		{
+			name:       "verified contributors identify different issues",
+			title:      "Batman 1",
+			winner:     metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Batman #1", ISBN13: "9780141439518"}, Reason: metadata.ReasonISBN},
+			competing:  metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Batman# 2", ISBN13: "9780141439518"}, Reason: metadata.ReasonISBN},
+			wantReview: true,
+		},
 		{
 			name:   "verified issue number formatting differs from catalog",
 			title:  "Batman #1",
