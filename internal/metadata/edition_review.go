@@ -42,7 +42,8 @@ func BulkEditionNeedsReview(result *EnrichmentResult, catalogTitle, catalogDate 
 				symbolConflict := conflictingTitleSymbols(title, otherTitle) ||
 					conflictingTitleSymbols(catalogKey, otherTitle)
 				if candidate.Reason == ReasonISBN {
-					if symbolConflict || materiallyDifferentTitles(merged.Title, md.Title) ||
+					// A reused ISBN can point to an unrelated title regardless of publication date.
+					if symbolConflict || materiallyDifferentTitles(merged.Title, md.Title, true) ||
 						conflictingVerifiedWork(catalogTitle, md.Title, catalogYear, publicationYear(md.PublicationDate)) {
 						return true
 					}
@@ -71,13 +72,13 @@ func BulkEditionNeedsReview(result *EnrichmentResult, catalogTitle, catalogDate 
 
 func conflictingVerifiedWork(catalogTitle, providerTitle string, catalogYear, providerYear int) bool {
 	yearDifference := catalogYear - providerYear
-	// Reused ISBNs can point to unrelated works. Require both title and
-	// year evidence so an adjacent-year discrepancy alone still passes.
-	return catalogYear != 0 && providerYear != 0 && (yearDifference <= -2 || yearDifference >= 2) &&
-		materiallyDifferentTitles(catalogTitle, providerTitle)
+	// A shared prefix can be a subtitle or a sequel. Require stronger date
+	// evidence in that case, even though unrelated titles alone are enough.
+	checkTitleExtension := catalogYear != 0 && providerYear != 0 && (yearDifference <= -2 || yearDifference >= 2)
+	return materiallyDifferentTitles(catalogTitle, providerTitle, checkTitleExtension)
 }
 
-func materiallyDifferentTitles(left, right string) bool {
+func materiallyDifferentTitles(left, right string, checkTitleExtension bool) bool {
 	leftWords := querynorm.NormalizeForCompare(editionReviewTitleKey(left))
 	rightWords := querynorm.NormalizeForCompare(editionReviewTitleKey(right))
 	if len(leftWords) == 0 || len(rightWords) == 0 || slices.Equal(leftWords, rightWords) {
@@ -87,6 +88,9 @@ func materiallyDifferentTitles(left, right string) bool {
 		leftWords, rightWords, right = rightWords, leftWords, left
 	}
 	if slices.Equal(leftWords, rightWords[:len(leftWords)]) {
+		if !checkTitleExtension {
+			return false
+		}
 		// A delimiter identifies an extended title. A bare prefix can
 		// also be the name of a different work in the same series.
 		start, wordsBeforeDelimiter := 0, 0

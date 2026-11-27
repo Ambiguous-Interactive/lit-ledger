@@ -25,17 +25,17 @@ func TestBulkEditionReviewAmbiguousWorkHoldout(t *testing.T) {
 		PublicationDate: "2003-01-01", PageCount: 273, CoverURL: "https://books.google.com/books?id=GXHQPl1NTk0C",
 	}
 	cases := []struct {
-		name, title, author, isbn, date       string
-		wrongWork, previousReview, wantReview bool
-		candidate                             matchingEvaluationProvider
+		name, title, author, isbn, date                      string
+		wrongWork, previousReview, datedConflict, wantReview bool
+		candidate                                            matchingEvaluationProvider
 	}{
 		{
 			name: "reused ISBN", title: lalli, author: "Anthony F. Lalli", isbn: "0815199120", date: "1972",
-			wrongWork: true, wantReview: true, candidate: matchingEvaluationProvider{"openlibrary", jaffe},
+			wrongWork: true, datedConflict: true, wantReview: true, candidate: matchingEvaluationProvider{"openlibrary", jaffe},
 		},
 		{
 			name: "reused ISBN with missing catalog date", title: lalli, author: "Anthony F. Lalli", isbn: "0815199120",
-			wrongWork: true, candidate: matchingEvaluationProvider{"openlibrary", jaffe},
+			wrongWork: true, wantReview: true, candidate: matchingEvaluationProvider{"openlibrary", jaffe},
 		},
 		{
 			name: "same title with original date", title: "Nightfall", author: "Isaac Asimov", date: "1941",
@@ -65,15 +65,16 @@ func TestBulkEditionReviewAmbiguousWorkHoldout(t *testing.T) {
 	type outcomes struct {
 		automatic, wrongWork, wrongEdition, deferredISBNLess, deferredVerifiedISBN int
 	}
-	policies := [5]struct {
+	policies := [6]struct {
 		name      string
 		got, want outcomes
 	}{
 		{name: "previous edition review", want: outcomes{7, 3, 3, 0, 0}},
 		{name: "require verified ISBN and exact title", want: outcomes{1, 0, 0, 2, 1}},
 		{name: "allow work fields without an ISBN", want: outcomes{4, 1, 0, 0, 1}},
-		{name: "review corroborated title conflicts", want: outcomes{6, 2, 2, 0, 0}},
-		{name: "also review sparse records", want: outcomes{4, 1, 1, 1, 0}},
+		{name: "require date corroboration for catalog title conflict", want: outcomes{6, 2, 2, 0, 0}},
+		{name: "review catalog title conflicts with or without dates", want: outcomes{5, 1, 1, 0, 0}},
+		{name: "also review sparse records", want: outcomes{3, 0, 0, 1, 0}},
 	}
 	for _, row := range cases {
 		t.Run(row.name, func(t *testing.T) {
@@ -86,16 +87,17 @@ func TestBulkEditionReviewAmbiguousWorkHoldout(t *testing.T) {
 			}
 			productionReview := BulkEditionNeedsReview(result, row.title, row.date)
 			if productionReview != row.wantReview {
-				t.Fatalf("bulk review = %t, want %t", productionReview, row.wantReview)
+				t.Errorf("bulk review = %t, want %t", productionReview, row.wantReview)
 			}
 			hasISBN := row.isbn != ""
 			exactVerifiedTitle := hasISBN && editionReviewTitleKey(row.title) == editionReviewTitleKey(result.Merged.Title)
 			sparse := !hasISBN && publicationYear(row.date) == 0
-			// Replay the earlier policies against the review decisions observed before the safeguard.
+			// Keep historical decisions fixed so changes to the production rule remain measurable.
 			decisions := [...]struct{ review, editionFields bool }{
 				{row.previousReview, true},
 				{row.previousReview || !exactVerifiedTitle, true},
 				{row.previousReview || hasISBN && !exactVerifiedTitle, exactVerifiedTitle},
+				{row.previousReview || row.datedConflict, true},
 				{productionReview, true},
 				{productionReview || sparse, true},
 			}

@@ -48,6 +48,18 @@ func TestBulkEnrichmentEditionReview(t *testing.T) {
 			competing: metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Frankenstein, or, The modern Prometheus: Penguin Classics", ISBN13: "9780141439471"}, Reason: metadata.ReasonISBN},
 		},
 		{
+			name:   "undated verified edition can retain a subtitle after an em dash",
+			title:  "Frankenstein",
+			winner: metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Frankenstein—or, The Modern Prometheus", ISBN13: "9780141439471"}, Reason: metadata.ReasonISBN},
+		},
+		{
+			name:       "spaced dash does not bypass the dated sequel check",
+			title:      "Dune",
+			year:       "1965",
+			winner:     metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Dune — Messiah", PublicationDate: "1969", ISBN13: "9780441172696"}, Reason: metadata.ReasonISBN},
+			wantReview: true,
+		},
+		{
 			name:   "verified issue number formatting differs from catalog",
 			title:  "Batman #1",
 			winner: metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Batman 1", ISBN13: "9780141439518"}, Reason: metadata.ReasonISBN},
@@ -68,6 +80,18 @@ func TestBulkEnrichmentEditionReview(t *testing.T) {
 			year:       "1965",
 			winner:     metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Dune Messiah", PublicationDate: "1969", ISBN13: "9780441172696"}, Reason: metadata.ReasonISBN},
 			wantReview: true,
+		},
+		{
+			name:       "same year does not establish a shared work for a verified ISBN",
+			title:      "Pride and Prejudice",
+			year:       "2002",
+			winner:     metadata.Candidate{Metadata: metadata.BookMetadata{Title: "The Matrix", PublicationDate: "2002", ISBN13: "9780141439518"}, Reason: metadata.ReasonISBN},
+			wantReview: true,
+		},
+		{
+			name:   "verified provider can omit the title",
+			title:  "Frankenstein",
+			winner: metadata.Candidate{Metadata: metadata.BookMetadata{ISBN13: "9780141439471"}, Reason: metadata.ReasonISBN},
 		},
 		{
 			name:       "conflicting editions still require review when no fields would change",

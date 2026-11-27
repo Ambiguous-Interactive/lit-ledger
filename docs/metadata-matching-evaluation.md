@@ -181,29 +181,30 @@ provider response for each scenario. Catalog dates are withheld in three
 cases to simulate incomplete records. The separate synthetic evaluation
 still exercises records with deliberately identical work evidence.
 
-| Policy                                                                 | Auto-applies | Wrong works accepted | Wrong edition fields eligible | Correct ISBN-less matches deferred | Correct verified ISBNs deferred |
-| ---------------------------------------------------------------------- | -----------: | -------------------: | ----------------------------: | ---------------------------------: | ------------------------------: |
-| Previous edition review                                                |            7 |                    3 |                             3 |                                  0 |                               0 |
-| Require a verified ISBN with an exact normalized title                 |            1 |                    0 |                             0 |                                  2 |                               1 |
-| Same requirement for edition fields, allow work fields without an ISBN |            4 |                    1 |                             0 |                                  0 |                               1 |
-| Review when both title and year conflict                               |            6 |                    2 |                             2 |                                  0 |                               0 |
-| Also review books with neither an ISBN nor a publication year          |            4 |                    1 |                             1 |                                  1 |                               0 |
+| Policy                                                                   | Auto-applies | Wrong works accepted | Wrong edition fields eligible | Correct ISBN-less matches deferred | Correct verified ISBNs deferred |
+| ------------------------------------------------------------------------ | -----------: | -------------------: | ----------------------------: | ---------------------------------: | ------------------------------: |
+| Previous edition review                                                  |            7 |                    3 |                             3 |                                  0 |                               0 |
+| Require a verified ISBN with an exact normalized title                   |            1 |                    0 |                             0 |                                  2 |                               1 |
+| Same requirement for edition fields, allow work fields without an ISBN   |            4 |                    1 |                             0 |                                  0 |                               1 |
+| Require years at least two apart to corroborate a catalog title conflict |            6 |                    2 |                             2 |                                  0 |                               0 |
+| Review catalog title conflicts with or without dates                     |            5 |                    1 |                             1 |                                  0 |                               0 |
+| Also review books with neither an ISBN nor a publication year            |            3 |                    0 |                             0 |                                  1 |                               0 |
 
-Bulk applies now send a verified ISBN to review when the catalog and provider
-titles differ and their years are at least two apart. Verified providers that
-return substantially different titles for the same ISBN also trigger review
-when years are unavailable. Non-prefix titles are compared on normalized
-tokens with a similarity cutoff of 0.2. A longer title can extend a shared
-base with a subtitle delimited by a colon or comma. A bare extension such as
-_Dune Messiah_ can be a separate work. The
-Lalli and Jaffe titles measured 0.056. The rule preserves the verified
-_Frankenstein_ edition with a longer catalog title and the verified
-_Kindred_ edition with adjacent years. It leaves two collisions eligible
-when the catalog date is missing. The short fiction and novel _Nightfall_
-share a title and first author, so work-only application still selects the
-wrong work with sparse data. A blanket sparse-record rule would defer a
-correct _Kindred_ match as well. The eight cases do not establish catalog-wide
-review rates or a general rule for sparse records.
+Bulk apply sends a verified ISBN to review when non-prefix provider and
+catalog titles have low overlap, even with missing or matching publication
+years. Non-prefix titles use normalized tokens and a similarity cutoff of
+0.2. A translated or alternate title with low overlap can also require
+manual review. When one normalized title extends the other, the extension
+still needs publication years at least two apart to trigger catalog review.
+A colon or comma can identify a subtitle. Provider titles for the same
+verified ISBN still need to agree with the merged result. The Lalli and
+Jaffe titles measured 0.056. The rule preserves the verified _Frankenstein_
+edition with a longer catalog title and the verified _Kindred_ edition with
+adjacent years. The short fiction and novel _Nightfall_ share a title and
+first author, so work-only application still selects the wrong work with
+sparse data. A blanket sparse-record rule would defer a correct _Kindred_
+match as well. The eight cases do not establish catalog-wide review rates or
+a general rule for sparse records.
 [Nightfall short fiction publication](https://www.penguinrandomhouse.ca/books/203444/foundation-foundation-and-empire-second-foundation-by-isaac-asimov-introduction-by-michael-dirda/9780307593962/excerpt) ·
 [Nightfall novel](https://books.google.com/books?id=A6F8AAAACAAJ) ·
 [Kindred at Beacon Press](https://www.beacon.org/Kindred-P489.aspx) ·
@@ -212,9 +213,8 @@ review rates or a general rule for sparse records.
 [Frankenstein in Open Library](https://openlibrary.org/books/OL3701481M/Frankenstein) ·
 [#237](https://github.com/Ambiguous-Interactive/lit-ledger/issues/237)
 
-The test prints and checks the five rows above. It replays the recorded
-decisions of the previous policy for the first three rows and runs the
-current production rule for the last two.
+The test prints and checks the six rows above. It replays recorded decisions
+for the first four rows and runs the current production rule for the last two.
 
 ```bash
 go test ./internal/metadata -run '^TestBulkEditionReviewAmbiguousWorkHoldout$' -count=1 -v
