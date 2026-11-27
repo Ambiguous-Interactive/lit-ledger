@@ -136,7 +136,7 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 		key := "library-asset-" + assetID + ".epub"
 		var publishedAt any
 		if published {
-			publishedAt = models.Now()
+			publishedAt = models.FromUnixMilli(1700000000000)
 		}
 		_, err = database.Writer().ExecContext(t.Context(), `
 			INSERT INTO storage_assets (id, library_id, edition_id, source_upload_key, storage_key,
@@ -166,6 +166,20 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 	longAssetID := publish(first.ID, longWork, epub, true)
 	foreignID := publish(second.ID, otherWork, epub, true)
 	pendingID := publish(first.ID, pendingWork, epub, false)
+	for _, item := range []struct {
+		id          string
+		publishedAt int64
+	}{
+		{longAssetID, 1700000001000},
+		{otherAssetID, 1700000002000},
+		{normalizedAssetID, 1700000003000},
+		{foreignID, 1700000004000},
+	} {
+		if _, err := database.Writer().ExecContext(t.Context(),
+			"UPDATE storage_assets SET published_at = ? WHERE id = ?", item.publishedAt, item.id); err != nil {
+			t.Fatal(err)
+		}
+	}
 	download := func(id string) string { return catalog + "/epubs/" + id }
 	feed := doRequestRaw(t, e, http.MethodGet, catalog, "", "", basic)
 	if feed.Code != http.StatusOK || !strings.Contains(feed.Header().Get("Content-Type"), "kind=acquisition") ||
@@ -173,9 +187,12 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 		t.Fatalf("catalog returned %d, headers %v: %s", feed.Code, feed.Header(), feed.Body)
 	}
 	type catalogLink struct {
-		Href string `xml:"href,attr"`
-		Rel  string `xml:"rel,attr"`
-		Type string `xml:"type,attr"`
+		Href   string `xml:"href,attr"`
+		Rel    string `xml:"rel,attr"`
+		Type   string `xml:"type,attr"`
+		Title  string `xml:"title,attr"`
+		Group  string `xml:"http://opds-spec.org/2010/catalog facetGroup,attr"`
+		Active string `xml:"http://opds-spec.org/2010/catalog activeFacet,attr"`
 	}
 	type acquisitionPage struct {
 		XMLName xml.Name      `xml:"http://www.w3.org/2005/Atom feed"`
@@ -227,6 +244,36 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 		}
 	}
 	expectEntries(feed.Body.Bytes(), copies)
+	const facet = "http://opds-spec.org/facet"
+	const recent = "/opds?sort=recent"
+	expectFacet := func(body []byte, title, href, active string) {
+		t.Helper()
+		var page acquisitionPage
+		if err := xml.Unmarshal(body, &page); err != nil {
+			t.Fatal(err)
+		}
+		want := catalogLink{Title: title, Href: href, Rel: facet, Type: feed.Header().Get("Content-Type"), Group: "Sort", Active: active}
+		// The KOReader parser uses the literal prefix as well as the facet relation.
+		if !slices.Contains(page.Links, want) || !strings.Contains(string(body), ` opds:facetGroup="Sort"`) ||
+			!strings.Contains(string(body), ` opds:activeFacet="true"`) {
+			t.Fatalf("missing sort facet %+v in %+v", want, page.Links)
+		}
+	}
+	expectFacet(feed.Body.Bytes(), "Title", catalog, "true")
+	expectFacet(feed.Body.Bytes(), "Recently added", recent, "")
+	recentBody := []byte(check(http.MethodGet, recent, "", basic, http.StatusOK))
+	expectFacet(recentBody, "Recently added", recent, "true")
+	expectFacet(recentBody, "Title", catalog, "")
+	recentCopies := make([]expectedCopy, 0, len(copies))
+	for _, id := range []string{normalizedAssetID, otherAssetID, longAssetID, assetID} {
+		i := slices.IndexFunc(copies, func(copy expectedCopy) bool { return copy.id == id })
+		recentCopies = append(recentCopies, copies[i])
+	}
+	expectEntries(recentBody, recentCopies)
+	expectEntries([]byte(check(http.MethodGet, recent+"&offset=1", "", basic, http.StatusOK)), recentCopies[1:])
+	check(http.MethodGet, catalog+"?sort=invalid", "", basic, http.StatusBadRequest)
+	check(http.MethodGet, recent, "", nil, http.StatusUnauthorized)
+
 	expectEntries([]byte(check(http.MethodGet, catalog+"?offset=1", "", basic, http.StatusOK)), copies[1:])
 	expectEntries([]byte(check(http.MethodGet, catalog+"?offset=50", "", basic, http.StatusOK)), nil)
 
@@ -241,7 +288,7 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 	}
 	expectDeniedCatalog := func(reason string, access db.OPDSAccess) {
 		t.Helper()
-		if items, err := repository.ListEPUBs(t.Context(), access, "Reader", 51, 0); !errors.Is(err, db.ErrNotFound) || len(items) != 0 {
+		if items, err := repository.ListEPUBs(t.Context(), access, "Reader", true, 51, 0); !errors.Is(err, db.ErrNotFound) || len(items) != 0 {
 			t.Errorf("catalog using %s returned %d copies and %v, want not found", reason, len(items), err)
 		}
 	}
@@ -372,45 +419,61 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 		for range 49 {
 			publish(first.ID, work, epub, true)
 		}
-		firstPage := search(title)
-		page = acquisitionPage{}
-		if err := xml.Unmarshal([]byte(check(http.MethodGet, firstPage, "", basic, http.StatusOK)), &page); err != nil {
-			t.Fatal(err)
-		}
-		if len(page.Entries) != 50 {
-			t.Fatalf("search returned %d entries on its first page", len(page.Entries))
-		}
-		next := ""
-		for _, link := range page.Links {
-			if link.Rel == "next" {
-				next = link.Href
+		unsorted := []byte(check(http.MethodGet, search(title), "", basic, http.StatusOK))
+		recentSearch := catalog + "?" + url.Values{"q": {title}, "sort": {"recent"}}.Encode()
+		expectFacet(unsorted, "Recently added", recentSearch, "")
+		for _, tc := range []struct {
+			firstPage string
+			sort      string
+		}{
+			{search(title), ""},
+			{publicOrigin + recentSearch, "recent"},
+		} {
+			page = acquisitionPage{}
+			if err := xml.Unmarshal([]byte(check(http.MethodGet, tc.firstPage, "", basic, http.StatusOK)), &page); err != nil {
+				t.Fatal(err)
 			}
-		}
-		if next == "" {
-			t.Fatal("missing next search page")
-		}
-		firstEntries := page.Entries
-		page = acquisitionPage{}
-		firstPageURL, err := url.Parse(firstPage)
-		if err != nil {
-			t.Fatal(err)
-		}
-		nextPageURL, err := firstPageURL.Parse(next)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if nextPageURL.Scheme != firstPageURL.Scheme || nextPageURL.Host != firstPageURL.Host {
-			t.Fatalf("next page changed origin: %s", nextPageURL)
-		}
-		if err := xml.Unmarshal([]byte(check(http.MethodGet, nextPageURL.String(), "", basic, http.StatusOK)), &page); err != nil {
-			t.Fatal(err)
-		}
-		if len(page.Entries) != 1 || !strings.HasPrefix(page.Entries[0].Title, title+" - ") {
-			t.Fatalf("unexpected second search page: %+v", page.Entries)
-		}
-		for _, entry := range firstEntries {
-			if entry.Title == page.Entries[0].Title {
-				t.Fatalf("search repeated an EPUB across pages: %q", entry.Title)
+			if len(page.Entries) != 50 {
+				t.Fatalf("search (%q sort) returned %d entries on its first page", tc.sort, len(page.Entries))
+			}
+			if tc.sort == "recent" && page.Entries[0].Links[0].Href != download(otherAssetID) {
+				t.Fatalf("recent search did not put the latest matching copy first: %+v", page.Entries[0])
+			}
+			next := ""
+			for _, link := range page.Links {
+				if link.Rel == "next" {
+					next = link.Href
+				}
+			}
+			if next == "" {
+				t.Fatalf("missing next search page for %q sort", tc.sort)
+			}
+			firstEntries := page.Entries
+			page = acquisitionPage{}
+			firstPageURL, err := url.Parse(tc.firstPage)
+			if err != nil {
+				t.Fatal(err)
+			}
+			nextPageURL, err := firstPageURL.Parse(next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if params := nextPageURL.Query(); params.Get("sort") != tc.sort || params.Get("q") != title || params.Get("offset") != "50" {
+				t.Fatalf("next page dropped the current search or sort: %s", nextPageURL)
+			}
+			if nextPageURL.Scheme != firstPageURL.Scheme || nextPageURL.Host != firstPageURL.Host {
+				t.Fatalf("next page changed origin: %s", nextPageURL)
+			}
+			if err := xml.Unmarshal([]byte(check(http.MethodGet, nextPageURL.String(), "", basic, http.StatusOK)), &page); err != nil {
+				t.Fatal(err)
+			}
+			if len(page.Entries) != 1 || !strings.HasPrefix(page.Entries[0].Title, title+" - ") {
+				t.Fatalf("unexpected second search page: %+v", page.Entries)
+			}
+			for _, entry := range firstEntries {
+				if entry.Title == page.Entries[0].Title {
+					t.Fatalf("search repeated an EPUB across pages: %q", entry.Title)
+				}
 			}
 		}
 	}
@@ -428,5 +491,6 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 	expectCatalogChallenge()
 	check(http.MethodGet, searchDescription, "", basic, http.StatusUnauthorized)
 	check(http.MethodGet, catalog+"?q=Reader", "", basic, http.StatusUnauthorized)
+	check(http.MethodGet, recent, "", basic, http.StatusUnauthorized)
 	check(http.MethodGet, download(assetID), "", basic, http.StatusUnauthorized)
 }

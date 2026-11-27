@@ -27,6 +27,8 @@ const (
 	opdsFeedMediaType   = "application/atom+xml;profile=opds-catalog;kind=acquisition"
 	opdsSearchMediaType = "application/opensearchdescription+xml"
 	opdsSearchMaxBytes  = 1024
+	opdsFacetRel        = "http://opds-spec.org/facet"
+	opdsRecentSort      = "recent"
 	opdsAcquisitionRel  = "http://opds-spec.org/acquisition"
 	opdsPageSize        = 50
 	opdsFilenameBytes   = 240
@@ -146,10 +148,14 @@ func handleOPDSAuthError(c *echo.Context, err error) error {
 	return handleError(c, err)
 }
 
+// KOReader reads the facet attributes with the literal opds prefix.
 type opdsLink struct {
-	Rel  string `xml:"rel,attr"`
-	Href string `xml:"href,attr"`
-	Type string `xml:"type,attr"`
+	Rel         string `xml:"rel,attr"`
+	Href        string `xml:"href,attr"`
+	Type        string `xml:"type,attr"`
+	Title       string `xml:"title,attr,omitempty"`
+	FacetGroup  string `xml:"opds:facetGroup,attr,omitempty"`
+	ActiveFacet bool   `xml:"opds:activeFacet,attr,omitempty"`
 }
 
 type opdsEntry struct {
@@ -160,11 +166,12 @@ type opdsEntry struct {
 }
 
 type opdsFeed struct {
-	XMLName xml.Name `xml:"http://www.w3.org/2005/Atom feed"`
-	ID      string   `xml:"id"`
-	Title   string   `xml:"title"`
-	Updated string   `xml:"updated"`
-	Author  struct {
+	XMLName   xml.Name `xml:"http://www.w3.org/2005/Atom feed"`
+	XMLNSOPDS string   `xml:"xmlns:opds,attr"`
+	ID        string   `xml:"id"`
+	Title     string   `xml:"title"`
+	Updated   string   `xml:"updated"`
+	Author    struct {
 		Name string `xml:"name"`
 	} `xml:"author"`
 	Links   []opdsLink  `xml:"link"`
@@ -203,13 +210,16 @@ func (h opdsHandler) SearchDescription(c *echo.Context) error {
 	return opdsXMLResponse(c, opdsSearchMediaType, append([]byte(xml.Header), document...))
 }
 
-func opdsPageURL(offset int, titleQuery string) string {
+func opdsPageURL(offset int, titleQuery, sort string) string {
 	params := url.Values{}
 	if offset > 0 {
 		params.Set("offset", strconv.Itoa(offset))
 	}
 	if titleQuery != "" {
 		params.Set("q", titleQuery)
+	}
+	if sort != "" {
+		params.Set("sort", sort)
 	}
 	if len(params) == 0 {
 		return opdsCatalogPath
@@ -240,18 +250,26 @@ func (h opdsHandler) Catalog(c *echo.Context) error {
 	if len(titleQuery) > opdsSearchMaxBytes || !utf8.ValidString(titleQuery) || strings.ContainsRune(titleQuery, 0) {
 		return handleError(c, &services.ValidationError{Field: "q", Message: "must be valid UTF-8 text of at most 1024 bytes without null characters"})
 	}
+	sort := params.Get("sort")
+	if sort != "" && sort != opdsRecentSort {
+		return handleError(c, &services.ValidationError{Field: "sort", Message: "must be recent or empty"})
+	}
+	recentlyAdded := sort == opdsRecentSort
 	_, offset := parsePagination(c)
-	items, err := h.repo.ListEPUBs(c.Request().Context(), access, titleQuery, opdsPageSize+1, offset)
+	items, err := h.repo.ListEPUBs(c.Request().Context(), access, titleQuery, recentlyAdded, opdsPageSize+1, offset)
 	if err != nil {
 		return handleOPDSAuthError(c, err)
 	}
 	feed := opdsFeed{
-		ID:    fmt.Sprintf("urn:lit-ledger:opds:%d", access.LibraryID),
-		Title: access.LibraryName,
+		ID:        fmt.Sprintf("urn:lit-ledger:opds:%d", access.LibraryID),
+		Title:     access.LibraryName,
+		XMLNSOPDS: "http://opds-spec.org/2010/catalog",
 		Links: []opdsLink{
-			{Rel: "self", Href: opdsPageURL(offset, titleQuery), Type: opdsFeedMediaType},
+			{Rel: "self", Href: opdsPageURL(offset, titleQuery, sort), Type: opdsFeedMediaType},
 			{Rel: "start", Href: opdsCatalogPath, Type: opdsFeedMediaType},
 			{Rel: "search", Href: opdsSearchPath, Type: opdsSearchMediaType},
+			{Rel: opdsFacetRel, Href: opdsPageURL(0, titleQuery, ""), Type: opdsFeedMediaType, Title: "Title", FacetGroup: "Sort", ActiveFacet: !recentlyAdded},
+			{Rel: opdsFacetRel, Href: opdsPageURL(0, titleQuery, opdsRecentSort), Type: opdsFeedMediaType, Title: "Recently added", FacetGroup: "Sort", ActiveFacet: recentlyAdded},
 		},
 	}
 	if titleQuery != "" {
@@ -259,7 +277,7 @@ func (h opdsHandler) Catalog(c *echo.Context) error {
 	}
 	feed.Author.Name = "Lit Ledger"
 	if len(items) > opdsPageSize {
-		feed.Links = append(feed.Links, opdsLink{Rel: "next", Href: opdsPageURL(offset+opdsPageSize, titleQuery), Type: opdsFeedMediaType})
+		feed.Links = append(feed.Links, opdsLink{Rel: "next", Href: opdsPageURL(offset+opdsPageSize, titleQuery, sort), Type: opdsFeedMediaType})
 		items = items[:opdsPageSize]
 	}
 	updated := time.Unix(0, 0)

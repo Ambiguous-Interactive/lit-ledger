@@ -147,8 +147,8 @@ type OPDSEntry struct {
 
 var opdsTitlePatternEscaper = strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
 
-// ListEPUBs pages clean published EPUBs in the authenticated library, optionally filtering by title substring.
-func (r *OPDSRepository) ListEPUBs(ctx context.Context, access OPDSAccess, titleQuery string, limit, offset int) ([]OPDSEntry, error) {
+// ListEPUBs pages clean published EPUBs in the authenticated library, optionally filtering by title substring and ordering by publication time.
+func (r *OPDSRepository) ListEPUBs(ctx context.Context, access OPDSAccess, titleQuery string, recentlyAdded bool, limit, offset int) ([]OPDSEntry, error) {
 	limit, offset = normalizePagination(limit, offset)
 	args := appendBookVisibleToUserArgs(
 		[]any{access.CredentialID, access.UserID, access.LibraryID, access.UserID, access.UserID},
@@ -172,14 +172,14 @@ func (r *OPDSRepository) ListEPUBs(ctx context.Context, access OPDSAccess, title
 			JOIN books b ON b.library_id = l.id
 			JOIN editions e ON e.book_id = b.id AND e.is_physical = 0 AND e.format = 'epub'
 			JOIN storage_assets a ON ` + publishedEPUBAttachment + titleFilter + `
-			ORDER BY b.title, b.id, a.id LIMIT ? OFFSET ?
+			ORDER BY CASE WHEN ? THEN a.published_at END DESC, b.title, b.id, a.id LIMIT ? OFFSET ?
 		)
 		SELECT COALESCE(p.asset_id, ''), COALESCE(p.title, ''), p.published_at
 		FROM authorized_library l
 		LEFT JOIN asset_page p ON p.library_id = l.id
-		ORDER BY p.title, p.book_id, p.asset_id`)
-	args = append(args, limit, offset)
-	//#nosec G701 -- fixed SQL with bound credential, scope, and pagination
+		ORDER BY CASE WHEN ? THEN p.published_at END DESC, p.title, p.book_id, p.asset_id`)
+	args = append(args, recentlyAdded, limit, offset, recentlyAdded)
+	//#nosec G701 -- fixed SQL with bound credential, scope, sort, and pagination
 	rows, err := r.db.Reader().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("listing OPDS acquisitions: %w", err)

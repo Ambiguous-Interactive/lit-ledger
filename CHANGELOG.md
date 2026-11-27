@@ -10,6 +10,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Readers can sort a KOReader library or title search by recently published EPUB copies.
+
 - Readers can download books with a reading status for StoryGraph from Import / Export. The file includes their reviews. Ratings transfer for books marked read.
 
 - Bulk metadata enrichment lists conflicting editions under Skipped in the job audit. Librarians can review the matches on the book before applying catalog fields. The audit includes conflicts on fully populated books. Verified ISBN matches stay eligible when a comic issue number is written with or without a number sign or intervening space.

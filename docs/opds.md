@@ -13,7 +13,10 @@ future catalog and download requests from devices using it.
 
 To find an EPUB, open the catalog menu in KOReader and select **Search**.
 Enter part of its title. A search with no results means the current library
-has no published EPUBs with matching titles.
+has no published EPUBs with matching titles. Open the catalog menu and
+choose **Sort** → **Recently added** to see the newest copies published to
+the library first. Choose **Title** to return to alphabetical order. Both
+options also work in title-search results.
 
 ## Protocol
 
@@ -35,6 +38,13 @@ Case matching follows the database's rules, which ignore ASCII case in
 default configurations. A nonempty query can contain up to 1,024 bytes after
 trimming. An empty query returns the full catalog. Pagination links carry the
 active query. A malformed query returns 400.
+
+Acquisition feeds advertise a **Sort** facet with **Title** and **Recently
+added**. The default is alphabetical. `sort=recent` orders by the time each
+copy was published to Lit Ledger, newest first. Copies with the same
+publication time retain title order, with book and copy IDs breaking ties.
+Switching sort resets the page and keeps `q`. The `self` and `next` links
+include the selected sort. Unsupported nonempty `sort` values return 400.
 
 ## Absolute search URLs
 

@@ -43,12 +43,20 @@ func TestOPDSRepositoryContract(t *testing.T) {
 		if err != nil || access.LibraryID != libraryID || access.UserID != owner || access.CredentialID != item.ID {
 			t.Fatalf("unexpected OPDS scope %+v: %v", access, err)
 		}
-		if items, err := credentials.ListEPUBs(ctx, access, "", 51, 0); err != nil || items == nil || len(items) != 0 {
+		if items, err := credentials.ListEPUBs(ctx, access, "", false, 51, 0); err != nil || items == nil || len(items) != 0 {
 			t.Fatalf("authorized empty catalog returned %v, %v", items, err)
 		}
 		const titleQuery = "100%_!"
 		copies := make(map[string]string)
-		for _, title := range []string{"Guide to 100%_! Books", "Guide to 100 copies_!", "Guide to 100%x!"} {
+		for _, fixture := range []struct {
+			title       string
+			publishedAt int64
+		}{
+			{"Guide to 100%_! Books", 1700000000000},
+			{"Guide to 100 copies_!", 1700000001000},
+			{"Guide to 100%x!", 1700000001000},
+		} {
+			title := fixture.title
 			bookID, err := NewBookRepository(database).Create(ctx, &models.Book{Title: title, Source: "manual", LibraryID: libraryID})
 			if err != nil {
 				t.Fatal(err)
@@ -65,21 +73,27 @@ func TestOPDSRepositoryContract(t *testing.T) {
 				VALUES (?, ?, ?, ?, 'local', 'epub', 'application/epub+zip', 1, ?, '', 'clean', ?, ?)`)
 			//#nosec G701 -- fixed fixture SQL with bound asset, book scope, and timestamp values
 			if _, err := database.Writer().ExecContext(ctx, query, assetID, libraryID, editionID, assetID+".epub",
-				"2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881", now, now); err != nil {
+				"2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881", now, models.FromUnixMilli(fixture.publishedAt)); err != nil {
 				t.Fatal(err)
 			}
 			copies[title] = assetID
 		}
-		if items, err := credentials.ListEPUBs(ctx, access, titleQuery, 51, 0); err != nil ||
+		if items, err := credentials.ListEPUBs(ctx, access, titleQuery, false, 51, 0); err != nil ||
 			len(items) != 1 || items[0].AssetID != copies["Guide to 100%_! Books"] {
 			t.Fatalf("literal title search returned %v, %v", items, err)
+		}
+		for offset, title := range []string{"Guide to 100 copies_!", "Guide to 100%x!", "Guide to 100%_! Books"} {
+			items, err := credentials.ListEPUBs(ctx, access, "", true, 1, offset)
+			if err != nil || len(items) != 1 || items[0].AssetID != copies[title] {
+				t.Fatalf("recent copy at offset %d = %+v, want %q: %v", offset, items, title, err)
+			}
 		}
 		revoked := *membership
 		revoked.Role = models.InvitationRoleRevoked
 		if err := memberships.Upsert(ctx, &revoked); err != nil {
 			t.Fatal(err)
 		}
-		if items, err := credentials.ListEPUBs(ctx, access, titleQuery, 51, 0); !errors.Is(err, ErrNotFound) || len(items) != 0 {
+		if items, err := credentials.ListEPUBs(ctx, access, titleQuery, false, 51, 0); !errors.Is(err, ErrNotFound) || len(items) != 0 {
 			t.Errorf("catalog with a stale library grant returned %v, %v, want not found", items, err)
 		}
 		if err := memberships.Upsert(ctx, membership); err != nil {
@@ -97,7 +111,7 @@ func TestOPDSRepositoryContract(t *testing.T) {
 		if _, err := credentials.Authenticate(ctx, hash); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("revoked credential remained active: %v", err)
 		}
-		if items, err := credentials.ListEPUBs(ctx, access, titleQuery, 51, 0); !errors.Is(err, ErrNotFound) || len(items) != 0 {
+		if items, err := credentials.ListEPUBs(ctx, access, titleQuery, false, 51, 0); !errors.Is(err, ErrNotFound) || len(items) != 0 {
 			t.Errorf("catalog with a stale credential returned %v, %v, want not found", items, err)
 		}
 		for _, eventType := range []string{models.AuditEventOPDSCredentialIssued, models.AuditEventOPDSCredentialRevoked} {
