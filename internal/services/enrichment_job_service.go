@@ -801,7 +801,7 @@ func (s *EnrichmentJobService) runOnePending() error {
 
 	cancelled, auditFailures := s.runJob(ctx, job.ID, pending, policy)
 	if auditFailures > 0 {
-		reason := fmt.Sprintf("Unconfirmed book audit outcomes: %d. Check pending books for applied metadata before choosing which books to retry.", auditFailures)
+		reason := fmt.Sprintf("Unconfirmed book audit outcomes: %d. Check books with unknown outcomes for applied metadata before retrying.", auditFailures)
 		return s.finishIncompleteAudit(ctx, job.ID, cancelled, reason)
 	}
 
@@ -854,7 +854,7 @@ func (s *EnrichmentJobService) skipRemainingOnCancellation(auditCtx context.Cont
 	if err == nil {
 		return "", nil
 	}
-	const reason = "Could not confirm the skip of pending books after cancellation. Check pending books before choosing which books to retry."
+	const reason = "Could not confirm the skip of some books after cancellation. Check books with unknown outcomes before retrying."
 	status, reportErr := s.recordIncompleteAudit(auditCtx, jobID, true, reason)
 	if reportErr != nil {
 		reportErr = fmt.Errorf("record incomplete audit: %w", reportErr)

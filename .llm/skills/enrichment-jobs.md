@@ -36,11 +36,16 @@ is `s.repo.GetActiveJob`.
 
 ## Restart-Safe Orphan Recovery
 
-`Start(ctx)` runs `repo.RepairOrphans(ctx)` BEFORE launching the
-worker. `running` rows become `failed` with
-`last_error = 'interrupted by process restart'`; child `pending` rows
-flip to `skipped` in the SAME transaction. `queued` rows are LEFT
-ALONE — the worker's notify loop picks them up.
+`Start(ctx)` runs `repo.RepairOrphans(ctx)` before launching the worker.
+Running jobs become failed, and the repair preserves every recorded outcome
+and counter. A pending audit row on a job that started has no recorded outcome.
+The catalog write may have committed, so Job Detail shows **outcome unknown**
+and the restart diagnostic asks the librarian to inspect those books before
+retrying. Pending rows on a terminal job that never started show **not started**.
+The worker picks up queued jobs after boot.
+
+`TestEnrichmentRestartAfterUnrecordedApplyServiceDBContract` exercises a catalog
+write followed by audit-write loss and a worker restart on SQLite and Postgres.
 
 ## Filter Resolution Happens at Enqueue Time
 
@@ -166,22 +171,20 @@ in-process path).
 
 Two related rules govern shutdown / cancellation cleanup:
 
-1. **Audit writes use a Background-derived ctx**. `processOne` and the
-   per-book panic recovery use `context.WithTimeout(context.Background(),
-5*time.Second)` for the `MarkBookProcessed` call so an in-flight
-   per-book write completes even when Stop has already cancelled the
-   worker ctx. Without this, mid-shutdown cancellation would leave the
-   per-book audit row permanently `pending`.
-2. **Bulk skip after wg.Wait**. When cancellation is observed,
-   `runOnePending` calls `repo.MarkRemainingSkipped(jobID)` AFTER
-   `wg.Wait()` returns. At that point no per-book goroutine is racing
-   the per-row state, so the bulk UPDATE is unambiguous. (The earlier
-   per-id loop could race with workers still completing.)
+1. **Audit writes outlive worker cancellation**. `processOne` and per-book
+   panic recovery derive a bounded audit context from
+   `context.WithoutCancel(ctx)`. This preserves activity values and gives
+   in-flight outcomes time to persist after Stop cancels the worker.
+2. **Bulk skip after wg.Wait**. After all worker goroutines exit,
+   `runOnePending` can skip remaining books for a cancelled job when every
+   attempted outcome was recorded. Audit write failures leave unrecorded
+   outcomes for inspection. The worker retries finalization without replaying
+   catalog writes.
 
 Coverage: `TestEnrichmentJobService_StopMidJobMarksAuditRows` in
 [`internal/services/enrichment_job_service_test.go`](../../internal/services/enrichment_job_service_test.go)
 and `TestEnrichmentJobsRepository_MarkRemainingSkipped` /
-`TestEnrichmentJobsRepository_RepairOrphansMarksChildrenSkipped` in
+`TestEnrichmentJobsRepository_RepairOrphansPreservesUnknownOutcomes` in
 [`internal/db/enrichment_jobs_test.go`](../../internal/db/enrichment_jobs_test.go).
 
 ## Rate Limiting & Frontend Debounce
@@ -198,15 +201,17 @@ and `TestEnrichmentJobsRepository_MarkRemainingSkipped` /
   (400ms trailing) so the practical request rate is one preview per
   edit burst even with continuous typing.
 
-## Frontend Conditional Polling
+## Frontend Realtime Refresh
 
-The active-job and detail queries on
-[`EnrichmentJobs.tsx`](../../web/src/pages/EnrichmentJobs.tsx) and
-[`Library.tsx`](../../web/src/pages/Library.tsx) use a callback form of
-`refetchInterval` so polling stops the moment data is null OR the job
-status is terminal (`completed` / `failed` / `cancelled`). The
-recent-jobs list slows from 5s to 15s when no active job exists so an
-idle history page does not burn 12 hits/min.
+[Enrichment Jobs](../../web/src/pages/EnrichmentJobs.tsx) refreshes its active,
+recent, and detail queries through SSE on the `jobs` topic. The detail cache key
+uses `["enrichment-jobs", "detail", String(jobID), offset]`. The server sends
+the string-ID prefix so progress and status events refresh the visible book page.
+Paging selects the job explicitly so it stays visible after it finishes.
+
+[Library](../../web/src/pages/Library.tsx) also subscribes to the `jobs` topic.
+Its active-job query polls every two seconds while the job is running as a
+fallback. That interval stops when the job leaves the running state.
 
 ## CHANGELOG / Migration Notes
 
@@ -224,13 +229,13 @@ mandatory whenever a new migration lands under
 
 ## Common Mistakes
 
-| Mistake                                                                  | Fix                                                                                                                                 |
-| ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
-| Adding a repo I/O call before `s.repo.GetActiveJob` in `Enqueue`         | The contract test enforces `GetActiveJob` as the FIRST `s.{repo,booksRepo}.*` call. Move the new call after the guard.              |
-| Forgetting to bump `expectedMigrationCount` after adding a migration     | Add the filename to the `expectedMigrations` slice and increment the constant.                                                      |
-| Using the worker ctx for an audit write that must survive Stop           | Derive a fresh `context.WithTimeout(context.Background(), 5*time.Second)` for the audit call.                                       |
-| Adding `refetchInterval: <ms>` for a job-status query without a callback | Use the callback form so polling stops on `null` data and on terminal status.                                                       |
-| Rate-limiting `/preview` to "match" Enqueue's cooldown                   | Preview is read-only and must stay unlimited so it never collides with the operator's submit click. Debounce on the client instead. |
+| Mistake                                                              | Fix                                                                                                                                 |
+| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Adding a repo I/O call before `s.repo.GetActiveJob` in `Enqueue`     | The contract test enforces `GetActiveJob` as the FIRST `s.{repo,booksRepo}.*` call. Move the new call after the guard.              |
+| Forgetting to bump `expectedMigrationCount` after adding a migration | Add the filename to the `expectedMigrations` slice and increment the constant.                                                      |
+| Using the worker ctx for an audit write that must survive Stop       | Apply the audit timeout to `context.WithoutCancel(ctx)` to retain activity values.                                                  |
+| Using a numeric job ID in the Job Detail query key                   | Use a string ID to match the prefix published by the server.                                                                        |
+| Rate-limiting `/preview` to "match" Enqueue's cooldown               | Preview is read-only and must stay unlimited so it never collides with the operator's submit click. Debounce on the client instead. |
 
 ## Related Skills
 

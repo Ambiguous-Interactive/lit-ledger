@@ -365,6 +365,10 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Keep unrecorded bulk metadata outcomes visible after a restart. Job Detail
+  distinguishes unknown outcomes from jobs that never started and lets
+  librarians page through all book outcomes before retrying.
+
 - Retry bulk metadata audit writes without rerunning enrichment. If the
   outcome cannot be confirmed, the job reports the audit failure and keeps
   pending books available for inspection before a retry.

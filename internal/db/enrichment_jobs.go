@@ -662,68 +662,29 @@ func (r *EnrichmentJobsRepository) ListPendingBookIDs(ctx context.Context, jobID
 	return out, nil
 }
 
-// RepairOrphans rewrites every 'running' job to 'failed' with a fixed
-// last_error message AND marks every still-pending child row of any
-// orphaned job as 'skipped' so the per-book audit view never shows
-// permanently-pending rows for a job whose process is gone. Returns the
-// number of parent rows fixed. Called from
-// services.EnrichmentJobService.Start at boot so a process restart cannot
-// leave a permanently-stuck active job.
-//
-// 'queued' jobs are intentionally LEFT ALONE: a queued job can be picked
-// up by the worker on the next start, and rewriting it to 'failed' would
-// surprise operators who submitted a job seconds before a restart. The
-// worker will mark it running normally.
-//
-// Both UPDATEs run in a single transaction so the parent and child
-// rows transition atomically — a partial repair would leave the audit
-// view inconsistent with the parent state.
+// RepairOrphans fails jobs left running by the previous process. Pending
+// rows have no recorded outcome, so the audit and its counters stay intact.
+// Queued jobs remain eligible for the worker to pick up at boot.
 func (r *EnrichmentJobsRepository) RepairOrphans(ctx context.Context) (int, error) {
-	finishedAt := models.Now()
-	tx, err := r.db.Writer().BeginTx(ctx, nil)
-	if err != nil {
-		return 0, fmt.Errorf("enrichment repo: begin repair tx: %w", err)
-	}
-	defer tx.Rollback()
-
-	parentUpdateQuery := r.db.Dialect().RewritePlaceholders(
+	const interrupted = "interrupted by process restart"
+	const unconfirmed = interrupted + ". Check books with unknown outcomes for applied metadata before retrying."
+	query := r.db.Dialect().RewritePlaceholders(
 		`UPDATE enrichment_jobs
 		    SET status='failed',
 		        finished_at=?,
-		        last_error='interrupted by process restart'
+		        last_error=CASE WHEN EXISTS (
+		            SELECT 1 FROM enrichment_job_books
+		             WHERE job_id=enrichment_jobs.id AND status='pending'
+		        ) THEN ? ELSE ? END
 		  WHERE status='running'`)
-	//#nosec G701 -- parentUpdateQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; finished_at is still bound as a parameter
-	res, err := tx.ExecContext(ctx, parentUpdateQuery, finishedAt)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; values are bound as parameters
+	res, err := r.db.Writer().ExecContext(ctx, query, models.Now(), unconfirmed, interrupted)
 	if err != nil {
 		return 0, fmt.Errorf("enrichment repo: repair orphans: %w", err)
 	}
 	affected, err := res.RowsAffected()
 	if err != nil {
 		return 0, fmt.Errorf("enrichment repo: repair orphans rows affected: %w", err)
-	}
-	// Mark child rows of every now-failed job as skipped. We scope the
-	// child UPDATE to jobs that are currently 'failed' AND whose
-	// finished_at matches the sweep timestamp so we only touch the
-	// rows this sweep just transitioned (idempotent across boots: a
-	// previously-repaired job whose finished_at differs is left alone).
-	if affected > 0 {
-		childUpdateQuery := r.db.Dialect().RewritePlaceholders(
-			`UPDATE enrichment_job_books
-			    SET status='skipped', processed_at=?
-			  WHERE status='pending'
-			    AND job_id IN (
-			        SELECT id FROM enrichment_jobs
-			         WHERE status='failed' AND finished_at=?
-			    )`)
-		//#nosec G701 -- childUpdateQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; finished_at is still bound as a parameter (twice)
-		if _, err := tx.ExecContext(ctx, childUpdateQuery,
-			finishedAt, finishedAt,
-		); err != nil {
-			return 0, fmt.Errorf("enrichment repo: repair orphan child rows: %w", err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("enrichment repo: commit repair tx: %w", err)
 	}
 	return int(affected), nil
 }

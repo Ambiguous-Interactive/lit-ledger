@@ -22,6 +22,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import DataErrorState from "@/components/DataErrorState";
 import JobProgress from "@/components/JobProgress";
 import JobsPanel from "@/components/JobsPanel";
 
@@ -50,8 +51,109 @@ function enrichmentToActivityEntry(job: EnrichmentJob): ActivityEntry {
   };
 }
 
-function EnrichmentJobs() {
+const bookPageSize = 50;
+const pageButtonClassName =
+  "aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-card aria-disabled:active:translate-y-0";
+
+function EnrichmentJobDetail({
+  jobID,
+  onBrowse,
+}: {
+  jobID: number;
+  onBrowse: (jobID: number) => void;
+}) {
   const queryClient = useQueryClient();
+  const [selectedOffset, setSelectedOffset] = useState<number | null>(null);
+  const offset = selectedOffset ?? 0;
+  const detailQuery = useQuery({
+    queryKey: ["enrichment-jobs", "detail", String(jobID), offset],
+    queryFn: () => getEnrichmentJob(jobID, { limit: bookPageSize, offset }),
+  });
+  const cancelMutation = useMutation({
+    mutationFn: () => cancelEnrichmentJob(jobID),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["enrichment-jobs"] });
+    },
+  });
+
+  const detail = detailQuery.data?.data;
+  const total = detail?.books.meta.total ?? 0;
+  const previousOffset = offset - bookPageSize;
+  const nextOffset = offset + bookPageSize;
+  const canGoPrevious = previousOffset >= 0;
+  const canGoNext = nextOffset < total;
+
+  function changePage(pageOffset: number, canNavigate: boolean) {
+    if (!canNavigate) return;
+    onBrowse(jobID);
+    setSelectedOffset(pageOffset);
+  }
+
+  return (
+    <div className="flex flex-col gap-3">
+      {detail && <JobProgress job={detail.job} books={detail.books.data} />}
+      {detailQuery.isPending && (
+        <p role="status" className="text-sm text-muted-foreground">
+          Loading job detail…
+        </p>
+      )}
+      {detailQuery.isError && (
+        <DataErrorState
+          message="Could not load job detail."
+          onRetry={() => void detailQuery.refetch({ cancelRefetch: false })}
+          compact
+        />
+      )}
+      {(total > bookPageSize || selectedOffset !== null) && (
+        <nav
+          aria-label="Book outcome pages"
+          className="flex flex-wrap items-center justify-end gap-2"
+        >
+          {detail && (
+            <span role="status" className="text-sm text-muted-foreground">
+              Books {offset + 1}–{offset + detail.books.data.length} of {total}
+            </span>
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className={pageButtonClassName}
+            aria-disabled={!canGoPrevious}
+            onClick={() => changePage(previousOffset, canGoPrevious)}
+          >
+            Previous
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className={pageButtonClassName}
+            aria-disabled={!canGoNext}
+            onClick={() => changePage(nextOffset, canGoNext)}
+          >
+            Next
+          </Button>
+        </nav>
+      )}
+      {(detail?.job.status === "queued" ||
+        detail?.job.status === "running") && (
+        <div>
+          <Button
+            variant="destructive"
+            size="sm"
+            disabled={cancelMutation.isPending}
+            onClick={() => cancelMutation.mutate()}
+          >
+            Cancel job
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function EnrichmentJobs() {
   // Realtime invalidation: every status / progress transition for an
   // enrichment job (queued → running → succeeded / failed / cancelled,
   // and per-row processedBooks tick) is published on the `jobs` topic.
@@ -72,21 +174,6 @@ function EnrichmentJobs() {
   });
 
   const detailJobID = selectedJobID ?? activeJobQuery.data?.data?.id ?? null;
-  const detailQuery = useQuery({
-    queryKey: ["enrichment-jobs", "detail", detailJobID],
-    queryFn: () =>
-      detailJobID === null
-        ? Promise.reject(new Error("no job selected"))
-        : getEnrichmentJob(detailJobID, { limit: 50, offset: 0 }),
-    enabled: detailJobID !== null,
-  });
-
-  const cancelMutation = useMutation({
-    mutationFn: (id: number) => cancelEnrichmentJob(id),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["enrichment-jobs"] });
-    },
-  });
 
   const renderJobRow = (job: EnrichmentJob) => (
     <TableRow
@@ -94,7 +181,17 @@ function EnrichmentJobs() {
       className="cursor-pointer"
       onClick={() => setSelectedJobID(job.id)}
     >
-      <TableCell>#{job.id}</TableCell>
+      <TableCell>
+        <Button
+          type="button"
+          size="sm"
+          variant="link"
+          className="h-auto p-0"
+          aria-current={job.id === detailJobID}
+        >
+          #{job.id}
+        </Button>
+      </TableCell>
       <TableCell>{job.status}</TableCell>
       <TableCell>
         {job.processedBooks} / {job.totalBooks}
@@ -134,34 +231,16 @@ function EnrichmentJobs() {
 
       <Card className="p-4">
         <h2 className="mb-3 text-xl font-semibold">Job detail</h2>
-        {detailQuery.isLoading ? (
-          <p className="text-sm text-muted-foreground">Loading…</p>
-        ) : !detailQuery.data ? (
+        {detailJobID === null ? (
           <p className="text-sm text-muted-foreground">
             No active or selected job.
           </p>
         ) : (
-          <div className="flex flex-col gap-3">
-            <JobProgress
-              job={detailQuery.data.data.job}
-              books={detailQuery.data.data.books.data}
-            />
-            {(detailQuery.data.data.job.status === "queued" ||
-              detailQuery.data.data.job.status === "running") && (
-              <div>
-                <Button
-                  variant="destructive"
-                  size="sm"
-                  disabled={cancelMutation.isPending}
-                  onClick={() =>
-                    cancelMutation.mutate(detailQuery.data.data.job.id)
-                  }
-                >
-                  Cancel job
-                </Button>
-              </div>
-            )}
-          </div>
+          <EnrichmentJobDetail
+            key={detailJobID}
+            jobID={detailJobID}
+            onBrowse={setSelectedJobID}
+          />
         )}
       </Card>
 

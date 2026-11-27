@@ -348,16 +348,6 @@ func (f *fakeEnrichmentRepo) RepairOrphans(_ context.Context) (int, error) {
 			j.FinishedAt = &now
 			s := "interrupted by process restart"
 			j.LastError = &s
-			// Mirror the real repo: mark child pending rows as
-			// skipped so the audit view stays consistent with the
-			// orphaned parent.
-			for _, b := range f.books[j.ID] {
-				if b.Status == models.EnrichmentJobBookStatusPending {
-					b.Status = models.EnrichmentJobBookStatusSkipped
-					stamp := now
-					b.ProcessedAt = &stamp
-				}
-			}
 			n++
 		}
 	}

@@ -3,7 +3,12 @@ import { http, HttpResponse } from "msw/http";
 import { act } from "@testing-library/react";
 
 import { server } from "@/test/msw-server";
-import { renderWithProviders, waitFor } from "@/test/test-utils";
+import {
+  renderWithProviders,
+  screen,
+  userEvent,
+  waitFor,
+} from "@/test/test-utils";
 import EnrichmentJobs from "@/pages/EnrichmentJobs";
 import realtimeManager from "@/lib/realtime";
 
@@ -252,5 +257,88 @@ describe("EnrichmentJobs realtime invalidation", () => {
       expect(activeCalls).toBeGreaterThan(beforeActive);
       expect(listCalls).toBeGreaterThan(beforeList);
     });
+  });
+
+  it("refreshes the visible book page on a job-specific progress event", async () => {
+    const job = {
+      id: 7,
+      libraryId: 1,
+      status: "running",
+      filter: {},
+      totalBooks: 51,
+      processedBooks: 50,
+      succeededBooks: 50,
+      failedBooks: 0,
+      progress: 50 / 51,
+      createdAt: "2026-04-26T00:00:00Z",
+    };
+    let bookStatus = "pending";
+    let finished = false;
+    server.use(
+      http.get("/api/enrichment/jobs/active", () =>
+        HttpResponse.json({ data: finished ? null : job }),
+      ),
+      http.get("/api/enrichment/jobs", () =>
+        HttpResponse.json({
+          data: [job],
+          meta: { total: 1, limit: 20, offset: 0 },
+        }),
+      ),
+      http.get("/api/enrichment/jobs/7", ({ request }) => {
+        const offset = Number(new URL(request.url).searchParams.get("offset"));
+        const books =
+          offset === 0
+            ? Array.from({ length: 50 }, (_, index) => ({
+                jobId: job.id,
+                bookId: index + 1,
+                status: "succeeded",
+              }))
+            : [{ jobId: job.id, bookId: 51, status: bookStatus }];
+        return HttpResponse.json({
+          data: {
+            job: finished ? { ...job, status: "failed" } : job,
+            books: { data: books, meta: { total: 51, limit: 50, offset } },
+          },
+        });
+      }),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(<EnrichmentJobs />);
+    await user.click(await screen.findByRole("button", { name: "Next" }));
+    expect(await screen.findByText("pending")).toBeInTheDocument();
+
+    const es = lastRealtimeEs();
+    bookStatus = "failed";
+    const publish = (action: string, seq: number) => {
+      act(() => {
+        es.fireMessage("jobs", {
+          v: 1,
+          topic: "jobs",
+          action,
+          invalidate: [
+            ["enrichment-jobs", "active"],
+            ["enrichment-jobs", "list"],
+            ["enrichment-jobs", "detail", "7"],
+          ],
+          ts: "2026-04-29T00:00:00Z",
+          seq,
+        });
+      });
+    };
+    act(() => es.fireOpen());
+    publish("progress", 2);
+
+    expect(
+      await screen.findByText("failed", { exact: true }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Book #51")).toBeInTheDocument();
+
+    finished = true;
+    publish("status", 3);
+    expect(
+      await screen.findByText("No active jobs right now."),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("status: failed")).toBeInTheDocument();
+    expect(screen.getByText("Book #51")).toBeInTheDocument();
   });
 });

@@ -32,6 +32,10 @@ function statusVariant(
 
 function JobProgress({ job, books }: JobProgressProps) {
   const percent = Math.min(100, Math.round(job.progress * 100));
+  let pendingLabel = "pending";
+  if (job.status !== "queued" && job.status !== "running") {
+    pendingLabel = job.startedAt ? "outcome unknown" : "not started";
+  }
   return (
     <div className="flex flex-col gap-3" data-testid="job-progress">
       <div className="flex items-baseline justify-between">
@@ -77,7 +81,9 @@ function JobProgress({ job, books }: JobProgressProps) {
               className="flex items-center justify-between border-b border-border py-1 last:border-b-0"
             >
               <span>Book #{book.bookId}</span>
-              <Badge variant={statusVariant(book.status)}>{book.status}</Badge>
+              <Badge variant={statusVariant(book.status)}>
+                {book.status === "pending" ? pendingLabel : book.status}
+              </Badge>
               {book.error && (
                 <span
                   className="ml-2 truncate text-destructive"

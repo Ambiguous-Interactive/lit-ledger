@@ -423,11 +423,7 @@ func TestEnrichmentJobsRepository_MarkRemainingSkipped(t *testing.T) {
 	}
 }
 
-// TestEnrichmentJobsRepository_RepairOrphansMarksChildrenSkipped pins L7:
-// when the boot-time orphan repair flips a 'running' job to 'failed',
-// any child rows still in 'pending' MUST also transition to 'skipped'
-// so the per-book audit view does not show permanently-pending rows.
-func TestEnrichmentJobsRepository_RepairOrphansMarksChildrenSkipped(t *testing.T) {
+func TestEnrichmentJobsRepository_RepairOrphansPreservesUnknownOutcomes(t *testing.T) {
 	t.Parallel()
 
 	database := newTestDBWithMigrations(t)
@@ -459,8 +455,8 @@ func TestEnrichmentJobsRepository_RepairOrphansMarksChildrenSkipped(t *testing.T
 			}
 			continue
 		}
-		if b.Status != models.EnrichmentJobBookStatusSkipped {
-			t.Errorf("orphaned pending book %d: status = %q, want skipped", b.BookID, b.Status)
+		if b.Status != models.EnrichmentJobBookStatusPending || b.ProcessedAt != nil {
+			t.Errorf("orphaned book %d: audit = %+v, want unrecorded outcome", b.BookID, b)
 		}
 	}
 }

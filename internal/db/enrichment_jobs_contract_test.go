@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -1107,7 +1108,9 @@ func runEnrichmentJobsRepositoryContract(t *testing.T, database *DB) {
 	if err := repo.MarkRunning(ctx, runningOrphan.ID); err != nil {
 		t.Fatalf("MarkRunning(runningOrphan) returned error: %v", err)
 	}
-	// Repair the running orphan first — its child rows transition with it.
+	if err := repo.MarkBookProcessed(ctx, runningOrphan.ID, orphanBookIDs[0], models.EnrichmentJobBookStatusSucceeded, ""); err != nil {
+		t.Fatalf("MarkBookProcessed(runningOrphan) returned error: %v", err)
+	}
 	n5, err := repo.RepairOrphans(ctx)
 	if err != nil {
 		t.Fatalf("RepairOrphans(running orphan) returned error: %v", err)
@@ -1122,20 +1125,21 @@ func runEnrichmentJobsRepositoryContract(t *testing.T, database *DB) {
 	if gotOrphan.Status != models.EnrichmentJobStatusFailed {
 		t.Fatalf("GetJob(runningOrphan post-repair).Status = %q, want failed", gotOrphan.Status)
 	}
-	if gotOrphan.LastError == nil || *gotOrphan.LastError != "interrupted by process restart" {
-		t.Fatalf("GetJob(runningOrphan post-repair).LastError = %v, want %q",
-			gotOrphan.LastError, "interrupted by process restart")
+	if gotOrphan.LastError == nil || !strings.Contains(*gotOrphan.LastError, "before retrying") {
+		t.Fatalf("repaired job diagnostic = %v, want guidance to inspect books before retrying", gotOrphan.LastError)
+	}
+	if gotOrphan.ProcessedBooks != 1 || gotOrphan.SucceededBooks != 1 || gotOrphan.FailedBooks != 0 {
+		t.Fatalf("repaired job counters = %+v, want only the recorded success counted", gotOrphan)
 	}
 	assertEnrichmentJobColumnIsNotNull(t, database, runningOrphan.ID, "finished_at")
 	orphanChildren, _, err := repo.ListJobBooks(ctx, runningOrphan.ID, 100, 0)
 	if err != nil {
 		t.Fatalf("ListJobBooks(runningOrphan post-repair) returned error: %v", err)
 	}
-	for _, b := range orphanChildren {
-		if b.Status != models.EnrichmentJobBookStatusSkipped {
-			t.Fatalf("runningOrphan child book %d Status = %q, want skipped", b.BookID, b.Status)
-		}
-		assertEnrichmentJobBookColumnIsNotNull(t, database, runningOrphan.ID, b.BookID, "processed_at")
+	if len(orphanChildren) != 2 || orphanChildren[0].Status != models.EnrichmentJobBookStatusSucceeded ||
+		orphanChildren[0].ProcessedAt == nil || orphanChildren[1].Status != models.EnrichmentJobBookStatusPending ||
+		orphanChildren[1].ProcessedAt != nil {
+		t.Fatalf("orphan audit rows = %+v, want recorded success and unrecorded outcome", orphanChildren)
 	}
 	// Re-run: returns 0 (running orphan already transitioned).
 	n6, err := repo.RepairOrphans(ctx)
@@ -1146,88 +1150,36 @@ func runEnrichmentJobsRepositoryContract(t *testing.T, database *DB) {
 		t.Fatalf("RepairOrphans(re-run) = %d, want 0", n6)
 	}
 
-	// Child-sweep scope contract: a pre-existing 'failed' job that has its
-	// own pending child rows (e.g. a worker that finished via
-	// MarkJobCompleted(running → failed) but left some children pending
-	// before the wrap-up) must NOT have its children rewritten when a
-	// later RepairOrphans sweep transitions UNRELATED running orphans.
-	// The scope filter on the child UPDATE keys on
-	// `status='failed' AND finished_at=<sweep_ts>`. A regression that
-	// dropped the `finished_at=?` clause would sweep pending children of
-	// LEGITIMATE prior-failure jobs into 'skipped' too — this case pins
-	// that the scope works.
-	preExistingFailedJob := &models.EnrichmentJob{
-		Filter: models.EnrichmentFilter{TitleContains: enrichmentJobsContractMarker + " pre-existing-failed"},
+	// An orphan whose outcomes were all recorded still failed to finalize,
+	// but its repair should not tell the operator to inspect pending books.
+	recordedOrphan := &models.EnrichmentJob{}
+	if err := repo.CreateJob(ctx, recordedOrphan, []int64{3401}); err != nil {
+		t.Fatal(err)
 	}
-	if err := repo.CreateJob(ctx, preExistingFailedJob, []int64{3301, 3302}); err != nil {
-		t.Fatalf("CreateJob(preExistingFailedJob) returned error: %v", err)
+	if err := repo.MarkRunning(ctx, recordedOrphan.ID); err != nil {
+		t.Fatal(err)
 	}
-	// Force status=failed via raw UPDATE so the child rows stay 'pending'.
-	// The legitimate finished_at is deliberately a far-past timestamp that
-	// the RepairOrphans sweep below cannot match.
-	const preExistingFailedFinishedAtMillis int64 = 1_500_000_000_000
-	forceEnrichmentJobStatus(t, database, preExistingFailedJob.ID, string(models.EnrichmentJobStatusFailed))
-	{
-		query := database.Dialect().RewritePlaceholders(
-			"UPDATE enrichment_jobs SET finished_at = ? WHERE id = ?")
-		//#nosec G701 -- test-owned raw UPDATE pinning a deterministic finished_at for the RepairOrphans-scope contract; values are still bound as parameters
-		if _, err := database.Writer().ExecContext(context.Background(), query, preExistingFailedFinishedAtMillis, preExistingFailedJob.ID); err != nil {
-			t.Fatalf("forcing preExistingFailedJob.finished_at: %v", err)
-		}
+	const skipReason = "skipped after manual review"
+	if err := repo.MarkBookProcessed(ctx, recordedOrphan.ID, 3401, models.EnrichmentJobBookStatusSkipped, skipReason); err != nil {
+		t.Fatal(err)
 	}
-	// Sanity-check: both children of preExistingFailedJob start 'pending'.
-	preFailedKidsPre, _, err := repo.ListJobBooks(ctx, preExistingFailedJob.ID, 100, 0)
+	if n, err := repo.RepairOrphans(ctx); n != 1 || err != nil {
+		t.Fatalf("RepairOrphans(recordedOrphan) = %d, %v, want 1, nil", n, err)
+	}
+	recorded, err := repo.GetJob(ctx, recordedOrphan.ID)
 	if err != nil {
-		t.Fatalf("ListJobBooks(preExistingFailedJob pre-sweep) returned error: %v", err)
+		t.Fatal(err)
 	}
-	for _, b := range preFailedKidsPre {
-		if b.Status != models.EnrichmentJobBookStatusPending {
-			t.Fatalf("preExistingFailedJob child %d status = %q, want pending pre-sweep", b.BookID, b.Status)
-		}
+	if recorded.LastError == nil || *recorded.LastError != "interrupted by process restart" || recorded.ProcessedBooks != 1 {
+		t.Fatalf("repaired job = %+v, want restart message and one recorded outcome", recorded)
 	}
-	// Stand up a fresh running orphan whose RepairOrphans transition is what
-	// the sweep will write. Its sweep timestamp will be the current
-	// wall-clock ms — distinct from preExistingFailedJob.finished_at, which
-	// is pinned to 1_500_000_000_000 (year 2017-ish).
-	scopeOrphan := &models.EnrichmentJob{
-		Filter: models.EnrichmentFilter{TitleContains: enrichmentJobsContractMarker + " scope-orphan"},
-	}
-	if err := repo.CreateJob(ctx, scopeOrphan, []int64{3401}); err != nil {
-		t.Fatalf("CreateJob(scopeOrphan) returned error: %v", err)
-	}
-	if err := repo.MarkRunning(ctx, scopeOrphan.ID); err != nil {
-		t.Fatalf("MarkRunning(scopeOrphan) returned error: %v", err)
-	}
-	nScope, err := repo.RepairOrphans(ctx)
+	recordedBooks, _, err := repo.ListJobBooks(ctx, recordedOrphan.ID, 100, 0)
 	if err != nil {
-		t.Fatalf("RepairOrphans(scope contract) returned error: %v", err)
+		t.Fatal(err)
 	}
-	if nScope != 1 {
-		t.Fatalf("RepairOrphans(scope contract) = %d, want 1 (only scopeOrphan should transition)", nScope)
-	}
-	// scopeOrphan is now failed; its single child is skipped.
-	scopeKids, _, err := repo.ListJobBooks(ctx, scopeOrphan.ID, 100, 0)
-	if err != nil {
-		t.Fatalf("ListJobBooks(scopeOrphan post-sweep) returned error: %v", err)
-	}
-	for _, b := range scopeKids {
-		if b.Status != models.EnrichmentJobBookStatusSkipped {
-			t.Fatalf("scopeOrphan child %d status = %q, want skipped post-sweep", b.BookID, b.Status)
-		}
-	}
-	// THE KEY ASSERTION: preExistingFailedJob's children must STILL be
-	// pending — the sweep's scope filter excluded them because their
-	// parent's finished_at (1_500_000_000_000) does not match the sweep
-	// timestamp (current wall clock ms).
-	preFailedKidsPost, _, err := repo.ListJobBooks(ctx, preExistingFailedJob.ID, 100, 0)
-	if err != nil {
-		t.Fatalf("ListJobBooks(preExistingFailedJob post-sweep) returned error: %v", err)
-	}
-	for _, b := range preFailedKidsPost {
-		if b.Status != models.EnrichmentJobBookStatusPending {
-			t.Fatalf("preExistingFailedJob child %d status = %q post-sweep, want pending (scope filter must exclude pre-existing failed-job children)",
-				b.BookID, b.Status)
-		}
+	if len(recordedBooks) != 1 || recordedBooks[0].Status != models.EnrichmentJobBookStatusSkipped ||
+		recordedBooks[0].Error == nil || *recordedBooks[0].Error != skipReason {
+		t.Fatalf("recorded outcomes = %+v, want skip with original reason", recordedBooks)
 	}
 
 	// Set up the queued-and-completed companions for the larger scenario:

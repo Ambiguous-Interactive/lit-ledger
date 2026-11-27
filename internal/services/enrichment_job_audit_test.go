@@ -203,7 +203,7 @@ func TestEnrichmentJobService_AuditWriteRecovery(t *testing.T) {
 					t.Errorf("finalization attempts = %d, want %d", repo.finalizeAttempts, tc.finalizeErrors+1)
 				}
 				if got.ProcessedBooks != 0 || got.LastError == nil ||
-					!strings.Contains(*got.LastError, "pending") || !strings.Contains(*got.LastError, "retry") {
+					!strings.Contains(*got.LastError, "unknown outcomes") || !strings.Contains(*got.LastError, "retry") {
 					t.Errorf("incomplete audit job = %+v, want pending rows and retry guidance", got)
 				}
 				return
@@ -219,6 +219,98 @@ func TestEnrichmentJobService_AuditWriteRecovery(t *testing.T) {
 				t.Errorf("audit reason = %+v, want %s", rows[0], tc.reason)
 			}
 		})
+	}
+}
+
+func TestEnrichmentRestartAfterUnrecordedApplyServiceDBContract(t *testing.T) {
+	t.Parallel()
+
+	runServiceDBContract(t, "enrichment_restart_audit", testEnrichmentRestartAfterUnrecordedApply)
+}
+
+func testEnrichmentRestartAfterUnrecordedApply(t *testing.T, database *db.DB) {
+	t.Helper()
+
+	ctx := t.Context()
+	books := db.NewBookRepository(database)
+	bookID, err := books.Create(ctx, &models.Book{Title: "Original title"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := db.NewEnrichmentJobsRepository(database)
+	job := &models.EnrichmentJob{}
+	if err := repo.CreateJob(ctx, job, []int64{bookID}); err != nil {
+		t.Fatal(err)
+	}
+
+	workerCtx, shutdown := context.WithCancel(ctx)
+	defer shutdown()
+	const appliedTitle = "Enriched title"
+	enricher := &fakeBookEnricher{fn: func(id int64) error {
+		defer shutdown()
+		book, err := books.GetByID(ctx, id)
+		if err != nil {
+			return err
+		}
+		book.Title = appliedTitle
+		return books.UpdateMetadata(ctx, book)
+	}}
+	worker, _ := newTestEnrichmentService(t, nil, enricher)
+	worker.rootCtx = workerCtx
+	worker.repo = &failingEnrichmentAuditRepo{
+		EnrichmentJobsRepository: repo,
+		writeErrors:              3,
+		finalizeErrors:           1,
+	}
+	if err := worker.runOnePending(); err == nil {
+		t.Fatal("run pending succeeded despite audit and finalization write failures")
+	}
+	before, err := repo.GetJob(ctx, job.ID)
+	if err != nil || before.Status != models.EnrichmentJobStatusRunning {
+		t.Fatalf("job before restart = %+v, %v, want running", before, err)
+	}
+	book, err := books.GetByID(ctx, bookID)
+	if err != nil || book.Title != appliedTitle {
+		t.Fatalf("book before restart = %+v, %v, want applied title", book, err)
+	}
+
+	restarted, _ := newTestEnrichmentService(t, nil, enricher)
+	restarted.repo = repo
+	if err := restarted.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stopCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	defer func() {
+		if err := restarted.Stop(stopCtx); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := restarted.runOnePending(); err != nil {
+		t.Fatal(err)
+	}
+	if calls := enricher.callCount(); calls != 1 {
+		t.Errorf("enrichment calls before and after restart = %d, want 1", calls)
+	}
+	after, err := restarted.GetJob(ctx, job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Status != models.EnrichmentJobStatusFailed || after.StartedAt == nil || after.ProcessedBooks != 0 ||
+		after.SucceededBooks != 0 || after.FailedBooks != 0 || after.LastError == nil ||
+		!strings.Contains(*after.LastError, "before retrying") {
+		t.Errorf("restarted job = %+v, want failed with unknown outcome and retry guidance", after)
+	}
+	book, err = books.GetByID(ctx, bookID)
+	if err != nil || book.Title != appliedTitle {
+		t.Errorf("book after restart = %+v, %v, want the applied title preserved", book, err)
+	}
+	rows, _, err := restarted.ListJobBooks(ctx, job.ID, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Status != models.EnrichmentJobBookStatusPending || rows[0].ProcessedAt != nil {
+		t.Errorf("restarted audit = %+v, want one unrecorded outcome", rows)
 	}
 }
 
@@ -306,8 +398,8 @@ func TestEnrichmentJobService_CancelledAuditSweepFailure(t *testing.T) {
 				t.Errorf("job status and processed count = %s and %d, want %s and 1", got.Status, got.ProcessedBooks, wantStatus)
 			}
 			if wantDiagnostic {
-				if got.LastError == nil || !strings.Contains(*got.LastError, "pending") || !strings.Contains(*got.LastError, "retry") {
-					t.Errorf("job diagnostic = %v, want pending book and retry guidance", got.LastError)
+				if got.LastError == nil || !strings.Contains(*got.LastError, "unknown outcomes") || !strings.Contains(*got.LastError, "retry") {
+					t.Errorf("job diagnostic = %v, want unknown outcome and retry guidance", got.LastError)
 				}
 			} else if got.LastError != nil {
 				t.Errorf("job diagnostic unexpectedly persisted: %s", *got.LastError)
@@ -340,8 +432,8 @@ func TestEnrichmentJobService_CancelledAuditSweepFailure(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if len(rows) != 2 || rows[0].Status != models.EnrichmentJobBookStatusSucceeded || rows[1].Status != models.EnrichmentJobBookStatusSkipped {
-					t.Errorf("audit rows after restart repair = %+v, want first book succeeded and second skipped", rows)
+				if len(rows) != 2 || rows[0].Status != models.EnrichmentJobBookStatusSucceeded || rows[1].Status != models.EnrichmentJobBookStatusPending {
+					t.Errorf("audit rows after restart repair = %+v, want first book succeeded and second unrecorded", rows)
 				}
 			}
 		})

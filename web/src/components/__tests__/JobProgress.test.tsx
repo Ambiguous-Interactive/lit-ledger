@@ -41,6 +41,31 @@ describe("JobProgress", () => {
     expect(screen.getByText("boom")).toBeInTheDocument();
   });
 
+  it.each([
+    ["queued", undefined, "pending"],
+    ["running", "2026-04-26T00:00:01Z", "pending"],
+    ["failed", "2026-04-26T00:00:01Z", "outcome unknown"],
+    ["cancelled", "2026-04-26T00:00:01Z", "outcome unknown"],
+    ["failed", undefined, "not started"],
+    ["cancelled", undefined, "not started"],
+  ] as const)(
+    "labels unrecorded books on a %s job started at %s as %s",
+    (status, startedAt, label) => {
+      renderWithProviders(
+        <JobProgress
+          job={makeJob({ status, startedAt })}
+          books={[
+            { jobId: 1, bookId: 11, status: "pending" },
+            { jobId: 1, bookId: 12, status: "skipped" },
+          ]}
+        />,
+      );
+
+      expect(screen.getByText(label)).toBeInTheDocument();
+      expect(screen.getByText("skipped")).toBeInTheDocument();
+    },
+  );
+
   it("rounds 0% bar when total is zero", () => {
     renderWithProviders(
       <JobProgress
