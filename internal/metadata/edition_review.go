@@ -16,20 +16,42 @@ import (
 
 const comicIssueFractionGlyph = `[¼½¾⅐-⅞↉]`
 const comicIssueSpace = `[\s\p{Zs}]*`
+const comicIssueRequiredSpace = `[\s\p{Zs}]+`
+const comicIssueDash = `[\p{Pd}−]`
 const comicIssueBoundary = `(?:$|[^\p{L}\p{N}\p{M}_])`
+const comicIssueCollectionBoundary = comicIssueSpace + `(?:$|[\p{Ps}\p{Pe}:,.;])`
+const comicIssueRangeSeparator = comicIssueSpace + comicIssueDash + comicIssueSpace
+const comicIssueListSeparator = `(?:` + comicIssueSpace + `[,/&+⁄]` + comicIssueSpace +
+	`|` + comicIssueRequiredSpace + `(?i:and)` + comicIssueRequiredSpace + `)`
+const comicIssueCollectionDescriptor = comicIssueRequiredSpace +
+	`(?i:collected` + comicIssueRequiredSpace + `edition)` + comicIssueSpace + `$`
 
 const markedComicIssuePattern = `#` + comicIssueSpace + `([-−]?)(?:[0-9]+(?:\.[0-9]+)*(?:(` +
 	comicIssueSpace + `[/⁄]` + comicIssueSpace + `)[0-9]+)?|` + comicIssueFractionGlyph + `)([A-Za-z]*)`
 
+const comicSeriesYear = `(?:19|20)[0-9]{2}`
+const comicSeriesVolume = `(?i:vol(?:\.` + comicIssueSpace + `|(?:ume)?[\s\p{Zs}]+))(0*[1-9][0-9]*)`
+
 var (
+	comicSeriesQualifier = regexp.MustCompile(`\(` + comicIssueSpace +
+		`(?:(` + comicSeriesYear + `)(?:` + comicIssueSpace + `[\p{Pd}−]` + comicIssueSpace + `(?:` + comicSeriesYear + `)?)?` +
+		`|(?:[^(),]+,` + comicIssueSpace + `)?(` + comicSeriesYear + `)[\s\p{Zs}]+(?i:series)` +
+		`|` + comicSeriesVolume + `)` + comicIssueSpace + `\)` + comicIssueSpace +
+		`$|[\s\p{Zs}]+` + comicSeriesVolume + comicIssueSpace + `$`)
 	editionTitleSymbols = strings.NewReplacer("+", " ", "#", " ")
 	markedComicIssue    = regexp.MustCompile(markedComicIssuePattern)
-	// An explicit second marker can carry any issue identifier. Bare
-	// endpoints need tighter boundaries to distinguish title qualifiers.
-	comicIssueRangeTail = regexp.MustCompile(`^` + comicIssueSpace + `[\p{Pd}−]` + comicIssueSpace +
+	// A marked list must end at a collection boundary so a badge like
+	// “, #1 New York Times Bestseller” does not hide the first issue.
+	comicIssueCollectionTail = regexp.MustCompile(`^(?:` + comicIssueRangeSeparator +
 		`(?:` + markedComicIssuePattern + comicIssueBoundary +
 		`|(?:#` + comicIssueSpace + `)?\p{Nd}+` + comicIssueBoundary +
-		`|` + comicIssueFractionGlyph + `[A-Za-z]*` + comicIssueSpace + `(?:$|[\p{Ps}\p{Pe}:,.;]))`)
+		`|` + comicIssueFractionGlyph + `[A-Za-z]*` + comicIssueCollectionBoundary + `)` +
+		`|` + comicIssueListSeparator + markedComicIssuePattern +
+		`(?:(?:` + comicIssueListSeparator + `|` + comicIssueRangeSeparator + `)` + markedComicIssuePattern + `)*` +
+		`(?:` + comicIssueCollectionBoundary + `|` + comicIssueCollectionDescriptor +
+		`|` + comicIssueRequiredSpace + comicIssueDash + comicIssueRequiredSpace + `))`)
+	comicIssueSuffixedRangeTail = regexp.MustCompile(`^` + comicIssueRangeSeparator +
+		`\p{Nd}+([A-Za-z]+)` + comicIssueCollectionBoundary)
 )
 
 // BulkEditionNeedsReview reports contradictory evidence that would make the
@@ -152,9 +174,12 @@ func editionAuthorKeys(name string) (ordered, reordered string) {
 }
 
 type editionReviewTitle struct {
-	key       string
-	seriesKey string
-	issue     string
+	key        string
+	seriesKey  string
+	seriesBase string
+	runYear    string
+	runVolume  string
+	issue      string
 }
 
 func parseEditionReviewTitle(title string) editionReviewTitle {
@@ -183,8 +208,8 @@ func parseEditionReviewTitle(title string) editionReviewTitle {
 		// A spaced slash can introduce an ordinal qualifier such as
 		// "/ 2nd Printing" or "/ 2.ª impresión".
 		if separatorStart >= 0 && strings.IndexFunc(title[separatorStart:separatorEnd], unicode.IsSpace) >= 0 {
-			suffix := strings.ToLower(title[suffixStart:issueEnd])
-			ordinalSuffix := slices.Contains([]string{"st", "nd", "rd", "th"}, suffix)
+			suffix := title[suffixStart:issueEnd]
+			ordinalSuffix := isEnglishOrdinalSuffix(suffix)
 			dottedOrdinal := suffix == "" && (strings.HasPrefix(tail, ".ª") || strings.HasPrefix(tail, ".º"))
 			if tokenContinues || next == '_' || ordinalSuffix || dottedOrdinal {
 				issueEnd = separatorStart
@@ -194,13 +219,15 @@ func parseEditionReviewTitle(title string) editionReviewTitle {
 		}
 		// A collection range or an incomplete token cannot establish a
 		// single issue. Leave it to the existing title checks.
-		if tokenContinues || comicIssueRangeTail.MatchString(tail) {
+		if tokenContinues || isComicIssueCollectionTail(tail) {
 			return parsed
 		}
 
 		// Only the first applicable marker identifies the issue. Later
 		// numbers can belong to a subtitle, collection, or promotion.
 		parsed.seriesKey = seriesKey
+		parsed.seriesBase = seriesKey
+		parsed.readComicSeriesQualifiers(prefix)
 		rawNumber := title[digitsStart:issueEnd]
 		number := strings.Map(func(r rune) rune {
 			switch {
@@ -222,7 +249,54 @@ func parseEditionReviewTitle(title string) editionReviewTitle {
 	return parsed
 }
 
+func isComicIssueCollectionTail(tail string) bool {
+	if comicIssueCollectionTail.MatchString(tail) {
+		return true
+	}
+	// In a subtitle such as “— 21st: A New Century”, the ordinal
+	// can be followed by the same punctuation as an issue endpoint.
+	suffixed := comicIssueSuffixedRangeTail.FindStringSubmatch(tail)
+	return suffixed != nil && !isEnglishOrdinalSuffix(suffixed[1])
+}
+
+func isEnglishOrdinalSuffix(suffix string) bool {
+	return slices.Contains([]string{"st", "nd", "rd", "th"}, strings.ToLower(suffix))
+}
+
+func (parsed *editionReviewTitle) readComicSeriesQualifiers(prefix string) {
+	// A catalog can supply both a series start year and a volume number.
+	// Keep looking only while the title has at most one of each kind.
+	for range 2 {
+		qualifier := comicSeriesQualifier.FindStringSubmatch(prefix)
+		if qualifier == nil {
+			return
+		}
+		year := qualifier[1] + qualifier[2]
+		volume := strings.TrimLeft(qualifier[3]+qualifier[4], "0")
+		if (year != "" && parsed.runYear != "") || (volume != "" && parsed.runVolume != "") {
+			return
+		}
+		prefix = strings.TrimSuffix(prefix, qualifier[0])
+		base, _ := normalizeCandidateText(prefix)
+		if base == "" {
+			return
+		}
+		parsed.seriesBase = base
+		parsed.runYear += year
+		parsed.runVolume += volume
+	}
+}
+
 func conflictingEditionTitles(left, right editionReviewTitle) bool {
+	if left.seriesBase != "" && left.seriesBase == right.seriesBase {
+		// Missing qualifiers or qualifiers of different kinds cannot
+		// establish different runs, but issue numbers still compare.
+		if left.issue != right.issue ||
+			(left.runYear != "" && right.runYear != "" && left.runYear != right.runYear) ||
+			(left.runVolume != "" && right.runVolume != "" && left.runVolume != right.runVolume) {
+			return true
+		}
+	}
 	return (left.seriesKey != "" && left.seriesKey == right.seriesKey && left.issue != right.issue) ||
 		conflictingTitleSymbols(left.key, right.key)
 }

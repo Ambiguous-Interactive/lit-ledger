@@ -72,6 +72,43 @@ func TestBulkEnrichmentEditionReview(t *testing.T) {
 			wantReview: true,
 		},
 		{
+			name:  "verified ISBN points to a conflicting issue with a series year",
+			title: "Batman #1",
+			year:  "2016-06-15",
+			winner: metadata.Candidate{Reason: metadata.ReasonISBN, Metadata: metadata.BookMetadata{
+				Title: "Batman (2016-) #2", PublicationDate: "2016-07-06", Authors: []string{"Tom King"},
+				ISBN13: "9780141439518", CoverURL: "https://example.com/batman-2.jpg",
+			}},
+			wantReview: true,
+		},
+		{
+			name:  "bestseller badge does not hide a conflicting qualified issue",
+			title: "Batman #1",
+			winner: metadata.Candidate{Reason: metadata.ReasonISBN, Metadata: metadata.BookMetadata{
+				Title: "Batman (2016-) #2, #1 New York Times Bestseller", ISBN13: "9780141439518",
+				CoverURL: "https://example.com/batman-2.jpg",
+			}},
+			wantReview: true,
+		},
+		{
+			name:  "verified ISBN confirms the same issue with a series year",
+			title: "Batman #1",
+			year:  "2016-06-15",
+			winner: metadata.Candidate{Reason: metadata.ReasonISBN, Metadata: metadata.BookMetadata{
+				Title: "Batman (2016-) # 1", PublicationDate: "2016-06-15", Authors: []string{"Tom King"},
+				ISBN13: "9780141439518",
+			}},
+		},
+		{
+			name:  "verified ISBN points to the same number in a different run",
+			title: "The Amazing Spider-Man (2015) #1",
+			winner: metadata.Candidate{Reason: metadata.ReasonISBN, Metadata: metadata.BookMetadata{
+				Title:  "The Amazing Spider-Man (2018) #1",
+				ISBN13: "9780141439518", CoverURL: "https://example.com/spider-man-2018-1.jpg",
+			}},
+			wantReview: true,
+		},
+		{
 			name:  "verified ISBN points to a glyph half issue",
 			title: "Hulk (1999) #1",
 			winner: metadata.Candidate{Reason: metadata.ReasonISBN, Metadata: metadata.BookMetadata{

@@ -56,7 +56,7 @@ describe("BookForm fields", () => {
     const cover = await screen.findByLabelText(/cover image path/i, {
       selector: "#book-cover",
     });
-    expect(cover).toHaveValue("Original/cover.jpg");
+    await waitFor(() => expect(cover).toHaveValue("Original/cover.jpg"));
     const title = screen.getByLabelText(/title/i, { selector: "#book-title" });
     await user.type(title, " edited");
     const save = screen.getByRole("button", { name: /save changes/i });
@@ -284,7 +284,9 @@ describe("BookForm fields", () => {
     const coverField = await screen.findByLabelText(/cover image path/i, {
       selector: "#book-cover",
     });
-    expect(coverField).toHaveValue("Author/Book/cover.jpg");
+    await waitFor(() =>
+      expect(coverField).toHaveValue("Author/Book/cover.jpg"),
+    );
 
     await waitFor(() => expect(calibreLibrariesLoaded).toBe(true));
     await waitFor(() =>
