@@ -25,6 +25,7 @@ const (
 	opdsUsername        = "lit-ledger"
 	opdsTokenPrefix     = "ll_opds_"
 	opdsFeedMediaType   = "application/atom+xml;profile=opds-catalog;kind=acquisition"
+	opdsBrowseMediaType = "application/atom+xml;profile=opds-catalog;kind=navigation"
 	opdsSearchMediaType = "application/opensearchdescription+xml"
 	opdsSearchMaxBytes  = 1024
 	opdsFacetRel        = "http://opds-spec.org/facet"
@@ -159,15 +160,21 @@ type opdsLink struct {
 }
 
 type opdsEntry struct {
-	ID      string     `xml:"id"`
-	Title   string     `xml:"title"`
-	Updated string     `xml:"updated"`
-	Links   []opdsLink `xml:"link"`
+	ID      string           `xml:"id"`
+	Title   string           `xml:"title"`
+	Updated string           `xml:"updated"`
+	Links   []opdsLink       `xml:"link"`
+	Content *opdsTextContent `xml:"content,omitempty"`
+}
+
+type opdsTextContent struct {
+	Type string `xml:"type,attr"`
+	Text string `xml:",chardata"`
 }
 
 type opdsFeed struct {
 	XMLName   xml.Name `xml:"http://www.w3.org/2005/Atom feed"`
-	XMLNSOPDS string   `xml:"xmlns:opds,attr"`
+	XMLNSOPDS string   `xml:"xmlns:opds,attr,omitempty"`
 	ID        string   `xml:"id"`
 	Title     string   `xml:"title"`
 	Updated   string   `xml:"updated"`
@@ -190,10 +197,93 @@ type opdsSearchURL struct {
 	Template string `xml:"template,attr"`
 }
 
+func opdsCollectionParam(params url.Values) (int64, error) {
+	if !params.Has("collection") {
+		return 0, nil
+	}
+	id, err := strconv.ParseInt(params.Get("collection"), 10, 64)
+	if err != nil || id <= 0 {
+		return 0, &services.ValidationError{Field: "collection", Message: "must be a positive collection ID"}
+	}
+	return id, nil
+}
+
+func opdsCollectionQuery(id int64) string {
+	if id == 0 {
+		return ""
+	}
+	return "?collection=" + strconv.FormatInt(id, 10)
+}
+
+func (h opdsHandler) Browse(c *echo.Context) error {
+	access, err := h.authenticate(c)
+	if err != nil {
+		return handleOPDSAuthError(c, err)
+	}
+	_, offset := parsePagination(c)
+	collections, err := h.repo.ListCollections(c.Request().Context(), access, opdsPageSize+1, offset)
+	if err != nil {
+		return handleOPDSAuthError(c, err)
+	}
+	pageURL := func(offset int) string {
+		if offset == 0 {
+			return opdsBrowsePath
+		}
+		return opdsBrowsePath + "?offset=" + strconv.Itoa(offset)
+	}
+	id := fmt.Sprintf("urn:lit-ledger:opds:%d:browse", access.LibraryID)
+	updated := time.Unix(0, 0)
+	feed := opdsFeed{
+		ID: id, Title: access.LibraryName,
+		Links: []opdsLink{
+			{Rel: "self", Href: pageURL(offset), Type: opdsBrowseMediaType},
+			{Rel: "start", Href: opdsBrowsePath, Type: opdsBrowseMediaType},
+			{Rel: "search", Href: opdsSearchPath, Type: opdsSearchMediaType},
+		},
+	}
+	if len(collections) > opdsPageSize {
+		feed.Links = append(feed.Links, opdsLink{Rel: "next", Href: pageURL(offset + opdsPageSize), Type: opdsBrowseMediaType})
+		collections = collections[:opdsPageSize]
+	}
+	if offset == 0 {
+		feed.Entries = append(feed.Entries, opdsEntry{
+			ID: id + ":all", Title: "All EPUBs", Updated: updated.UTC().Format(time.RFC3339),
+			Links:   []opdsLink{{Rel: "subsection", Href: opdsCatalogPath, Type: opdsFeedMediaType}},
+			Content: &opdsTextContent{Type: "text", Text: "Browse every published EPUB in this library."},
+		})
+	}
+	for _, collection := range collections {
+		if collection.UpdatedAt.Time.After(updated) {
+			updated = collection.UpdatedAt.Time
+		}
+		feed.Entries = append(feed.Entries, opdsEntry{
+			ID: id + ":" + strconv.FormatInt(collection.ID, 10), Title: "Collection: " + collection.Name,
+			Updated: collection.UpdatedAt.Time.UTC().Format(time.RFC3339),
+			Links:   []opdsLink{{Rel: "subsection", Href: opdsCatalogPath + opdsCollectionQuery(collection.ID), Type: opdsFeedMediaType}},
+			Content: &opdsTextContent{Type: "text", Text: "Browse published EPUBs in this collection."},
+		})
+	}
+	return writeOPDSFeed(c, feed, updated, opdsBrowseMediaType)
+}
+
 // SearchDescription advertises title search to an authenticated reading device.
 func (h opdsHandler) SearchDescription(c *echo.Context) error {
 	if _, err := h.authenticate(c); err != nil {
 		return handleOPDSAuthError(c, err)
+	}
+	params, err := url.ParseQuery(c.Request().URL.RawQuery)
+	if err != nil {
+		return handleError(c, &services.ValidationError{Message: "query parameters must be URL-encoded"})
+	}
+	collectionID, err := opdsCollectionParam(params)
+	if err != nil {
+		return handleError(c, err)
+	}
+	template := cmp.Or(h.publicCatalogURL, opdsCatalogPath)
+	if collectionID == 0 {
+		template += "?q={searchTerms}"
+	} else {
+		template += opdsCollectionQuery(collectionID) + "&q={searchTerms}"
 	}
 	// Only the configured origin may supply an absolute destination for Basic credentials.
 	document, err := xml.Marshal(opdsSearchDescription{
@@ -201,7 +291,7 @@ func (h opdsHandler) SearchDescription(c *echo.Context) error {
 		Description: "Find published EPUBs by title in your library.",
 		URL: opdsSearchURL{
 			Type:     opdsFeedMediaType,
-			Template: cmp.Or(h.publicCatalogURL, opdsCatalogPath) + "?q={searchTerms}",
+			Template: template,
 		},
 	})
 	if err != nil {
@@ -210,8 +300,11 @@ func (h opdsHandler) SearchDescription(c *echo.Context) error {
 	return opdsXMLResponse(c, opdsSearchMediaType, append([]byte(xml.Header), document...))
 }
 
-func opdsPageURL(offset int, titleQuery, sort string) string {
+func opdsPageURL(offset int, titleQuery, sort string, collectionID int64) string {
 	params := url.Values{}
+	if collectionID != 0 {
+		params.Set("collection", strconv.FormatInt(collectionID, 10))
+	}
 	if offset > 0 {
 		params.Set("offset", strconv.Itoa(offset))
 	}
@@ -254,9 +347,18 @@ func (h opdsHandler) Catalog(c *echo.Context) error {
 	if sort != "" && sort != opdsRecentSort {
 		return handleError(c, &services.ValidationError{Field: "sort", Message: "must be recent or empty"})
 	}
+	collectionID, err := opdsCollectionParam(params)
+	if err != nil {
+		return handleError(c, err)
+	}
 	recentlyAdded := sort == opdsRecentSort
 	_, offset := parsePagination(c)
-	items, err := h.repo.ListEPUBs(c.Request().Context(), access, titleQuery, recentlyAdded, opdsPageSize+1, offset)
+	page, err := h.repo.ListEPUBs(c.Request().Context(), access, db.OPDSAcquisitionFilter{
+		CollectionID: collectionID, TitleQuery: titleQuery, RecentlyAdded: recentlyAdded,
+	}, opdsPageSize+1, offset)
+	if errors.Is(err, db.ErrOPDSCollectionNotFound) {
+		return handleError(c, db.ErrNotFound)
+	}
 	if err != nil {
 		return handleOPDSAuthError(c, err)
 	}
@@ -265,19 +367,23 @@ func (h opdsHandler) Catalog(c *echo.Context) error {
 		Title:     access.LibraryName,
 		XMLNSOPDS: "http://opds-spec.org/2010/catalog",
 		Links: []opdsLink{
-			{Rel: "self", Href: opdsPageURL(offset, titleQuery, sort), Type: opdsFeedMediaType},
-			{Rel: "start", Href: opdsCatalogPath, Type: opdsFeedMediaType},
-			{Rel: "search", Href: opdsSearchPath, Type: opdsSearchMediaType},
-			{Rel: opdsFacetRel, Href: opdsPageURL(0, titleQuery, ""), Type: opdsFeedMediaType, Title: "Title", FacetGroup: "Sort", ActiveFacet: !recentlyAdded},
-			{Rel: opdsFacetRel, Href: opdsPageURL(0, titleQuery, opdsRecentSort), Type: opdsFeedMediaType, Title: "Recently added", FacetGroup: "Sort", ActiveFacet: recentlyAdded},
+			{Rel: "self", Href: opdsPageURL(offset, titleQuery, sort, collectionID), Type: opdsFeedMediaType},
+			{Rel: "start", Href: opdsBrowsePath, Type: opdsBrowseMediaType},
+			{Rel: "search", Href: opdsSearchPath + opdsCollectionQuery(collectionID), Type: opdsSearchMediaType},
+			{Rel: opdsFacetRel, Href: opdsPageURL(0, titleQuery, "", collectionID), Type: opdsFeedMediaType, Title: "Title", FacetGroup: "Sort", ActiveFacet: !recentlyAdded},
+			{Rel: opdsFacetRel, Href: opdsPageURL(0, titleQuery, opdsRecentSort, collectionID), Type: opdsFeedMediaType, Title: "Recently added", FacetGroup: "Sort", ActiveFacet: recentlyAdded},
 		},
+	}
+	if collectionID != 0 {
+		feed.ID += ":collection:" + strconv.FormatInt(collectionID, 10)
+		feed.Title = page.CollectionName
 	}
 	if titleQuery != "" {
 		feed.ID += ":search:" + url.PathEscape(titleQuery)
 	}
-	feed.Author.Name = "Lit Ledger"
+	items := page.Entries
 	if len(items) > opdsPageSize {
-		feed.Links = append(feed.Links, opdsLink{Rel: "next", Href: opdsPageURL(offset+opdsPageSize, titleQuery, sort), Type: opdsFeedMediaType})
+		feed.Links = append(feed.Links, opdsLink{Rel: "next", Href: opdsPageURL(offset+opdsPageSize, titleQuery, sort, collectionID), Type: opdsFeedMediaType})
 		items = items[:opdsPageSize]
 	}
 	updated := time.Unix(0, 0)
@@ -291,12 +397,17 @@ func (h opdsHandler) Catalog(c *echo.Context) error {
 			Links:   []opdsLink{{Rel: opdsAcquisitionRel, Href: "/opds/epubs/" + item.AssetID, Type: "application/epub+zip"}},
 		})
 	}
+	return writeOPDSFeed(c, feed, updated, opdsFeedMediaType)
+}
+
+func writeOPDSFeed(c *echo.Context, feed opdsFeed, updated time.Time, mediaType string) error {
+	feed.Author.Name = "Lit Ledger"
 	feed.Updated = updated.UTC().Format(time.RFC3339)
 	document, err := xml.Marshal(feed)
 	if err != nil {
 		return handleError(c, err)
 	}
-	return opdsXMLResponse(c, opdsFeedMediaType, append([]byte(xml.Header), document...))
+	return opdsXMLResponse(c, mediaType, append([]byte(xml.Header), document...))
 }
 
 func opdsXMLResponse(c *echo.Context, mediaType string, document []byte) error {

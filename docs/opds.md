@@ -2,14 +2,15 @@
 
 Open **Reading devices** in the signed-in account menu. Select a library, name
 the credential for your device, and select **Create credential**. Save the
-displayed URL, username, and password before leaving the page. You can create
+displayed URLs, username, and password before leaving the page. You can create
 a separate credential for each device or library.
 
 In KOReader, open **OPDS catalog** from the file manager, choose **Add catalog**,
-and enter those three values. Use the server's HTTPS address for a remote
-catalog. An empty catalog means the selected library has no published EPUB
-copies to download. **Revoke** in Lit Ledger removes a credential and blocks
-future catalog and download requests from devices using it.
+and enter **Catalog URL**, the username, and the password. Use the server's
+HTTPS address for a remote catalog. An empty catalog means the selected
+library has no published EPUB copies to download. **Revoke** in Lit Ledger
+removes a credential and blocks future catalog and download requests from
+devices using it.
 
 To find an EPUB, open the catalog menu in KOReader and select **Search**.
 Enter part of its title. A search with no results means the current library
@@ -18,7 +19,25 @@ choose **Sort** → **Recently added** to see the newest copies published to
 the library first. Choose **Title** to return to alphabetical order. Both
 options also work in title-search results.
 
+To browse curated collections, use **Add catalog** again and enter
+**Collections URL** with the same username and password. If you already
+have an OPDS credential, append `/browse` to its `/opds` URL to get the
+Collections URL. Keep using the original catalog entry for KOReader bulk sync.
+Select **All EPUBs** to open the full catalog, or select a collection to see
+its published EPUB copies. Search within a collection matches titles in that
+collection. A collection can be empty if none of its books has a published
+EPUB.
+
 ## Protocol
+
+`GET /opds/browse` serves an OPDS 1.2 Atom navigation feed. Its first page
+links to **All EPUBs**, followed by up to 50 curated collections from the
+credential's library. Follow `next` to browse more collections.
+Each collection links to `/opds?collection={id}`. A collection ID with no
+match in the credential's library returns 404. The navigation feed
+and collection views support HEAD and use the same Basic authentication and
+cache policy as the acquisition feed. The acquisition feed's `start` link
+points to the navigation feed.
 
 `GET /opds` serves an OPDS 1.2 Atom acquisition feed for one library, with up to
 50 copies per page and a `next` link when another page is available. Each entry
@@ -36,8 +55,11 @@ template sends `q` to the acquisition feed. The feed matches literal text
 within titles, including punctuation, and trims surrounding whitespace.
 Case matching follows the database's rules, which ignore ASCII case in
 default configurations. A nonempty query can contain up to 1,024 bytes after
-trimming. An empty query returns the full catalog. Pagination links carry the
-active query. A malformed query returns 400.
+trimming. An empty query returns all published EPUB copies in the current
+collection or, from the full catalog, all published EPUB copies in the
+library. Pagination links carry the active query and collection. The search
+description advertised in a collection feed keeps its collection ID in the
+template. A malformed query or collection ID returns 400.
 
 Acquisition feeds advertise a **Sort** facet with **Title** and **Recently
 added**. The default is alphabetical. `sort=recent` orders by the time each
@@ -57,8 +79,8 @@ hostname and four decimal octets for an IPv4 address. For example, set
 reverse proxy terminates TLS. With the bundled Docker Compose setup, set
 the variable in the Compose environment and recreate the Lit Ledger container.
 
-Reading devices displays the configured catalog URL when you create a
-credential. Use that same URL when adding the catalog to each reader.
+Reading devices uses the configured origin for both URLs when you create a
+credential.
 The configured origin supplies the destination for authenticated search
 requests regardless of incoming host or proxy headers. Leave the variable
 unset to keep relative templates for KOReader, including deployments reached

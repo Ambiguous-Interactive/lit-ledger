@@ -36,6 +36,7 @@ import (
 
 const (
 	opdsCatalogPath = "/opds"
+	opdsBrowsePath  = "/opds/browse"
 	opdsSearchPath  = "/opds/search.xml"
 )
 
@@ -319,6 +320,8 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.DELETE("/api/opds-credentials", opds.RevokeCredential)
 	e.GET(opdsCatalogPath, opds.Catalog)
 	e.HEAD(opdsCatalogPath, opds.Catalog)
+	e.GET(opdsBrowsePath, opds.Browse)
+	e.HEAD(opdsBrowsePath, opds.Browse)
 	e.GET(opdsSearchPath, opds.SearchDescription)
 	e.HEAD(opdsSearchPath, opds.SearchDescription)
 	e.GET("/opds/epubs/:id", opds.Download)

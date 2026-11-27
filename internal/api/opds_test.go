@@ -196,9 +196,14 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 	}
 	type acquisitionPage struct {
 		XMLName xml.Name      `xml:"http://www.w3.org/2005/Atom feed"`
+		Title   string        `xml:"title"`
 		Links   []catalogLink `xml:"link"`
 		Entries []struct {
-			Title string        `xml:"title"`
+			Title   string `xml:"title"`
+			Content struct {
+				Type string `xml:"type,attr"`
+				Text string `xml:",chardata"`
+			} `xml:"content"`
 			Links []catalogLink `xml:"link"`
 		} `xml:"entry"`
 	}
@@ -244,6 +249,127 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 		}
 	}
 	expectEntries(feed.Body.Bytes(), copies)
+
+	const browse = "/opds/browse"
+	collections := db.NewCollectionRepository(database)
+	createCollection := func(libraryID int64, name string, books ...int64) int64 {
+		t.Helper()
+		id, err := collections.Create(t.Context(), &models.Collection{LibraryID: libraryID, Name: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, book := range books {
+			if err := collections.AddBook(t.Context(), id, book, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return id
+	}
+	collectionID := createCollection(first.ID, "Family & Friends", work, pendingWork)
+	emptyID := createCollection(first.ID, "To shelve")
+	foreignCollectionID := createCollection(second.ID, "Other library's collection", otherWork)
+	collectionPage := fmt.Sprintf("%s?collection=%d", catalog, collectionID)
+
+	check(http.MethodGet, browse, "", nil, http.StatusUnauthorized)
+	navigation := doRequestRaw(t, e, http.MethodGet, browse, "", "", basic)
+	if navigation.Code != http.StatusOK || !strings.Contains(navigation.Header().Get("Content-Type"), "kind=navigation") ||
+		navigation.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("navigation returned %d, headers %v: %s", navigation.Code, navigation.Header(), navigation.Body)
+	}
+	var browsePage acquisitionPage
+	if err := xml.Unmarshal(navigation.Body.Bytes(), &browsePage); err != nil {
+		t.Fatal(err)
+	}
+	wantNavigation := []struct {
+		title, href, content string
+	}{
+		{"All EPUBs", catalog, "Browse every published EPUB in this library."},
+		{"Collection: Family & Friends", collectionPage, "Browse published EPUBs in this collection."},
+		{"Collection: To shelve", fmt.Sprintf("%s?collection=%d", catalog, emptyID), "Browse published EPUBs in this collection."},
+	}
+	if len(browsePage.Entries) != len(wantNavigation) {
+		t.Fatalf("navigation entries = %+v", browsePage.Entries)
+	}
+	for i, want := range wantNavigation {
+		entry := browsePage.Entries[i]
+		if entry.Title != want.title || entry.Content.Type != "text" || entry.Content.Text != want.content ||
+			!slices.Contains(entry.Links, catalogLink{
+				Href: want.href, Rel: "subsection", Type: feed.Header().Get("Content-Type"),
+			}) {
+			t.Errorf("navigation entry = %+v, want %s at %s", entry, want.title, want.href)
+		}
+	}
+	navigationHead := doRequestRaw(t, e, http.MethodHead, browse, "", "", basic)
+	if navigationHead.Code != http.StatusOK || navigationHead.Body.Len() != 0 ||
+		navigationHead.Header().Get("Content-Length") != fmt.Sprint(navigation.Body.Len()) ||
+		navigationHead.Header().Get("Content-Type") != navigation.Header().Get("Content-Type") {
+		t.Fatalf("unexpected navigation HEAD response: %v", navigationHead.Result())
+	}
+	sameNameID := createCollection(first.ID, "All EPUBs")
+	for i := range 48 {
+		createCollection(first.ID, fmt.Sprintf("Z Collection %02d", i))
+	}
+	browsePage = acquisitionPage{}
+	if err := xml.Unmarshal([]byte(check(http.MethodGet, browse, "", basic, http.StatusOK)), &browsePage); err != nil {
+		t.Fatal(err)
+	}
+	if len(browsePage.Entries) != 51 {
+		t.Fatalf("first navigation page has %d entries, want 51", len(browsePage.Entries))
+	}
+	if builtin, curated := browsePage.Entries[0].Title, browsePage.Entries[1].Title; builtin != "All EPUBs" || curated != "Collection: All EPUBs" {
+		t.Fatalf("built-in link and same-name collection must have distinct titles: %q, %q", builtin, curated)
+	}
+	if !slices.Contains(browsePage.Links, catalogLink{Rel: "next", Href: browse + "?offset=50", Type: navigation.Header().Get("Content-Type")}) {
+		t.Fatalf("missing next navigation link: %+v", browsePage.Links)
+	}
+	browsePage = acquisitionPage{}
+	if err := xml.Unmarshal([]byte(check(http.MethodGet, browse+"?offset=50", "", basic, http.StatusOK)), &browsePage); err != nil {
+		t.Fatal(err)
+	}
+	if len(browsePage.Entries) != 1 || browsePage.Entries[0].Title != "Collection: Z Collection 47" {
+		t.Fatalf("unexpected second navigation page: %+v", browsePage.Entries)
+	}
+	collectionCopies := slices.DeleteFunc(slices.Clone(copies), func(copy expectedCopy) bool {
+		return copy.id != assetID && copy.id != otherAssetID
+	})
+	collectionBody := []byte(check(http.MethodGet, collectionPage, "", basic, http.StatusOK))
+	expectEntries(collectionBody, collectionCopies)
+	var collectionFeed acquisitionPage
+	if err := xml.Unmarshal(collectionBody, &collectionFeed); err != nil {
+		t.Fatal(err)
+	}
+	scopedDescription := searchDescription + fmt.Sprintf("?collection=%d", collectionID)
+	if collectionFeed.Title != "Family & Friends" || !slices.Contains(collectionFeed.Links, catalogLink{
+		Rel: "search", Href: scopedDescription, Type: "application/opensearchdescription+xml",
+	}) {
+		t.Fatalf("unexpected collection title or search link: %+v", collectionFeed)
+	}
+	var scopedSearch struct {
+		URL struct {
+			Template string `xml:"template,attr"`
+		} `xml:"Url"`
+	}
+	searchBody := check(http.MethodGet, requestOrigin+scopedDescription, "", basic, http.StatusOK)
+	if err := xml.Unmarshal([]byte(searchBody), &scopedSearch); err != nil {
+		t.Fatal(err)
+	}
+	if want := publicOrigin + collectionPage + "&q={searchTerms}"; scopedSearch.URL.Template != want {
+		t.Fatalf("collection search template = %q, want %q", scopedSearch.URL.Template, want)
+	}
+	expectEntries([]byte(check(http.MethodGet, strings.Replace(scopedSearch.URL.Template, "{searchTerms}", "100", 1), "", basic, http.StatusOK)), nil)
+	expectEntries([]byte(check(http.MethodGet, strings.Replace(scopedSearch.URL.Template, "{searchTerms}", "", 1), "", basic, http.StatusOK)), collectionCopies)
+	expectEntries([]byte(check(http.MethodGet, collectionPage+"&q=Reader&sort=recent", "", basic, http.StatusOK)), []expectedCopy{
+		{id: otherAssetID, label: title + " - " + otherAssetID},
+		{id: assetID, label: title + " - " + assetID},
+	})
+	expectEntries([]byte(check(http.MethodGet, fmt.Sprintf("%s?collection=%d", catalog, emptyID), "", basic, http.StatusOK)), nil)
+	check(http.MethodGet, fmt.Sprintf("%s?collection=%d", catalog, foreignCollectionID), "", basic, http.StatusNotFound)
+	if err := collections.Delete(t.Context(), sameNameID); err != nil {
+		t.Fatal(err)
+	}
+	check(http.MethodGet, fmt.Sprintf("%s?collection=%d", catalog, sameNameID), "", basic, http.StatusNotFound)
+	check(http.MethodGet, catalog+"?collection=0", "", basic, http.StatusBadRequest)
+	check(http.MethodGet, searchDescription+"?collection=", "", basic, http.StatusBadRequest)
 	const facet = "http://opds-spec.org/facet"
 	const recent = "/opds?sort=recent"
 	expectFacet := func(body []byte, title, href, active string) {
@@ -288,8 +414,8 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 	}
 	expectDeniedCatalog := func(reason string, access db.OPDSAccess) {
 		t.Helper()
-		if items, err := repository.ListEPUBs(t.Context(), access, "Reader", true, 51, 0); !errors.Is(err, db.ErrNotFound) || len(items) != 0 {
-			t.Errorf("catalog using %s returned %d copies and %v, want not found", reason, len(items), err)
+		if page, err := repository.ListEPUBs(t.Context(), access, db.OPDSAcquisitionFilter{TitleQuery: "Reader", RecentlyAdded: true}, 51, 0); !errors.Is(err, db.ErrNotFound) || len(page.Entries) != 0 {
+			t.Errorf("catalog using %s returned %d copies and %v, want not found", reason, len(page.Entries), err)
 		}
 	}
 	otherScope := access
@@ -419,6 +545,33 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 		for range 49 {
 			publish(first.ID, work, epub, true)
 		}
+		query := url.QueryEscape(title)
+		collectionSearch := collectionPage + "&q=" + query
+		recentCollectionSearch := collectionSearch + "&sort=recent"
+		var scopedPage acquisitionPage
+		scopedBody := []byte(check(http.MethodGet, recentCollectionSearch, "", basic, http.StatusOK))
+		expectScopedLink := func(rel, href string) {
+			t.Helper()
+			if !slices.ContainsFunc(scopedPage.Links, func(link catalogLink) bool {
+				return link.Rel == rel && link.Href == href
+			}) {
+				t.Fatalf("missing %s link to %s in %+v", rel, href, scopedPage.Links)
+			}
+		}
+		if err := xml.Unmarshal(scopedBody, &scopedPage); err != nil {
+			t.Fatal(err)
+		}
+		nextCollectionSearch := collectionPage + "&offset=50&q=" + query + "&sort=recent"
+		expectScopedLink(facet, collectionSearch)
+		expectScopedLink("self", recentCollectionSearch)
+		expectScopedLink("next", nextCollectionSearch)
+		var nextScopedPage acquisitionPage
+		if err := xml.Unmarshal([]byte(check(http.MethodGet, nextCollectionSearch, "", basic, http.StatusOK)), &nextScopedPage); err != nil {
+			t.Fatal(err)
+		}
+		if len(scopedPage.Entries) != 50 || len(nextScopedPage.Entries) != 1 {
+			t.Fatalf("unexpected collection search page lengths: %d, %d", len(scopedPage.Entries), len(nextScopedPage.Entries))
+		}
 		unsorted := []byte(check(http.MethodGet, search(title), "", basic, http.StatusOK))
 		recentSearch := catalog + "?" + url.Values{"q": {title}, "sort": {"recent"}}.Encode()
 		expectFacet(unsorted, "Recently added", recentSearch, "")
@@ -480,6 +633,8 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 	seedBookAuthzMembership(t, database, first.ID, reader.UserID, models.InvitationRoleRevoked)
 	expectDeniedCatalog("a stale library grant", access)
 	expectCatalogChallenge()
+	check(http.MethodGet, browse, "", basic, http.StatusUnauthorized)
+	check(http.MethodGet, collectionPage, "", basic, http.StatusUnauthorized)
 	check(http.MethodHead, download(assetID), "", basic, http.StatusUnauthorized)
 	seedBookAuthzMembership(t, database, first.ID, reader.UserID, models.InvitationRoleReader)
 
@@ -489,6 +644,8 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 	check(http.MethodDelete, path, "", readerHeaders, http.StatusNoContent)
 	expectDeniedCatalog("a stale credential", access)
 	expectCatalogChallenge()
+	check(http.MethodGet, browse, "", basic, http.StatusUnauthorized)
+	check(http.MethodGet, collectionPage, "", basic, http.StatusUnauthorized)
 	check(http.MethodGet, searchDescription, "", basic, http.StatusUnauthorized)
 	check(http.MethodGet, catalog+"?q=Reader", "", basic, http.StatusUnauthorized)
 	check(http.MethodGet, recent, "", basic, http.StatusUnauthorized)

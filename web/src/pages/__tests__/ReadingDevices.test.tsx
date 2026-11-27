@@ -38,36 +38,45 @@ async function prepareCredential() {
   await userEvent.type(screen.getByLabelText(/Credential name/), "KOReader");
 }
 
-it.each([undefined, "https://books.example.test:8443/opds"])(
-  "shows the catalog URL supplied at issuance when available (%s)",
-  async (catalogUrl) => {
-    server.use(
-      http.get("/api/libraries", () => page([library])),
-      http.get("/api/opds-credentials", () => page([])),
-      http.post("/api/opds-credentials", () =>
-        HttpResponse.json(
-          {
-            data: {
-              ...credential,
-              username: "lit-ledger",
-              token: password,
-              catalogUrl,
-            },
+it.each([
+  undefined,
+  "https://books.example.test:8443/opds",
+  "http://xn--abc.local/opds",
+  "http://[::ffff:192.0.2.1]/opds",
+])("shows both OPDS URLs on the catalog origin (%s)", async (catalogUrl) => {
+  server.use(
+    http.get("/api/libraries", () => page([library])),
+    http.get("/api/opds-credentials", () => page([])),
+    http.post("/api/opds-credentials", () =>
+      HttpResponse.json(
+        {
+          data: {
+            ...credential,
+            username: "lit-ledger",
+            token: password,
+            catalogUrl,
           },
-          { status: 201 },
-        ),
+        },
+        { status: 201 },
       ),
-    );
-    renderWithProviders(<ReadingDevices />);
-    await prepareCredential();
-    await userEvent.click(
-      screen.getByRole("button", { name: "Create credential" }),
-    );
-    expect(
-      await screen.findByRole("textbox", { name: "Catalog URL" }),
-    ).toHaveValue(catalogUrl ?? new URL("/opds", window.location.origin).href);
-  },
-);
+    ),
+  );
+  renderWithProviders(<ReadingDevices />);
+  await prepareCredential();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Create credential" }),
+  );
+  const expected = catalogUrl ?? new URL("/opds", window.location.origin).href;
+  expect(
+    await screen.findByRole("textbox", { name: "Catalog URL" }),
+  ).toHaveValue(expected);
+  expect(screen.getByRole("textbox", { name: "Collections URL" })).toHaveValue(
+    `${expected}/browse`,
+  );
+  expect(screen.getByRole("textbox", { name: "OPDS password" })).toHaveValue(
+    password,
+  );
+});
 
 it("reveals the password locally, restores focus on dismissal, and revokes the selected credential", async () => {
   let items: (typeof credential)[] = [];

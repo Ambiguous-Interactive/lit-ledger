@@ -266,8 +266,6 @@ scoped protocols.
 
 ### Implementation
 
-- Extend the library's OPDS acquisition feed with catalog navigation and
-  collection views.
 - Add progress-sync APIs for asset-version locators, work-level reading
   status, last-read time, and device metadata. The KOReader integration
   needs to preserve update identity across offline retries.

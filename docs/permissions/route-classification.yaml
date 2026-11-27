@@ -214,6 +214,14 @@ classifications:
     classification: opds-scoped
     rationale: Require the same library credential for catalog response headers.
   - method: GET
+    path: /opds/browse
+    classification: opds-scoped
+    rationale: List curated collections within the credential's current library grant.
+  - method: HEAD
+    path: /opds/browse
+    classification: opds-scoped
+    rationale: Require the same library credential for collection navigation response headers.
+  - method: GET
     path: /opds/search.xml
     classification: opds-scoped
     rationale: Advertise title search to a device with a current library credential.

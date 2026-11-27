@@ -10,6 +10,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Readers can browse curated collections in KOReader and search for published EPUBs within a collection.
+
 - Readers can sort a KOReader library or title search by recently published EPUB copies.
 
 - Readers can download books with a reading status for StoryGraph from Import / Export. The file includes their reviews. Ratings transfer for books marked read.

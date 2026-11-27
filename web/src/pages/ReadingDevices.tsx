@@ -96,6 +96,10 @@ function ReadingDeviceManager({
     libraries.some((library) => String(library.id) === libraryId);
   const credentials = credentialsQuery.data?.data ?? [];
   const total = credentialsQuery.data?.meta.total ?? 0;
+  // The issued URL already ends in /opds and preserves the operator's origin spelling.
+  const catalogUrl = issued
+    ? (issued.catalogUrl ?? `${window.location.origin}/opds`)
+    : "";
 
   async function run(
     operation: (signal: AbortSignal) => Promise<void>,
@@ -214,17 +218,15 @@ function ReadingDeviceManager({
           {issued && (
             <div className="mt-4 max-w-xl space-y-3">
               <p className="text-sm">
-                Add this catalog in KOReader using the URL, username, and
-                password below.
+                Use Catalog URL to add the full EPUB catalog in KOReader. To
+                browse curated collections, add Collections URL as a separate
+                catalog with the same username and password.
               </p>
               <FormField id="opds-url" label="Catalog URL">
-                <Input
-                  value={
-                    issued.catalogUrl ??
-                    new URL("/opds", window.location.origin).href
-                  }
-                  readOnly
-                />
+                <Input value={catalogUrl} readOnly />
+              </FormField>
+              <FormField id="opds-collections-url" label="Collections URL">
+                <Input value={`${catalogUrl}/browse`} readOnly />
               </FormField>
               <FormField id="opds-username" label="OPDS username">
                 <Input value={issued.username} readOnly />

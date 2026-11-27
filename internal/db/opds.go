@@ -1,6 +1,7 @@
 package db
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -147,63 +148,125 @@ type OPDSEntry struct {
 
 var opdsTitlePatternEscaper = strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
 
-// ListEPUBs pages clean published EPUBs in the authenticated library, optionally filtering by title substring and ordering by publication time.
-func (r *OPDSRepository) ListEPUBs(ctx context.Context, access OPDSAccess, titleQuery string, recentlyAdded bool, limit, offset int) ([]OPDSEntry, error) {
+// ErrOPDSCollectionNotFound indicates the requested collection is outside the credential's library or has been deleted.
+var ErrOPDSCollectionNotFound = errors.New("OPDS collection not found")
+
+// opdsAuthorizedLibrary is evaluated in the same snapshot as the feed page.
+const opdsAuthorizedLibrary = `WITH authorized_library AS (
+	SELECT l.id FROM opds_credentials c
+	JOIN libraries l ON l.id = c.library_id
+	JOIN users u ON u.id = c.user_id
+	WHERE c.id = ? AND c.user_id = ? AND l.id = ? AND ` + opdsLibraryGrant + `)
+`
+
+// ListCollections pages curated collections in the authenticated library.
+func (r *OPDSRepository) ListCollections(ctx context.Context, access OPDSAccess, limit, offset int) ([]models.Collection, error) {
 	limit, offset = normalizePagination(limit, offset)
-	args := appendBookVisibleToUserArgs(
-		[]any{access.CredentialID, access.UserID, access.LibraryID, access.UserID, access.UserID},
-		access.UserID,
+	query := r.db.Dialect().RewritePlaceholders(opdsAuthorizedLibrary + `, collection_page AS (
+		SELECT c.id, c.name, c.updated_at
+		FROM authorized_library l JOIN collections c ON c.library_id = l.id
+		ORDER BY c.name, c.id LIMIT ? OFFSET ?
 	)
-	titleFilter := ""
-	if titleQuery != "" {
-		titleFilter = " WHERE LOWER(b.title) LIKE LOWER(?) ESCAPE '!'"
-		args = append(args, "%"+opdsTitlePatternEscaper.Replace(titleQuery)+"%")
-	}
-	// Check the exact credential and its current grant in the page's snapshot.
-	query := r.db.Dialect().RewritePlaceholders(`
-		WITH authorized_library AS (
-			SELECT l.id FROM opds_credentials c
-			JOIN libraries l ON l.id = c.library_id
-			WHERE c.id = ? AND c.user_id = ? AND l.id = ?
-			AND ` + visibleEPUBBook + bookVisibleToUserCondition("l.id") + `)
-		), asset_page AS (
-			SELECT b.library_id, b.id AS book_id, b.title, a.id AS asset_id, a.published_at
-			FROM authorized_library l
-			JOIN books b ON b.library_id = l.id
-			JOIN editions e ON e.book_id = b.id AND e.is_physical = 0 AND e.format = 'epub'
-			JOIN storage_assets a ON ` + publishedEPUBAttachment + titleFilter + `
-			ORDER BY CASE WHEN ? THEN a.published_at END DESC, b.title, b.id, a.id LIMIT ? OFFSET ?
-		)
-		SELECT COALESCE(p.asset_id, ''), COALESCE(p.title, ''), p.published_at
-		FROM authorized_library l
-		LEFT JOIN asset_page p ON p.library_id = l.id
-		ORDER BY CASE WHEN ? THEN p.published_at END DESC, p.title, p.book_id, p.asset_id`)
-	args = append(args, recentlyAdded, limit, offset, recentlyAdded)
-	//#nosec G701 -- fixed SQL with bound credential, scope, sort, and pagination
-	rows, err := r.db.Reader().QueryContext(ctx, query, args...)
+	SELECT COALESCE(p.id, 0), COALESCE(p.name, ''), p.updated_at
+	FROM authorized_library l LEFT JOIN collection_page p ON TRUE
+	ORDER BY p.name, p.id`)
+	//#nosec G701 -- fixed SQL with bound credential, scope, and pagination
+	rows, err := r.db.Reader().QueryContext(ctx, query, access.CredentialID, access.UserID, access.LibraryID, limit, offset)
 	if err != nil {
-		return nil, fmt.Errorf("listing OPDS acquisitions: %w", err)
+		return nil, fmt.Errorf("listing OPDS collections: %w", err)
 	}
 	defer rows.Close()
-	items := []OPDSEntry{}
-	found := false
-	for rows.Next() {
-		found = true
-		var item OPDSEntry
-		if err := rows.Scan(&item.AssetID, &item.Title, &item.PublishedAt); err != nil {
-			return nil, fmt.Errorf("scanning OPDS acquisition: %w", err)
+	if !rows.Next() {
+		return nil, opdsRowError("listing OPDS collections", cmp.Or(rows.Err(), sql.ErrNoRows))
+	}
+	items := []models.Collection{}
+	for {
+		var item models.Collection
+		if err := rows.Scan(&item.ID, &item.Name, &item.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scanning OPDS collection: %w", err)
 		}
-		if item.AssetID != "" {
+		if item.ID != 0 {
 			items = append(items, item)
 		}
+		if !rows.Next() {
+			return items, rows.Err()
+		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+}
+
+// OPDSAcquisitionFilter selects the published copies to display and their ordering.
+type OPDSAcquisitionFilter struct {
+	CollectionID  int64
+	TitleQuery    string
+	RecentlyAdded bool
+}
+
+// OPDSAcquisitionPage contains the copies and, for a collection feed, its title.
+type OPDSAcquisitionPage struct {
+	CollectionName string
+	Entries        []OPDSEntry
+}
+
+// ListEPUBs pages clean published EPUBs in the authenticated library.
+func (r *OPDSRepository) ListEPUBs(ctx context.Context, access OPDSAccess, filter OPDSAcquisitionFilter, limit, offset int) (OPDSAcquisitionPage, error) {
+	limit, offset = normalizePagination(limit, offset)
+	args := []any{access.CredentialID, access.UserID, access.LibraryID, filter.CollectionID}
+	bookFilter := ""
+	if filter.CollectionID != 0 {
+		bookFilter = ` AND EXISTS (
+			SELECT 1 FROM selected_collection c
+			JOIN collection_books cb ON cb.collection_id = c.id
+			WHERE cb.book_id = b.id AND cb.library_id = b.library_id
+		)`
 	}
-	if !found {
-		return nil, ErrNotFound
+	if filter.TitleQuery != "" {
+		bookFilter += " AND LOWER(b.title) LIKE LOWER(?) ESCAPE '!'"
+		args = append(args, "%"+opdsTitlePatternEscaper.Replace(filter.TitleQuery)+"%")
 	}
-	return items, nil
+	query := r.db.Dialect().RewritePlaceholders(opdsAuthorizedLibrary + `, selected_collection AS (
+		SELECT c.id, c.name FROM collections c
+		JOIN authorized_library l ON l.id = c.library_id WHERE c.id = ?
+	), asset_page AS (
+		SELECT b.library_id, b.id AS book_id, b.title, a.id AS asset_id, a.published_at
+		FROM authorized_library l
+		JOIN books b ON b.library_id = l.id
+		JOIN editions e ON e.book_id = b.id AND e.is_physical = 0 AND e.format = 'epub'
+		JOIN storage_assets a ON ` + publishedEPUBAttachment + bookFilter + `
+		ORDER BY CASE WHEN ? THEN a.published_at END DESC, b.title, b.id, a.id LIMIT ? OFFSET ?
+	)
+	SELECT c.name, COALESCE(p.asset_id, ''), COALESCE(p.title, ''), p.published_at
+	FROM authorized_library l
+	LEFT JOIN selected_collection c ON TRUE
+	LEFT JOIN asset_page p ON p.library_id = l.id
+	ORDER BY CASE WHEN ? THEN p.published_at END DESC, p.title, p.book_id, p.asset_id`)
+	args = append(args, filter.RecentlyAdded, limit, offset, filter.RecentlyAdded)
+	//#nosec G701 -- fixed SQL with bound credential, scope, search, sort, and pagination
+	rows, err := r.db.Reader().QueryContext(ctx, query, args...)
+	if err != nil {
+		return OPDSAcquisitionPage{}, fmt.Errorf("listing OPDS acquisitions: %w", err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return OPDSAcquisitionPage{}, opdsRowError("listing OPDS acquisitions", cmp.Or(rows.Err(), sql.ErrNoRows))
+	}
+	page := OPDSAcquisitionPage{Entries: []OPDSEntry{}}
+	for {
+		var item OPDSEntry
+		var collectionName sql.NullString
+		if err := rows.Scan(&collectionName, &item.AssetID, &item.Title, &item.PublishedAt); err != nil {
+			return OPDSAcquisitionPage{}, fmt.Errorf("scanning OPDS acquisition: %w", err)
+		}
+		if filter.CollectionID != 0 && !collectionName.Valid {
+			return OPDSAcquisitionPage{}, ErrOPDSCollectionNotFound
+		}
+		page.CollectionName = collectionName.String
+		if item.AssetID != "" {
+			page.Entries = append(page.Entries, item)
+		}
+		if !rows.Next() {
+			return page, rows.Err()
+		}
+	}
 }
 
 func opdsRowError(operation string, err error) error {
