@@ -365,6 +365,9 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Resume queued bulk metadata enrichment automatically when the database
+  recovers from a startup repair failure.
+
 - Keep unrecorded bulk metadata outcomes visible after a restart. Job Detail
   distinguishes unknown outcomes from jobs that never started and lets
   librarians page through all book outcomes before retrying.

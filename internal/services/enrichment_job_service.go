@@ -10,12 +10,9 @@
 //     contract test enforces this AST shape so a future refactor cannot
 //     accidentally drop the guard.
 //
-//  2. Restart-safe. Start() calls RepairOrphans before launching the
-//     worker so any 'running' job that lost its process to a crash or
-//     graceful shutdown is rewritten to 'failed' BEFORE the worker
-//     begins polling. Without this guarantee a fresh process boot would
-//     find an active job, refuse to enqueue new work, and the operator
-//     would have no UI affordance to clear it.
+//  2. Restart-safe. The worker waits for RepairOrphans to succeed before
+//     polling for jobs. This keeps a fresh process from claiming work
+//     that may already have been applied by the previous process.
 //
 // The worker uses a buffered notify channel (`notify`) plus a periodic
 // poll fallback. Enqueue writes the job row, then non-blockingly sends
@@ -67,6 +64,8 @@ const defaultEnrichmentPollInterval = 30 * time.Second
 const defaultCancellationCheckInterval = 1 * time.Second
 
 const enrichmentAuditTimeout = 5 * time.Second
+
+const enrichmentStartupRepairTimeout = 5 * time.Second
 
 // enrichmentBookEnricher is the minimal surface EnrichmentJobService needs
 // from EnrichmentService. Defining it here lets tests inject a fake without
@@ -238,8 +237,9 @@ func newEnrichmentJobServiceInternal(
 	}
 }
 
-// Start performs the boot-time orphan repair and launches the worker
-// goroutine. Calling Start twice is a no-op.
+// Start attempts boot-time orphan repair and launches the worker. If the
+// initial attempt fails, Start returns the error and the worker retries
+// repair before taking any jobs. Calling Start twice is a no-op.
 func (s *EnrichmentJobService) Start(ctx context.Context) error {
 	s.mu.Lock()
 	if s.started {
@@ -255,42 +255,55 @@ func (s *EnrichmentJobService) Start(ctx context.Context) error {
 	s.rootCtx, s.cancelCtx = context.WithCancel(detachedWorkerContext(ctx))
 	s.mu.Unlock()
 
+	repairCtx, cancelRepair := context.WithCancel(ctx)
+	defer cancelRepair()
+	stopCancelRepair := context.AfterFunc(s.rootCtx, cancelRepair)
+	defer stopCancelRepair()
+	err := s.repairOrphans(repairCtx)
+	go s.workerLoop(err != nil)
+	// Kick the worker so any queued-at-boot jobs are picked up immediately
+	// rather than waiting for the first poll tick.
+	s.signal()
+	return err
+}
+
+func (s *EnrichmentJobService) repairOrphans(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, enrichmentStartupRepairTimeout)
+	defer cancel()
 	repaired, err := s.repo.RepairOrphans(ctx)
 	if err != nil {
 		return fmt.Errorf("enrichment job service: repair orphans: %w", err)
 	}
 	if repaired > 0 {
-		s.logger.Info("enrichment job service: repaired orphan jobs",
-			"count", repaired)
+		s.logger.Info("enrichment job service: repaired orphan jobs", "count", repaired)
 	}
-
-	go s.workerLoop()
-	// Kick the worker so any queued-at-boot jobs are picked up immediately
-	// rather than waiting for the first poll tick.
-	s.signal()
 	return nil
 }
 
-// Stop signals the worker to exit and blocks (up to ctx) for it to finish.
-// Stop is idempotent and safe to call on a service that was never Start()ed.
+// Stop signals the worker to exit once. Each caller waits for it to finish
+// or for ctx to expire. Stop is safe to call before Start.
 func (s *EnrichmentJobService) Stop(ctx context.Context) error {
 	s.mu.Lock()
-	if !s.started || s.stopped {
+	if !s.started {
 		s.mu.Unlock()
 		return nil
 	}
-	s.stopped = true
-	stopCh := s.stopCh
+	var cancel context.CancelFunc
+	if !s.stopped {
+		s.stopped = true
+		close(s.stopCh)
+		cancel = s.cancelCtx
+	}
 	doneCh := s.doneCh
-	cancel := s.cancelCtx
 	s.mu.Unlock()
 
-	close(stopCh)
 	if cancel != nil {
 		cancel()
 	}
-	if doneCh == nil {
+	select {
+	case <-doneCh:
 		return nil
+	default:
 	}
 	select {
 	case <-doneCh:
@@ -711,7 +724,7 @@ func (s *EnrichmentJobService) signal() {
 // workerLoop is the long-running worker goroutine. It runs at most one job
 // at a time, observing notify signals AND periodic ticks so a queued-at-boot
 // job is picked up even if the notify channel was lost across a restart.
-func (s *EnrichmentJobService) workerLoop() {
+func (s *EnrichmentJobService) workerLoop(repairPending bool) {
 	defer close(s.doneCh)
 	defer func() {
 		if r := recover(); r != nil {
@@ -720,6 +733,33 @@ func (s *EnrichmentJobService) workerLoop() {
 				"stack", string(debug.Stack()))
 		}
 	}()
+	for repairPending {
+		select {
+		case <-s.stopCh:
+			return
+		case <-time.After(s.pollInterval):
+		}
+		if s.rootCtx.Err() != nil {
+			return
+		}
+		if err := s.repairOrphans(s.rootCtx); err != nil {
+			if s.rootCtx.Err() == nil {
+				s.logger.Warn("enrichment job service: startup repair failed, will retry", "error", err)
+			}
+			continue
+		}
+		s.logger.Info("enrichment job service: startup repair recovered")
+		if s.bus != nil {
+			// A failed attempt may have committed, so clients need to
+			// refresh even when the successful retry repairs zero jobs.
+			s.bus.Publish(s.rootCtx, eventbus.MustNewEvent(
+				eventbus.TopicJobs,
+				eventbus.ActionUpdated,
+				eventbus.WithInvalidate([]string{"enrichment-jobs"}, []string{"activity"}),
+			))
+		}
+		break
+	}
 	ticker := time.NewTicker(s.pollInterval)
 	defer ticker.Stop()
 	for {
@@ -728,6 +768,9 @@ func (s *EnrichmentJobService) workerLoop() {
 			return
 		case <-s.notify:
 		case <-ticker.C:
+		}
+		if s.rootCtx.Err() != nil {
+			return
 		}
 
 		// Drain any extra signals queued during the previous run so we

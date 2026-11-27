@@ -274,23 +274,18 @@ func run() error {
 		}
 	}
 
-	// Bulk metadata enrichment worker. Start runs the orphan-repair sweep
-	// before launching the worker goroutine so a process restart cannot
-	// leave a permanently-stuck active job. Stop is deferred BEFORE
-	// scheduler.Stop's defer to keep the LIFO ordering predictable: Stop
-	// runs first (drains the worker), then the calibre scheduler stops,
-	// then database.Close.
+	// Stop the enrichment worker before the Calibre scheduler and database,
+	// including when the worker is still retrying orphan repair.
 	if enrichJobs := routerSvcs.EnrichmentJobs; enrichJobs != nil {
+		defer func() {
+			stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if stopErr := enrichJobs.Stop(stopCtx); stopErr != nil {
+				logger.Warn("stopping enrichment job service", slog.Any("err", stopErr))
+			}
+		}()
 		if err := enrichJobs.Start(ctx); err != nil {
-			logger.Warn("starting enrichment job service", slog.Any("err", err))
-		} else {
-			defer func() {
-				stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				defer cancel()
-				if stopErr := enrichJobs.Stop(stopCtx); stopErr != nil {
-					logger.Warn("stopping enrichment job service", slog.Any("err", stopErr))
-				}
-			}()
+			logger.Warn("enrichment job service startup repair failed, will retry", slog.Any("err", err))
 		}
 	}
 

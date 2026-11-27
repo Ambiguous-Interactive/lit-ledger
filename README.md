@@ -166,6 +166,12 @@ picker or enter a three- or six-digit hex value such as `#abc` or `#aabbcc`.
 Select **Save Custom Theme** when the palette is ready.
 If saving fails, the preview stays in place and you can select **Save Custom Theme** again.
 
+### Bulk enrichment startup
+
+Bulk metadata enrichment waits for startup repair before processing jobs.
+If the database is temporarily unavailable, the worker logs the failure and
+waits 30 seconds between attempts. Queued work resumes after repair succeeds.
+
 ## Focused development checks
 
 For a warm edit loop under one second, start with the smallest test that exercises the behavior you are changing. Keep Vitest open between saves and use `-t` to select a test by name.

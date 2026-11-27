@@ -586,6 +586,165 @@ func TestEnrichmentJobService_StartRepairsOrphans(t *testing.T) {
 	}
 }
 
+type enrichmentStartupRepairRepo struct {
+	*fakeEnrichmentRepo
+	repair func(context.Context) (int, error)
+}
+
+func (r *enrichmentStartupRepairRepo) RepairOrphans(ctx context.Context) (int, error) {
+	return r.repair(ctx)
+}
+
+func TestEnrichmentJobService_RecoversAfterStartupRepairError(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		enricher := &fakeBookEnricher{}
+		svc, repo := newTestEnrichmentService(t, []int64{1}, enricher)
+		unavailable := errors.New("repair database unavailable")
+		recovered := make(chan struct{})
+		svc.repo = &enrichmentStartupRepairRepo{
+			fakeEnrichmentRepo: repo,
+			repair: func(ctx context.Context) (int, error) {
+				select {
+				case <-recovered:
+					return repo.RepairOrphans(ctx)
+				default:
+					return 0, unavailable
+				}
+			},
+		}
+		if err := svc.Start(t.Context()); !errors.Is(err, unavailable) {
+			t.Fatalf("Start error = %v, want %v", err, unavailable)
+		}
+		defer func() {
+			stopCtx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			if err := svc.Stop(stopCtx); err != nil {
+				t.Errorf("Stop: %v", err)
+			}
+		}()
+
+		id, _, err := svc.Enqueue(t.Context(), EnqueueRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * svc.pollInterval)
+		synctest.Wait()
+		queued, err := repo.GetJob(t.Context(), id)
+		if err != nil || queued.Status != models.EnrichmentJobStatusQueued || enricher.callCount() != 0 {
+			t.Fatalf("job during repair outage = %+v, %v, want queued with no enrichment calls", queued, err)
+		}
+
+		close(recovered)
+		time.Sleep(svc.pollInterval)
+		synctest.Wait()
+		completed, err := repo.GetJob(t.Context(), id)
+		if err != nil || completed.Status != models.EnrichmentJobStatusCompleted || enricher.callCount() != 1 {
+			t.Errorf("job after repair recovery = %+v, %v, want completed with one enrichment call", completed, err)
+		}
+	})
+}
+
+func TestEnrichmentJobService_StopDuringStartupRepairRetry(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		enricher := &fakeBookEnricher{}
+		svc, repo := newTestEnrichmentService(t, []int64{1}, enricher)
+		unavailable := errors.New("repair database unavailable")
+		retryStarted := false
+		retryStopped := false
+		attempts := 0
+		svc.repo = &enrichmentStartupRepairRepo{
+			fakeEnrichmentRepo: repo,
+			repair: func(ctx context.Context) (int, error) {
+				attempts++
+				if attempts == 1 {
+					return 0, unavailable
+				}
+				retryStarted = true
+				<-ctx.Done()
+				retryStopped = true
+				return 0, ctx.Err()
+			},
+		}
+		if err := svc.Start(t.Context()); !errors.Is(err, unavailable) {
+			t.Fatalf("Start error = %v, want %v", err, unavailable)
+		}
+		time.Sleep(svc.pollInterval)
+		synctest.Wait()
+		stopCtx, cancel := context.WithTimeout(t.Context(), svc.pollInterval)
+		defer cancel()
+		if err := svc.Stop(stopCtx); err != nil {
+			t.Errorf("Stop: %v", err)
+		}
+		synctest.Wait()
+		if !retryStarted || !retryStopped || attempts != 2 || enricher.callCount() != 0 {
+			t.Errorf("repair retry started = %t, stopped = %t, attempts = %d, enrichment calls = %d", retryStarted, retryStopped, attempts, enricher.callCount())
+		}
+	})
+}
+
+func TestEnrichmentJobService_StopDuringInitialRepair(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		svc, repo := newTestEnrichmentService(t, nil, &fakeBookEnricher{})
+		svc.repo = &enrichmentStartupRepairRepo{
+			fakeEnrichmentRepo: repo,
+			repair: func(ctx context.Context) (int, error) {
+				<-ctx.Done()
+				return 0, ctx.Err()
+			},
+		}
+		startResult := make(chan error, 1)
+		go func() { startResult <- svc.Start(t.Context()) }()
+		synctest.Wait()
+
+		stopCtx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := svc.Stop(stopCtx); err != nil {
+			t.Errorf("Stop: %v", err)
+		}
+		if err := <-startResult; !errors.Is(err, context.Canceled) {
+			t.Errorf("Start error = %v, want cancellation", err)
+		}
+	})
+}
+
+func TestEnrichmentJobService_RepeatedStopWaitsForRepairCleanup(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		svc, repo := newTestEnrichmentService(t, nil, &fakeBookEnricher{})
+		cleanup := make(chan struct{})
+		svc.repo = &enrichmentStartupRepairRepo{
+			fakeEnrichmentRepo: repo,
+			repair: func(ctx context.Context) (int, error) {
+				<-ctx.Done()
+				<-cleanup
+				return 0, ctx.Err()
+			},
+		}
+		startResult := make(chan error, 1)
+		go func() { startResult <- svc.Start(t.Context()) }()
+		synctest.Wait()
+
+		for attempt := 1; attempt <= 2; attempt++ {
+			stopCtx, cancel := context.WithTimeout(t.Context(), time.Second)
+			err := svc.Stop(stopCtx)
+			cancel()
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("Stop attempt %d error = %v, want deadline exceeded while repair is draining", attempt, err)
+			}
+		}
+		close(cleanup)
+		if err := <-startResult; !errors.Is(err, context.Canceled) {
+			t.Errorf("Start error = %v, want cancellation", err)
+		}
+		if err := svc.Stop(t.Context()); err != nil {
+			t.Errorf("Stop after cleanup: %v", err)
+		}
+	})
+}
+
 func TestEnrichmentJobService_CancelObservedBetweenBooks(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

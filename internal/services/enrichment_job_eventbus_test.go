@@ -2,13 +2,101 @@ package services
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services/eventbus"
 )
+
+func TestEnrichmentJobService_StartupRepairRecoveryInvalidatesJobs(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		initialCommit bool
+	}{
+		{name: "repairs running orphan on retry"},
+		{name: "confirms recovery after ambiguous commit", initialCommit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				bus := eventbus.New()
+				defer bus.Close()
+				enricher := &fakeBookEnricher{}
+				svc, repo := newTestEnrichmentService(t, nil, enricher)
+				svc.setBus(bus)
+				ctx := t.Context()
+				job := &models.EnrichmentJob{}
+				if err := repo.CreateJob(ctx, job, []int64{1, 2}); err != nil {
+					t.Fatal(err)
+				}
+				if err := repo.MarkRunning(ctx, job.ID); err != nil {
+					t.Fatal(err)
+				}
+				if err := repo.MarkBookProcessed(ctx, job.ID, 1, models.EnrichmentJobBookStatusSucceeded, ""); err != nil {
+					t.Fatal(err)
+				}
+
+				unavailable := errors.New("repair result unavailable")
+				initialAttempt := true
+				svc.repo = &enrichmentStartupRepairRepo{
+					fakeEnrichmentRepo: repo,
+					repair: func(ctx context.Context) (int, error) {
+						if !initialAttempt {
+							return repo.RepairOrphans(ctx)
+						}
+						initialAttempt = false
+						if tc.initialCommit {
+							if _, err := repo.RepairOrphans(ctx); err != nil {
+								return 0, err
+							}
+						}
+						return 0, unavailable
+					},
+				}
+				if err := svc.Start(ctx); !errors.Is(err, unavailable) {
+					t.Fatalf("Start error = %v, want %v", err, unavailable)
+				}
+				defer func() {
+					if err := svc.Stop(ctx); err != nil {
+						t.Errorf("Stop: %v", err)
+					}
+				}()
+				_, events, unsubscribe := bus.Subscribe([]string{eventbus.TopicJobs}, 8)
+				defer unsubscribe()
+
+				time.Sleep(2 * svc.pollInterval)
+				synctest.Wait()
+				got, err := repo.GetJob(ctx, job.ID)
+				if err != nil || got.Status != models.EnrichmentJobStatusFailed || got.LastError == nil ||
+					got.ProcessedBooks != 1 || got.SucceededBooks != 1 || enricher.callCount() != 0 {
+					t.Errorf("repaired job = %+v, %v, want failed with one recorded outcome and no replay", got, err)
+				}
+				pending, err := repo.ListPendingBookIDs(ctx, job.ID)
+				if err != nil || !reflect.DeepEqual(pending, []int64{2}) {
+					t.Errorf("pending audit books = %v, %v, want unrecorded book 2", pending, err)
+				}
+				select {
+				case evt := <-events:
+					if evt.Topic != eventbus.TopicJobs || evt.Action != eventbus.ActionUpdated ||
+						evt.Resource != nil || len(evt.Payload) != 0 ||
+						!invalidateContains(evt.Invalidate, []string{"enrichment-jobs"}) ||
+						!invalidateContains(evt.Invalidate, []string{"activity"}) {
+						t.Errorf("recovery event = %+v, want only enrichment and activity invalidation", evt)
+					}
+				default:
+					t.Error("no invalidation event after successful repair retry")
+				}
+				if publishes := bus.Stats().Publishes; publishes != 1 {
+					t.Errorf("published events = %d, want one recovery invalidation", publishes)
+				}
+			})
+		})
+	}
+}
 
 // invalidateContains reports whether the given Invalidate list contains
 // `target` as one of its [][]string entries. Sequence-equal compare via

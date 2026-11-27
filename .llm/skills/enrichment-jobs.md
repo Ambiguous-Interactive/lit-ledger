@@ -36,7 +36,10 @@ is `s.repo.GetActiveJob`.
 
 ## Restart-Safe Orphan Recovery
 
-`Start(ctx)` runs `repo.RepairOrphans(ctx)` before launching the worker.
+`Start(ctx)` first attempts `repo.RepairOrphans` with a five-second timeout.
+If that attempt fails, the worker retries at its polling interval and takes
+jobs only after repair succeeds. `Start` returns the initial error for logging.
+Always call `Stop`, which cancels a pending or in-flight repair.
 Running jobs become failed, and the repair preserves every recorded outcome
 and counter. A pending audit row on a job that started has no recorded outcome.
 The catalog write may have committed, so Job Detail shows **outcome unknown**
