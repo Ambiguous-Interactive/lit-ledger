@@ -42,11 +42,49 @@ func TestBulkEditionReviewComicIssue(t *testing.T) {
 	}{
 		{name: "distinct dotted issues", catalog: "Amazing Spider-Man #1.1", provider: "Amazing Spider-Man #1.2", wantReview: true},
 		{name: "fractional issue differs from integer", catalog: "Hulk (1999) #1", provider: "Hulk (1999) #1/2", wantReview: true},
+		{name: "glyph and compact fraction", catalog: "Hulk #½", provider: "Hulk #1/2"},
+		{name: "narrow spaces and fraction slash", catalog: "Hulk #½", provider: "Hulk #1\u202f⁄\u202f2"},
+		{name: "distinct fraction glyphs", catalog: "Hulk #½", provider: "Hulk #¼", wantReview: true},
+		{name: "negative fraction", catalog: "Hulk #½", provider: "Hulk #−1 / 2", wantReview: true},
+		{name: "range with suffixed glyph endpoint", catalog: "Hulk #2", provider: "Hulk #1–#½A"},
+		{name: "range with suffixed slash endpoint", catalog: "Hulk #2", provider: "Hulk #1–#1/2A"},
+		{name: "range with suffixed whole endpoint", catalog: "Hulk #2A", provider: "Hulk #½–#2A"},
+		{name: "range with signed marked glyph endpoint", catalog: "Hulk #½", provider: "Hulk #−1–#−½"},
+		{name: "range with signed marked slash endpoint", catalog: "Hulk #½", provider: "Hulk #-1 – #-1 / 2"},
+		{name: "range with marked Unicode decimal endpoint", catalog: "Hulk #2", provider: "Hulk #1–#٢"},
+		{name: "range with bare Unicode decimal endpoint", catalog: "Hulk #2", provider: "Hulk #1–٢"},
+		{name: "range with bare glyph endpoint", catalog: "Hulk #2", provider: "Hulk #1–½"},
+		{name: "bare glyph range before subtitle", catalog: "Hulk #2", provider: "Hulk #1–½: Dogs of War"},
+		{name: "bare glyph range before spaced parenthesis", catalog: "Hulk #2", provider: "Hulk #1 – ½ (Collected Edition)"},
+		{name: "bare glyph range before comma", catalog: "Hulk #2", provider: "Hulk #1–½, Collected Edition"},
+		{name: "bare glyph range before period", catalog: "Hulk #2", provider: "Hulk #1–½. Collected Edition"},
+		{name: "bare glyph range before bracket", catalog: "Hulk #2", provider: "Hulk #1–½ [Collected Edition]"},
+		{name: "bare glyph range before semicolon", catalog: "Hulk #2", provider: "Hulk #1–½; Collected Edition"},
+		{name: "bare glyph range with attached issue suffix", catalog: "Hulk #2", provider: "Hulk #1–½A"},
+		{name: "slash range before subtitle", catalog: "Hulk #2", provider: "Hulk #1–1/2: Dogs of War"},
+		{name: "range with glyph endpoint", catalog: "Hulk #½", provider: "Hulk #1–#½"},
 		{name: "fullwidth slash", catalog: "Hulk (1999) #1/2", provider: "Hulk (1999) ＃ １／２"},
 		{name: "negative issue differs from positive", catalog: "Hulk #1", provider: "Hulk #-1", wantReview: true},
 		{name: "Unicode minus", catalog: "Hulk #-1", provider: "Hulk# −1"},
 		{name: "collection range formatting", catalog: "Hulk #1-21", provider: "Hulk # 1 – #21"},
 		{name: "slash introduces subtitle", catalog: "Hulk #1", provider: "Hulk #1 / Dogs of War"},
+		{name: "slash introduces an ordinal printing qualifier", catalog: "Hulk #1", provider: "Hulk #1 / 2nd Printing"},
+		{name: "compact suffixed fractional issue", catalog: "Hulk #1", provider: "Hulk #1/2A", wantReview: true},
+		{name: "spaced suffixed fraction differs from integer", catalog: "Hulk #1", provider: "Hulk #1 / 2A", wantReview: true},
+		{name: "spaced suffixed fraction matches suffixed glyph", catalog: "Hulk #½A", provider: "Hulk #1 / 2A"},
+		{name: "uppercase ordinal suffix starts a qualifier", catalog: "Hulk #1", provider: "Hulk #1 / 3RD Printing"},
+		{name: "Unicode ordinal starts a qualifier", catalog: "Hulk #2", provider: "Hulk #1 / 2ª impresión", wantReview: true},
+		{name: "dotted feminine ordinal starts a qualifier", catalog: "Hulk #1", provider: "Hulk #1 / 2.ª impresión"},
+		{name: "dotted ordinal preserves the conflicting issue", catalog: "Hulk #2", provider: "Hulk #1 / 2.ª impresión", wantReview: true},
+		{name: "dotted masculine ordinal starts a qualifier", catalog: "Hulk #1", provider: "Hulk #1 / 2.º tiraje"},
+		{name: "period after a bare fraction separates the subtitle", catalog: "Hulk #1", provider: "Hulk #1 / 2. Dogs of War", wantReview: true},
+		{name: "period after a suffixed fraction separates the subtitle", catalog: "Hulk #1", provider: "Hulk #1 / 2A. Dogs of War", wantReview: true},
+		{name: "dotted ordinal requires a bare denominator", catalog: "Hulk #1", provider: "Hulk #1 / 2A.ª", wantReview: true},
+		{name: "compact slash keeps a fraction before a dotted ordinal marker", catalog: "Hulk #1", provider: "Hulk #1/2.ª impresión", wantReview: true},
+		{name: "underscore starts a qualifier", catalog: "Hulk #2", provider: "Hulk #1 / 2_Variant", wantReview: true},
+		{name: "bare glyph begins prose before a subtitle delimiter", catalog: "Hulk #2", provider: "Hulk #1 — ½ Price Variant: Collection", wantReview: true},
+		{name: "bare glyph begins a price variant", catalog: "Hulk #2", provider: "Hulk #1 — ½ Price Variant", wantReview: true},
+		{name: "bare glyph begins a hyphenated price variant", catalog: "Hulk #2", provider: "Hulk #1 — ½-Price Variant", wantReview: true},
 		{name: "dash introduces subtitle", catalog: "Hulk #1", provider: "Hulk #1 — Dogs of War"},
 		{name: "ordinal subtitle preserves the conflicting issue", catalog: "Hulk #2", provider: "Hulk #1 — 21st Century", wantReview: true},
 		{name: "distinct letter suffix", catalog: "Superior Spider-Man #6", provider: "Superior Spider-Man #6AU", wantReview: true},
@@ -78,19 +116,33 @@ func TestBulkEditionReviewComicIssue(t *testing.T) {
 
 func TestBulkEditionReviewComicIssueCompetingISBN(t *testing.T) {
 	t.Parallel()
-	merged := BookMetadata{Title: "Batman ＃１", Authors: []string{"Tom King"}, ISBN13: "9780141439518"}
-	alternative := BookMetadata{Title: "Batman １", Authors: merged.Authors, ISBN13: "9781904633013"}
-	result := &EnrichmentResult{
-		Merged: merged,
-		Sources: []SourceResult{{
-			Candidates: []Candidate{
-				{Metadata: merged, Reason: ReasonOriginal},
-				{Metadata: alternative, Reason: ReasonOriginal},
-			},
-		}},
-	}
-	if !BulkEditionNeedsReview(result, merged.Title, "") {
-		t.Fatal("expected review for equivalent issue titles with competing ISBNs")
+	for _, tc := range []struct {
+		name       string
+		merged     string
+		alternate  string
+		wantReview bool
+	}{
+		{name: "fullwidth and bare issue number", merged: "Batman ＃１", alternate: "Batman １", wantReview: true},
+		{name: "equivalent fractions", merged: "Hulk #½", alternate: "Hulk #1 / 2", wantReview: true},
+		{name: "fraction and dotted issue", merged: "Hulk #½", alternate: "Hulk #1.2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			merged := BookMetadata{Title: tc.merged, Authors: []string{"Tom King"}, ISBN13: "9780141439518"}
+			alternative := BookMetadata{Title: tc.alternate, Authors: merged.Authors, ISBN13: "9781904633013"}
+			result := &EnrichmentResult{
+				Merged: merged,
+				Sources: []SourceResult{{
+					Candidates: []Candidate{
+						{Metadata: merged, Reason: ReasonOriginal},
+						{Metadata: alternative, Reason: ReasonOriginal},
+					},
+				}},
+			}
+			if got := BulkEditionNeedsReview(result, merged.Title, ""); got != tc.wantReview {
+				t.Fatalf("review for %q with competing ISBN for %q = %v, want %v", tc.merged, tc.alternate, got, tc.wantReview)
+			}
+		})
 	}
 }
 

@@ -8,15 +8,28 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/text/unicode/norm"
 	"golang.org/x/text/width"
 
 	"github.com/wallstop/lit-ledger/internal/metadata/querynorm"
 )
 
+const comicIssueFractionGlyph = `[¼½¾⅐-⅞↉]`
+const comicIssueSpace = `[\s\p{Zs}]*`
+const comicIssueBoundary = `(?:$|[^\p{L}\p{N}\p{M}_])`
+
+const markedComicIssuePattern = `#` + comicIssueSpace + `([-−]?)(?:[0-9]+(?:\.[0-9]+)*(?:(` +
+	comicIssueSpace + `[/⁄]` + comicIssueSpace + `)[0-9]+)?|` + comicIssueFractionGlyph + `)([A-Za-z]*)`
+
 var (
 	editionTitleSymbols = strings.NewReplacer("+", " ", "#", " ")
-	markedComicIssue    = regexp.MustCompile(`#[\s\p{Zs}]*([-−]?)([0-9]+(?:\.[0-9]+)*(?:[/⁄][0-9]+)?[A-Za-z]*)`)
-	comicIssueRangeTail = regexp.MustCompile(`^[\s\p{Zs}]*[\p{Pd}−][\s\p{Zs}]*(?:#[\s\p{Zs}]*)?\p{Nd}+(?:$|[^\p{L}\p{N}\p{M}_])`)
+	markedComicIssue    = regexp.MustCompile(markedComicIssuePattern)
+	// An explicit second marker can carry any issue identifier. Bare
+	// endpoints need tighter boundaries to distinguish title qualifiers.
+	comicIssueRangeTail = regexp.MustCompile(`^` + comicIssueSpace + `[\p{Pd}−]` + comicIssueSpace +
+		`(?:` + markedComicIssuePattern + comicIssueBoundary +
+		`|(?:#` + comicIssueSpace + `)?\p{Nd}+` + comicIssueBoundary +
+		`|` + comicIssueFractionGlyph + `[A-Za-z]*` + comicIssueSpace + `(?:$|[\p{Ps}\p{Pe}:,.;]))`)
 )
 
 // BulkEditionNeedsReview reports contradictory evidence that would make the
@@ -60,7 +73,8 @@ func BulkEditionNeedsReview(result *EnrichmentResult, catalogTitle, catalogDate 
 				}
 				continue
 			}
-			if title.key == "" || otherTitle.key != title.key || author == "" || len(md.Authors) == 0 || isOpenLibraryWork(md) {
+			if title.key == "" || otherTitle.key != title.key || conflictingEditionTitles(title, otherTitle) ||
+				author == "" || len(md.Authors) == 0 || isOpenLibraryWork(md) {
 				continue
 			}
 			otherAuthor, reorderedOtherAuthor := editionAuthorKeys(md.Authors[0])
@@ -160,24 +174,49 @@ func parseEditionReviewTitle(title string) editionReviewTitle {
 		if seriesKey == "" || (unicode.IsLetter(lastRune) && singleLetterTitleWord(lastWord)) {
 			continue
 		}
-		issueStart, digitsStart, issueEnd := match[2], match[4], match[5]
+		// The captures mark the sign, slash separator, and letter suffix.
+		issueStart, digitsStart, issueEnd := match[2], match[3], match[1]
+		separatorStart, separatorEnd, suffixStart := match[4], match[5], match[6]
 		tail := title[issueEnd:]
 		next, _ := utf8.DecodeRuneInString(tail)
+		tokenContinues := unicode.IsLetter(next) || unicode.IsNumber(next) || unicode.IsMark(next)
+		// A spaced slash can introduce an ordinal qualifier such as
+		// "/ 2nd Printing" or "/ 2.ª impresión".
+		if separatorStart >= 0 && strings.IndexFunc(title[separatorStart:separatorEnd], unicode.IsSpace) >= 0 {
+			suffix := strings.ToLower(title[suffixStart:issueEnd])
+			ordinalSuffix := slices.Contains([]string{"st", "nd", "rd", "th"}, suffix)
+			dottedOrdinal := suffix == "" && (strings.HasPrefix(tail, ".ª") || strings.HasPrefix(tail, ".º"))
+			if tokenContinues || next == '_' || ordinalSuffix || dottedOrdinal {
+				issueEnd = separatorStart
+				tail = title[issueEnd:]
+				tokenContinues = false
+			}
+		}
 		// A collection range or an incomplete token cannot establish a
 		// single issue. Leave it to the existing title checks.
-		if unicode.IsLetter(next) || unicode.IsNumber(next) || unicode.IsMark(next) || comicIssueRangeTail.MatchString(tail) {
+		if tokenContinues || comicIssueRangeTail.MatchString(tail) {
 			return parsed
 		}
 
 		// Only the first applicable marker identifies the issue. Later
 		// numbers can belong to a subtitle, collection, or promotion.
 		parsed.seriesKey = seriesKey
-		number := strings.ReplaceAll(strings.ToLower(title[digitsStart:issueEnd]), "⁄", "/")
-		parsed.issue = strings.TrimLeft(number, "0")
+		rawNumber := title[digitsStart:issueEnd]
+		number := strings.Map(func(r rune) rune {
+			switch {
+			case unicode.IsSpace(r):
+				return -1
+			case r == '⁄':
+				return '/'
+			default:
+				return r
+			}
+		}, norm.NFKC.String(rawNumber))
+		parsed.issue = strings.TrimLeft(strings.ToLower(number), "0")
 		if issueStart != digitsStart {
 			parsed.issue = "-" + parsed.issue
 		}
-		parsed.key = editionReviewTitleKey(prefix + " " + title[issueStart:])
+		parsed.key = editionReviewTitleKey(prefix + " " + title[issueStart:digitsStart] + number + tail)
 		return parsed
 	}
 	return parsed

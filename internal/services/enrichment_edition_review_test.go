@@ -72,6 +72,45 @@ func TestBulkEnrichmentEditionReview(t *testing.T) {
 			wantReview: true,
 		},
 		{
+			name:  "verified ISBN points to a glyph half issue",
+			title: "Hulk (1999) #1",
+			winner: metadata.Candidate{Reason: metadata.ReasonISBN, Metadata: metadata.BookMetadata{
+				Title: "Hulk (1999) #½", ISBN13: "9780141439518", CoverURL: "https://example.com/hulk-half.jpg",
+			}},
+			wantReview: true,
+		},
+		{
+			name:  "verified ISBN points to a spaced half issue",
+			title: "Hulk (1999) #1",
+			winner: metadata.Candidate{Reason: metadata.ReasonISBN, Metadata: metadata.BookMetadata{
+				Title: "Hulk (1999) #1 / 2", ISBN13: "9780141439518", CoverURL: "https://example.com/hulk-half.jpg",
+			}},
+			wantReview: true,
+		},
+		{
+			name:  "verified ISBN confirms a differently formatted half issue",
+			title: "Hulk #½",
+			year:  "1999",
+			winner: metadata.Candidate{Reason: metadata.ReasonISBN, Metadata: metadata.BookMetadata{
+				Title: "Hulk #1 / 2", ISBN13: "9780141439518", PublicationDate: "2001",
+			}},
+		},
+		{
+			name:  "slash before a subtitle preserves conflicting issue evidence",
+			title: "Hulk #2",
+			winner: metadata.Candidate{Reason: metadata.ReasonISBN, Metadata: metadata.BookMetadata{
+				Title: "Hulk #1 / Dogs of War", ISBN13: "9780141439518",
+			}},
+			wantReview: true,
+		},
+		{
+			name:  "a fractional collection range does not identify a single issue",
+			title: "Hulk #1",
+			winner: metadata.Candidate{Reason: metadata.ReasonISBN, Metadata: metadata.BookMetadata{
+				Title: "Hulk #1 / 2–#5", ISBN13: "9780141439518",
+			}},
+		},
+		{
 			name:       "verified contributors identify different issues",
 			title:      "Batman 1",
 			winner:     metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Batman #1", ISBN13: "9780141439518"}, Reason: metadata.ReasonISBN},
