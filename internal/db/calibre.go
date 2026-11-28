@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/wallstop/lit-ledger/internal/db/dialect"
 	"github.com/wallstop/lit-ledger/internal/models"
 )
@@ -1397,7 +1399,7 @@ func scanCalibreLibrary(row *sql.Row) (*models.CalibreLibrary, error) {
 // *sql.Row (via a narrow interface) into the models.CalibreSchedule shape.
 // Scan order must match: id, library_id, kind, cron, interval_seconds,
 // enabled, next_run_at, last_run_at, last_status, last_error, created_at,
-// updated_at.
+// updated_at, generation.
 func scanCalibreSchedule(scanner interface {
 	Scan(dest ...any) error
 }) (*models.CalibreSchedule, error) {
@@ -1414,7 +1416,7 @@ func scanCalibreSchedule(scanner interface {
 	if err := scanner.Scan(
 		&s.ID, &s.LibraryID, &kind, &cron, &intervalSeconds, &enabled,
 		&nextRunAt, &lastRunAt, &lastStatus, &lastError,
-		&s.CreatedAt, &s.UpdatedAt,
+		&s.CreatedAt, &s.UpdatedAt, &s.Generation,
 	); err != nil {
 		return nil, err
 	}
@@ -1455,7 +1457,7 @@ func scanCalibreSchedule(scanner interface {
 }
 
 const calibreScheduleColumns = `id, library_id, kind, cron, interval_seconds, enabled,
-	next_run_at, last_run_at, last_status, last_error, created_at, updated_at`
+	next_run_at, last_run_at, last_status, last_error, created_at, updated_at, generation`
 
 // ListSchedules returns every calibre_schedules row ordered by id ascending.
 // Empty result is an empty slice (not nil) so callers can range without a
@@ -1619,15 +1621,15 @@ func (r *CalibreRepository) CreateSchedule(ctx context.Context, s *models.Calibr
 
 	query := r.rewrite(
 		`INSERT INTO calibre_schedules
-		    (library_id, kind, cron, interval_seconds, enabled, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)
-		 RETURNING id`)
+		    (library_id, kind, cron, interval_seconds, enabled, created_at, updated_at, generation)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		 RETURNING id, generation`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; schedule fields are still bound as parameters
 	err := r.db.Writer().QueryRowContext(ctx,
 		query,
 		s.LibraryID, string(s.Kind), cron, intervalSeconds, enabled,
-		s.CreatedAt, s.UpdatedAt,
-	).Scan(&s.ID)
+		s.CreatedAt, s.UpdatedAt, uuid.NewString(),
+	).Scan(&s.ID, &s.Generation)
 	if err != nil {
 		if IsUniqueConstraintErr(err) {
 			return ErrDuplicate
@@ -1672,45 +1674,33 @@ func (r *CalibreRepository) UpsertSchedule(ctx context.Context, s *models.Calibr
 
 	query := r.rewrite(
 		`INSERT INTO calibre_schedules
-		    (library_id, kind, cron, interval_seconds, enabled, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)
+		    (library_id, kind, cron, interval_seconds, enabled, created_at, updated_at, generation)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		 ` + r.db.Dialect().OnConflictDoUpdate(" (library_id, kind)", `
 		     cron             = excluded.cron,
 		     interval_seconds = excluded.interval_seconds,
 			     enabled          = excluded.enabled,
 			     updated_at       = excluded.updated_at
-			 RETURNING id`))
+			 RETURNING id, generation`))
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; schedule fields are still bound as parameters
 	err := r.db.Writer().QueryRowContext(ctx,
 		query,
 		s.LibraryID, string(s.Kind), cron, intervalSeconds, enabled,
-		s.CreatedAt, s.UpdatedAt,
-	).Scan(&s.ID)
+		s.CreatedAt, s.UpdatedAt, uuid.NewString(),
+	).Scan(&s.ID, &s.Generation)
 	if err != nil {
 		return fmt.Errorf("upserting calibre schedule: %w", err)
 	}
 	return nil
 }
 
-// UpdateScheduleTick records the result of a scheduler tick on a single row.
-//
-// Timestamp clamping (two-sided):
-//
-//   - If lastRunAt is in the future (e.g. caller passed a stale stamp from a
-//     clock that has since jumped back), clamp it forward to "now". This keeps
-//     next_run_at monotonic relative to a sensible anchor and prevents last_run_at
-//     from reading as "the next tick" in the UI.
-//   - If lastRunAt is before created_at (e.g. backward NTP step between row
-//     creation and the first tick), clamp it forward to created_at. Required
-//     to satisfy the DB CHECK last_run_at >= created_at (see R2-4 in migration
-//     015).
-//
-// Both clamps run in Go before the UPDATE: clearer and easier to unit-test than
-// a SQLite expression, and avoids needing UPDATE ... FROM which old SQLite
-// versions lack. nextRunAt and lastError may be nil.
+// UpdateScheduleTick records a result only for the schedule generation that
+// started the run. A cascade can release a numeric ID for reuse in SQLite.
+// Clamp future observations to now and pre-creation observations to created_at.
 func (r *CalibreRepository) UpdateScheduleTick(
 	ctx context.Context,
 	id int64,
+	generation string,
 	lastRunAt models.UnixTime,
 	nextRunAt *models.UnixTime,
 	status string,
@@ -1726,25 +1716,6 @@ func (r *CalibreRepository) UpdateScheduleTick(
 		}
 	}
 
-	// Load created_at so we can clamp lastRunAt on the Go side; leaving the
-	// clamp to SQL would require an UPDATE ... FROM pattern that SQLite does
-	// not support in older versions, and doing it here keeps the clamp
-	// testable in isolation.
-	var createdAtMs int64
-	createdAtQuery := r.rewrite(`SELECT created_at FROM calibre_schedules WHERE id = ?`)
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
-	if err := r.db.Reader().QueryRowContext(ctx,
-		createdAtQuery, id,
-	).Scan(&createdAtMs); err != nil {
-		if err == sql.ErrNoRows {
-			return fmt.Errorf("calibre schedule %d: %w", id, ErrNotFound)
-		}
-		return fmt.Errorf("loading created_at for schedule %d: %w", id, err)
-	}
-	if !lastRunAt.Time.IsZero() && lastRunAt.Time.UnixMilli() < createdAtMs {
-		lastRunAt = models.FromUnixMilli(createdAtMs)
-	}
-
 	var nextRunVal sql.NullInt64
 	if nextRunAt != nil && !nextRunAt.Time.IsZero() {
 		nextRunVal = sql.NullInt64{Int64: nextRunAt.Time.UnixMilli(), Valid: true}
@@ -1756,15 +1727,15 @@ func (r *CalibreRepository) UpdateScheduleTick(
 
 	updateQuery := r.rewrite(
 		`UPDATE calibre_schedules
-		    SET last_run_at = ?,
+		    SET last_run_at = CASE WHEN ? < created_at THEN created_at ELSE ? END,
 		        next_run_at = ?,
 		        last_status = ?,
 		        last_error  = ?,
 		        updated_at  = ?
-		  WHERE id = ?`)
+		  WHERE id = ? AND generation = ?`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; tick fields are still bound as parameters
 	result, err := r.db.Writer().ExecContext(ctx, updateQuery,
-		lastRunAt, nextRunVal, status, lastErrVal, models.Now(), id,
+		lastRunAt, lastRunAt, nextRunVal, status, lastErrVal, models.Now(), id, generation,
 	)
 	if err != nil {
 		return fmt.Errorf("updating calibre schedule tick: %w", err)

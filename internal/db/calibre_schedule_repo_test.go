@@ -188,7 +188,7 @@ func TestUpdateScheduleTickHappyPath(t *testing.T) {
 	lastRun := models.Now()
 	nextRun := models.FromUnixMilli(lastRun.Time.Add(time.Minute).UnixMilli())
 	if err := repo.UpdateScheduleTick(
-		ctx, s.ID, lastRun, &nextRun, string(models.ScheduleStatusSuccess), nil,
+		ctx, s.ID, s.Generation, lastRun, &nextRun, string(models.ScheduleStatusSuccess), nil,
 	); err != nil {
 		t.Fatalf("UpdateScheduleTick: %v", err)
 	}
@@ -229,7 +229,7 @@ func TestUpdateScheduleTickClampsClockSkew(t *testing.T) {
 	skewed := models.FromUnixMilli(s.CreatedAt.Time.Add(-5 * time.Minute).UnixMilli())
 	errStr := "clock skew is fine"
 	if err := repo.UpdateScheduleTick(
-		ctx, s.ID, skewed, nil, string(models.ScheduleStatusFailure), &errStr,
+		ctx, s.ID, s.Generation, skewed, nil, string(models.ScheduleStatusFailure), &errStr,
 	); err != nil {
 		t.Fatalf("UpdateScheduleTick under clock skew: %v", err)
 	}
@@ -272,7 +272,7 @@ func TestUpdateScheduleTickClampsFutureTimestamp(t *testing.T) {
 	before := time.Now().UTC()
 	future := models.FromUnixMilli(before.Add(1 * time.Hour).UnixMilli())
 	if err := repo.UpdateScheduleTick(
-		ctx, s.ID, future, nil, string(models.ScheduleStatusSuccess), nil,
+		ctx, s.ID, s.Generation, future, nil, string(models.ScheduleStatusSuccess), nil,
 	); err != nil {
 		t.Fatalf("UpdateScheduleTick with future timestamp: %v", err)
 	}

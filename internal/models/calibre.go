@@ -133,6 +133,7 @@ type CalibreSchedule struct {
 	LastError       *string         `json:"lastError,omitempty"`
 	CreatedAt       UnixTime        `json:"createdAt"`
 	UpdatedAt       UnixTime        `json:"updatedAt"`
+	Generation      string          `json:"-"`
 }
 
 // Validate reports whether the schedule's invariants hold. It mirrors the DB

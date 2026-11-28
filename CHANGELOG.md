@@ -369,7 +369,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
-- Changing or removing a Calibre registration stops the old sync from publishing books and downloads against the updated registration. A scheduled sync interrupted by a path change records its failure on the retained schedule. Deleting the registration also discards the old tick result.
+- Changing or removing a Calibre registration stops the old sync from publishing books and downloads against the updated registration. A scheduled sync interrupted by a path change records its failure on the retained schedule. Removing the registration retires its timers. Disabling or deleting a schedule prevents it from starting new work. A replacement schedule starts without the removed schedule's run status, even if a previous tick finishes during replacement.
 
 - Calibre sync keeps distinct same-title works, such as a short story and its novel adaptation, in separate catalog records with their own downloads. A matching ISBN or file digest can still group copies unless their known publication years conflict. A first match fills missing author and tag links. Reconnecting a verified source with a revised file retains the catalog book and curator edits.
 

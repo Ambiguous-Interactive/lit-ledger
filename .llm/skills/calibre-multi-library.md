@@ -127,9 +127,9 @@ Two layered identities. Do not collapse them.
 - Tick persistence: `db.UpdateScheduleTick` writes `last_run_at`,
   `last_status` (`success`|`failure`), `last_error` (stack trace on
   panic), and advances `next_run_at`.
-- **Clock-skew clamp**: `UpdateScheduleTick` clamps `last_run_at` to
-  `MAX(now, created_at)` so a backward NTP step cannot produce a
-  presence row dated before the schedule existed.
+- **Clock-skew clamp**: `UpdateScheduleTick` bounds the observed run time
+  by the current clock, then raises it to `created_at` when necessary.
+  This keeps the schedule history valid through backward clock steps.
 - **Panic recovery**: tick handlers run under a `defer recover()` that
   persists `last_status='failure'` with the stack trace in
   `last_error`. One panic must not crash the scheduler.
@@ -137,8 +137,14 @@ Two layered identities. Do not collapse them.
   edits or removal. Read Calibre metadata and files outside the lock.
 - An obsolete sync must stop before publishing its next catalog change.
   Publish its final presence and tombstones with sync-log completion under
-  the same lock. After removal, skip writeback to deleted rows because
-  SQLite can reuse their IDs.
+  the same lock.
+- A timer captures the schedule generation at creation. Verify that
+  generation on admission and in the same SQL statement that writes tick
+  results. Skip tick writeback if eligibility could not be verified. SQLite
+  can reuse both schedule and registration IDs, even when
+  the new schedule has the same cadence. Order the persisted start and
+  status event with schedule mutations, then let scans and backups run
+  outside the scheduler lock. Retire affected timers when the registration is removed.
 
 ---
 

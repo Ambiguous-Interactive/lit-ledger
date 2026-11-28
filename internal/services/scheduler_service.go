@@ -42,6 +42,7 @@ type scheduleRepo interface {
 	UpdateScheduleTick(
 		ctx context.Context,
 		id int64,
+		generation string,
 		lastRunAt models.UnixTime,
 		nextRunAt *models.UnixTime,
 		status string,
@@ -76,6 +77,15 @@ type Runner interface {
 	Run(ctx context.Context, libraryID int64) error
 }
 
+// scheduleAdmission validates the schedule and orders the runner's initial
+// record and start event with deletion. The runner does its long work after
+// admission returns. A runner with no start record may pass nil.
+type scheduleAdmission func(start func() error) error
+
+type scheduledRunner interface {
+	runScheduled(ctx context.Context, libraryID int64, admit scheduleAdmission) error
+}
+
 // BackupTriggerer is the minimal surface of MegaBackupService that the
 // BackupRunner adapter needs. Extracted as an interface so tests can supply
 // a fake without constructing a real backup service.
@@ -102,6 +112,21 @@ func (r *SyncRunner) Run(ctx context.Context, libraryID int64) error {
 	return err
 }
 
+func (r *SyncRunner) runScheduled(ctx context.Context, libraryID int64, admit scheduleAdmission) error {
+	var run *calibreSyncRun
+	if err := admit(func() error {
+		if r == nil || r.sync == nil {
+			return errors.New("scheduler: sync runner is not configured")
+		}
+		var err error
+		run, err = r.sync.beginCalibreSync(ctx, libraryID)
+		return err
+	}); err != nil {
+		return err
+	}
+	return r.sync.runCalibreSync(ctx, run)
+}
+
 // BackupRunner adapts a BackupTriggerer (typically *MegaBackupService) to
 // the Runner contract. MegaBackupService today is a GLOBAL backup -- it
 // backs up the mega-library folder that aggregates every Calibre library,
@@ -122,10 +147,30 @@ func NewBackupRunner(t BackupTriggerer) *BackupRunner {
 // docstring). The "scheduled" trigger marks the resulting history record so
 // operators can tell scheduled runs from manual ones in the UI.
 func (r *BackupRunner) Run(ctx context.Context, libraryID int64) error {
-	if r == nil || r.trigger == nil {
+	return r.runScheduled(ctx, libraryID, nil)
+}
+
+func (r *BackupRunner) runScheduled(ctx context.Context, _ int64, admit scheduleAdmission) error {
+	var trigger BackupTriggerer
+	if r != nil {
+		trigger = r.trigger
+	}
+	if service, ok := trigger.(*MegaBackupService); ok {
+		if service != nil {
+			_, err := service.runBackup(ctx, "scheduled", admit)
+			return err
+		}
+		trigger = nil
+	}
+	if admit != nil {
+		if err := admit(nil); err != nil {
+			return err
+		}
+	}
+	if trigger == nil {
 		return errors.New("scheduler: backup runner is not configured")
 	}
-	_, err := r.trigger.RunBackup(ctx, "scheduled")
+	_, err := trigger.RunBackup(ctx, "scheduled")
 	return err
 }
 
@@ -194,9 +239,9 @@ type SchedulerService struct {
 	started bool
 	stopped bool
 
-	// reloadMu serializes reload() so concurrent UpsertSchedule /
-	// DeleteSchedule / Reload calls cannot race on the jobs map or on
-	// gocron.Scheduler.NewJob / RemoveJob.
+	// reloadMu orders schedule changes with admission and tick writeback.
+	// Acquire it before registration.mu if both are needed.
+	// Sync scans and backup copying execute outside reloadMu.
 	reloadMu sync.Mutex
 
 	// tickClock is injectable for tests so they can simulate an NTP backward
@@ -223,6 +268,7 @@ type scheduledJob struct {
 	kind       models.ScheduleKind
 	enabled    bool
 	libraryID  int64
+	generation string
 }
 
 // sameDefinition reports whether two schedule rows produce an identical
@@ -277,7 +323,7 @@ func (s *SchedulerService) publishScheduleEvent(ctx context.Context, action stri
 }
 
 func sameDefinition(a scheduledJob, b models.CalibreSchedule) bool {
-	if a.kind != b.Kind || a.libraryID != b.LibraryID {
+	if a.kind != b.Kind || a.libraryID != b.LibraryID || a.generation != b.Generation {
 		return false
 	}
 	aCron := a.cron
@@ -374,8 +420,7 @@ func (s *SchedulerService) Start(ctx context.Context) error {
 	s.rootCtx = ctx
 	s.mu.Unlock()
 
-	// reload() takes reloadMu itself; take it here so the initial load and
-	// the gocron Start flip under a single serialized region.
+	// Serialize the initial load with concurrent schedule changes.
 	s.reloadMu.Lock()
 	if err := s.reloadLocked(ctx); err != nil {
 		s.reloadMu.Unlock()
@@ -417,24 +462,14 @@ func (s *SchedulerService) Stop() error {
 
 // Reload re-queries the DB and diffs the result against the live job table:
 // new schedules get a fresh job, deleted schedules get their job removed,
-// and schedules whose definition changed are replaced in-place. Used after
-// handler-side UpsertSchedule / DeleteSchedule calls.
+// and schedules whose definition changed are replaced in place.
 func (s *SchedulerService) Reload(ctx context.Context) error {
-	return s.reload(ctx)
-}
-
-// reload is the serialized entrypoint: it acquires reloadMu before
-// delegating to reloadLocked. Callers that already hold reloadMu (Start)
-// should invoke reloadLocked directly.
-func (s *SchedulerService) reload(ctx context.Context) error {
 	s.reloadMu.Lock()
 	defer s.reloadMu.Unlock()
 	return s.reloadLocked(ctx)
 }
 
-// reloadLocked performs the actual diff. Caller MUST hold reloadMu.
-// Separating the locked body from the lock acquisition lets Start() run
-// the initial load under the same mutex without re-locking.
+// reloadLocked reconciles the job table. The caller holds reloadMu.
 func (s *SchedulerService) reloadLocked(ctx context.Context) error {
 	desired, err := s.repo.ListEnabledSchedules(ctx)
 	if err != nil {
@@ -454,11 +489,7 @@ func (s *SchedulerService) reloadLocked(ctx context.Context) error {
 			continue
 		}
 		if ok {
-			// Definition changed: remove then re-add.
-			_ = s.scheduler.RemoveJob(existing.job.ID())
-			s.mu.Lock()
-			delete(s.jobs, sched.ID)
-			s.mu.Unlock()
+			s.retireScheduleLocked(sched.ID)
 		}
 		if err := s.addJob(sched); err != nil {
 			s.logger.Error("scheduler: add job failed",
@@ -471,23 +502,53 @@ func (s *SchedulerService) reloadLocked(ctx context.Context) error {
 	}
 
 	// Remove jobs whose schedule disappeared (or was disabled).
+	s.retireMatchingSchedulesLocked(func(id int64, _ scheduledJob) bool {
+		_, keep := seen[id]
+		return !keep
+	})
+	return nil
+}
+
+// retireScheduleLocked removes one timer by ID. Caller holds reloadMu.
+func (s *SchedulerService) retireScheduleLocked(id int64) {
 	s.mu.Lock()
-	toRemove := []int64{}
-	removedJobs := []gocron.Job{}
-	for id, job := range s.jobs {
-		if _, keep := seen[id]; !keep {
-			toRemove = append(toRemove, id)
-			removedJobs = append(removedJobs, job.job)
-		}
+	job, ok := s.jobs[id]
+	delete(s.jobs, id)
+	s.mu.Unlock()
+
+	if ok {
+		_ = s.scheduler.RemoveJob(job.job.ID())
 	}
-	for _, id := range toRemove {
-		delete(s.jobs, id)
+}
+
+// retireMatchingSchedulesLocked removes a group of timers. Caller holds reloadMu.
+func (s *SchedulerService) retireMatchingSchedulesLocked(match func(int64, scheduledJob) bool) {
+	s.mu.Lock()
+	var removed []gocron.Job
+	for id, job := range s.jobs {
+		if match(id, job) {
+			delete(s.jobs, id)
+			removed = append(removed, job.job)
+		}
 	}
 	s.mu.Unlock()
 
-	for _, j := range removedJobs {
-		_ = s.scheduler.RemoveJob(j.ID())
+	for _, job := range removed {
+		_ = s.scheduler.RemoveJob(job.ID())
 	}
+}
+
+// removeCalibreRegistration orders the cascading delete with status publication
+// and retires only the deleted registration's timers.
+func (s *SchedulerService) removeCalibreRegistration(ctx context.Context, libraryID int64, remove func(context.Context, int64) error) error {
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
+	if err := remove(ctx, libraryID); err != nil {
+		return err
+	}
+	s.retireMatchingSchedulesLocked(func(_ int64, job scheduledJob) bool {
+		return job.libraryID == libraryID
+	})
 	return nil
 }
 
@@ -498,10 +559,13 @@ func (s *SchedulerService) reloadLocked(ctx context.Context) error {
 // Reload-after-insert failures are surfaced with their own error string so
 // callers can distinguish "persisted but not live" from "insert rejected".
 func (s *SchedulerService) CreateSchedule(ctx context.Context, schedule *models.CalibreSchedule) error {
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
+
 	if err := s.repo.CreateSchedule(ctx, schedule); err != nil {
 		return fmt.Errorf("scheduler: create schedule: %w", err)
 	}
-	if err := s.reload(ctx); err != nil {
+	if err := s.reloadLocked(ctx); err != nil {
 		return fmt.Errorf("scheduler: reload after create: %w", err)
 	}
 	s.publishScheduleEvent(ctx, eventbus.ActionCreated, schedule.LibraryID, schedule.ID, map[string]any{
@@ -519,13 +583,16 @@ func (s *SchedulerService) CreateSchedule(ctx context.Context, schedule *models.
 // NB: if the DB upsert succeeds but the in-memory reload fails (for
 // example, a transient DB error during ListEnabledSchedules), the row is
 // persisted but the live scheduler is not updated. The next reload -- via
-// another UpsertSchedule, DeleteSchedule, or an explicit Reload call --
+// another UpsertSchedule, CreateSchedule, or an explicit Reload call --
 // will reconcile. Callers that care about strong consistency may retry.
 func (s *SchedulerService) UpsertSchedule(ctx context.Context, schedule *models.CalibreSchedule) error {
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
+
 	if err := s.repo.UpsertSchedule(ctx, schedule); err != nil {
 		return fmt.Errorf("scheduler: upsert schedule: %w", err)
 	}
-	if err := s.reload(ctx); err != nil {
+	if err := s.reloadLocked(ctx); err != nil {
 		return fmt.Errorf("scheduler: reload after upsert: %w", err)
 	}
 	s.publishScheduleEvent(ctx, eventbus.ActionUpdated, schedule.LibraryID, schedule.ID, map[string]any{
@@ -537,15 +604,14 @@ func (s *SchedulerService) UpsertSchedule(ctx context.Context, schedule *models.
 	return nil
 }
 
-// DeleteSchedule removes a row and reloads the scheduler so the job stops
-// firing immediately.
+// DeleteSchedule removes a row and retires its timer.
 func (s *SchedulerService) DeleteSchedule(ctx context.Context, id int64) error {
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
 	if err := s.repo.DeleteSchedule(ctx, id); err != nil {
 		return fmt.Errorf("scheduler: delete schedule: %w", err)
 	}
-	if err := s.reload(ctx); err != nil {
-		return fmt.Errorf("scheduler: reload after delete: %w", err)
-	}
+	s.retireScheduleLocked(id)
 	s.publishScheduleEvent(ctx, eventbus.ActionDeleted, 0, id, map[string]any{
 		"scheduleId": id,
 	})
@@ -553,17 +619,17 @@ func (s *SchedulerService) DeleteSchedule(ctx context.Context, id int64) error {
 }
 
 // DeleteScheduleForLibrary removes a row only if its (id, libraryID) pair
-// matches the owning library, then reloads the scheduler. Used by the
+// matches the owning library, then retires its timer. Used by the
 // handler layer so DELETE /libraries/{A}/schedules/{id} cannot accidentally
 // remove a schedule that belongs to library B. Returns a wrapped
 // db.ErrNotFound when the pair does not match.
 func (s *SchedulerService) DeleteScheduleForLibrary(ctx context.Context, libraryID, id int64) error {
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
 	if err := s.repo.DeleteScheduleForLibrary(ctx, libraryID, id); err != nil {
 		return fmt.Errorf("scheduler: delete schedule %d for library %d: %w", id, libraryID, err)
 	}
-	if err := s.reload(ctx); err != nil {
-		return fmt.Errorf("scheduler: reload after delete: %w", err)
-	}
+	s.retireScheduleLocked(id)
 	s.publishScheduleEvent(ctx, eventbus.ActionDeleted, libraryID, id, map[string]any{
 		"scheduleId": id,
 		"libraryId":  libraryID,
@@ -612,8 +678,8 @@ func (s *SchedulerService) SetTickTimeoutForTest(d time.Duration) {
 }
 
 // addJob materializes one schedule row into a gocron job. The handler
-// closure captures scheduleID / libraryID / kind so every tick has the
-// metadata it needs to write the tick result row.
+// closure captures the schedule generation so a reused ID cannot redirect an
+// old timer or its result.
 func (s *SchedulerService) addJob(schedule models.CalibreSchedule) error {
 	def, err := buildJobDefinition(schedule)
 	if err != nil {
@@ -625,7 +691,7 @@ func (s *SchedulerService) addJob(schedule models.CalibreSchedule) error {
 	kind := schedule.Kind
 
 	task := gocron.NewTask(func() {
-		s.runTick(scheduleID, libraryID, kind)
+		s.runTick(schedule)
 	})
 
 	job, err := s.scheduler.NewJob(
@@ -650,6 +716,7 @@ func (s *SchedulerService) addJob(schedule models.CalibreSchedule) error {
 		kind:       kind,
 		enabled:    schedule.Enabled,
 		libraryID:  libraryID,
+		generation: schedule.Generation,
 	}
 	s.mu.Unlock()
 	return nil
@@ -679,6 +746,25 @@ func buildJobDefinition(schedule models.CalibreSchedule) (gocron.JobDefinition, 
 	return nil, fmt.Errorf("schedule %d: neither cron nor interval is set", schedule.ID)
 }
 
+var errInactiveSchedule = errors.New("calibre schedule is no longer active")
+
+func (s *SchedulerService) admitTick(ctx context.Context, schedule models.CalibreSchedule, start func() error) error {
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
+
+	current, err := s.repo.GetSchedule(ctx, schedule.ID)
+	if errors.Is(err, db.ErrNotFound) {
+		return errInactiveSchedule
+	}
+	if err != nil {
+		return fmt.Errorf("scheduler: check schedule %d: %w", schedule.ID, err)
+	}
+	if !current.Enabled || current.Generation != schedule.Generation {
+		return errInactiveSchedule
+	}
+	return start()
+}
+
 // runTick is the single ingress point for every fired job. It acquires a
 // bounded context, recovers panics, invokes the runner, and records the
 // result. A panic is recorded as a failure with the stack trace in
@@ -695,7 +781,8 @@ func buildJobDefinition(schedule models.CalibreSchedule) (gocron.JobDefinition, 
 // termination signal; rootCtx is captured under s.mu and used both for the
 // initial DB load at Start() and as the value-bearing parent of each tick's
 // runner/writeback contexts.
-func (s *SchedulerService) runTick(scheduleID, libraryID int64, kind models.ScheduleKind) {
+func (s *SchedulerService) runTick(schedule models.CalibreSchedule) {
+	scheduleID, libraryID, kind := schedule.ID, schedule.LibraryID, schedule.Kind
 	s.mu.Lock()
 	clock := s.tickClock
 	jobTimeout := s.cfg.JobTimeout
@@ -726,6 +813,16 @@ func (s *SchedulerService) runTick(scheduleID, libraryID int64, kind models.Sche
 
 	status := string(models.ScheduleStatusSuccess)
 	var tickErr error
+	var eligible bool
+	admit := func(start func() error) error {
+		return s.admitTick(ctx, schedule, func() error {
+			eligible = true
+			if start != nil {
+				return start()
+			}
+			return nil
+		})
+	}
 
 	func() {
 		defer func() {
@@ -738,6 +835,14 @@ func (s *SchedulerService) runTick(scheduleID, libraryID int64, kind models.Sche
 					"panic", r)
 			}
 		}()
+		if starter, ok := runner.(scheduledRunner); ok {
+			tickErr = starter.runScheduled(ctx, libraryID, admit)
+			return
+		}
+		if err := admit(nil); err != nil {
+			tickErr = err
+			return
+		}
 		if runner == nil {
 			tickErr = fmt.Errorf("scheduler: no runner registered for kind %q", kind)
 			s.logger.Error(tickErr.Error(),
@@ -750,15 +855,28 @@ func (s *SchedulerService) runTick(scheduleID, libraryID int64, kind models.Sche
 
 	// A deleted registration can release both its library and schedule IDs
 	// while an earlier sync is unwinding. Its result belongs to the old job.
-	if kind == models.ScheduleKindSync && errors.Is(tickErr, errCalibreRegistrationRemoved) {
+	if errors.Is(tickErr, errInactiveSchedule) || errors.Is(tickErr, errCalibreRegistrationRemoved) {
 		return
 	}
+	if !eligible {
+		s.logger.Warn("scheduler: tick stopped before verifying eligibility",
+			"scheduleID", scheduleID,
+			"libraryID", libraryID,
+			"kind", kind,
+			"err", tickErr)
+		return
+	}
+
+	// Publish while deletion is excluded so a result that committed for
+	// this schedule cannot be announced after its ID is reused.
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
 
 	var nextRun *models.UnixTime
 	s.mu.Lock()
 	entry, ok := s.jobs[scheduleID]
 	s.mu.Unlock()
-	if ok {
+	if ok && entry.generation == schedule.Generation {
 		if n, err := entry.job.NextRun(); err == nil && !n.IsZero() {
 			ut := models.UnixTime{Time: n.UTC()}
 			nextRun = &ut
@@ -781,8 +899,11 @@ func (s *SchedulerService) runTick(scheduleID, libraryID int64, kind models.Sche
 	writeCtx, writeCancel := context.WithTimeout(detachedWorkerContext(rootCtx), writebackTimeout)
 	defer writeCancel()
 	if err := s.repo.UpdateScheduleTick(
-		writeCtx, scheduleID, tickStart, nextRun, status, lastErrStr,
+		writeCtx, scheduleID, schedule.Generation, tickStart, nextRun, status, lastErrStr,
 	); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return
+		}
 		s.logger.Error("scheduler: updating tick failed",
 			"scheduleID", scheduleID,
 			"libraryID", libraryID,

@@ -15,7 +15,9 @@ Library Management Software!
 
 After changing a Calibre library path, sync the updated registration to import
 from the new path. Any in-flight sync of the old path stops publishing when
-the registration changes.
+the registration changes. If you remove and re-add a Calibre library, create
+new sync or backup schedules for it. Their run history starts with their
+first scheduled run.
 
 For a legacy book whose cover moved before Lit Ledger began tracking the source, see [recover a moved Calibre cover](docs/recover-calibre-cover.md).
 

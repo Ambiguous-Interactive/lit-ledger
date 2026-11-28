@@ -59,7 +59,7 @@ func (f *fakeScheduleRepo) GetSchedule(ctx context.Context, id int64) (*models.C
 		cp := *r
 		return &cp, nil
 	}
-	return nil, errors.New("not found")
+	return nil, db.ErrNotFound
 }
 
 func (f *fakeScheduleRepo) CreateSchedule(ctx context.Context, s *models.CalibreSchedule) error {
@@ -132,6 +132,7 @@ func (f *fakeScheduleRepo) DeleteScheduleForLibrary(ctx context.Context, library
 func (f *fakeScheduleRepo) UpdateScheduleTick(
 	ctx context.Context,
 	id int64,
+	generation string,
 	lastRunAt models.UnixTime,
 	nextRunAt *models.UnixTime,
 	status string,
@@ -140,8 +141,8 @@ func (f *fakeScheduleRepo) UpdateScheduleTick(
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	r, ok := f.rows[id]
-	if !ok {
-		return errors.New("not found")
+	if !ok || r.Generation != generation {
+		return db.ErrNotFound
 	}
 	// Clamp like the real repo does:
 	//   1. future timestamps -> now (D14);
@@ -366,6 +367,42 @@ func TestSchedulerRecordsFailure(t *testing.T) {
 	}
 }
 
+func TestSchedulerRecordsEligibleMissingRunner(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		kind   models.ScheduleKind
+		sync   Runner
+		backup Runner
+		want   string
+	}{
+		{name: "no runner", kind: models.ScheduleKindSync, want: "no runner registered"},
+		{name: "no sync service", kind: models.ScheduleKindSync, sync: NewSyncRunner(nil), want: "sync runner is not configured"},
+		{name: "no backup trigger", kind: models.ScheduleKindBackup, backup: NewBackupRunner(nil), want: "backup runner is not configured"},
+		{name: "nil backup service", kind: models.ScheduleKindBackup, backup: NewBackupRunner((*MegaBackupService)(nil)), want: "backup runner is not configured"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			repo := newFakeScheduleRepo()
+			interval := int64(60)
+			schedule := models.CalibreSchedule{
+				LibraryID: 9, Kind: tc.kind, IntervalSeconds: &interval, Enabled: true,
+			}
+			if err := repo.CreateSchedule(t.Context(), &schedule); err != nil {
+				t.Fatal(err)
+			}
+			scheduler := newTestScheduler(t, repo, tc.sync, tc.backup)
+			scheduler.runTick(schedule)
+			ticks := repo.ticks()
+			if len(ticks) != 1 || ticks[0].Status != string(models.ScheduleStatusFailure) ||
+				ticks[0].LastError == nil || !strings.Contains(*ticks[0].LastError, tc.want) {
+				t.Errorf("ticks = %+v; want one failure with %q", ticks, tc.want)
+			}
+		})
+	}
+}
+
 func TestSchedulerSkipsSyncWhenAlreadyRunning(t *testing.T) {
 	t.Parallel()
 
@@ -376,7 +413,7 @@ func TestSchedulerSkipsSyncWhenAlreadyRunning(t *testing.T) {
 		return fmt.Errorf("sync runner: %w", ErrSyncAlreadyRunning)
 	}
 	s := newTestScheduler(t, repo, runner, newFakeRunner())
-	s.runTick(sched.ID, sched.LibraryID, sched.Kind)
+	s.runTick(*sched)
 
 	ticks := repo.ticks()
 	if len(ticks) != 1 || ticks[0].Status != string(models.ScheduleStatusSkipped) || ticks[0].LastError != nil {
@@ -394,7 +431,7 @@ func TestSchedulerDiscardsResultsFromRemovedCalibreRegistration(t *testing.T) {
 		return fmt.Errorf("sync runner: %w", errCalibreRegistrationRemoved)
 	}
 	s := newTestScheduler(t, repo, runner, newFakeRunner())
-	s.runTick(sched.ID, sched.LibraryID, sched.Kind)
+	s.runTick(*sched)
 
 	if ticks := repo.ticks(); len(ticks) != 0 {
 		t.Fatalf("stale sync ticks = %+v, want no writeback", ticks)
@@ -411,7 +448,7 @@ func TestSchedulerRecordsTickAfterCalibrePathChange(t *testing.T) {
 		return fmt.Errorf("sync runner: %w", errCalibreRegistrationChanged)
 	}
 	s := newTestScheduler(t, repo, runner, newFakeRunner())
-	s.runTick(sched.ID, sched.LibraryID, sched.Kind)
+	s.runTick(*sched)
 
 	ticks := repo.ticks()
 	if len(ticks) != 1 || ticks[0].Status != string(models.ScheduleStatusFailure) ||

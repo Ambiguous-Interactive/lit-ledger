@@ -495,6 +495,9 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	if calibreSvc == nil {
 		calibreSvc = services.NewCalibreSyncService(calibreRepo, bookRepo, authorRepo, tagRepo, bookFormatRepo, calibre.NewHasher(), commonOpts...).WithEditions(editionsRepo)
 	}
+	if scheduler != nil {
+		calibreSvc.WithScheduler(scheduler)
+	}
 	calibreHandler := NewCalibreHandler(calibreSvc)
 
 	// Wire the BookHandler's cover/formats/download endpoints now that

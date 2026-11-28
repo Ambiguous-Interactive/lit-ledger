@@ -120,6 +120,10 @@ func validatePath(field, p string) error {
 // history record, performs the backup, saves the manifest, optionally verifies,
 // and applies retention policy.
 func (s *MegaBackupService) RunBackup(ctx context.Context, backupType string) (*models.MegaBackupRecord, error) {
+	return s.runBackup(ctx, backupType, nil)
+}
+
+func (s *MegaBackupService) runBackup(ctx context.Context, backupType string, admit scheduleAdmission) (*models.MegaBackupRecord, error) {
 	if backupType == "" {
 		backupType = "manual"
 	}
@@ -127,50 +131,39 @@ func (s *MegaBackupService) RunBackup(ctx context.Context, backupType string) (*
 		return nil, &ValidationError{Field: "backupType", Message: "must be 'manual' or 'scheduled'"}
 	}
 
-	cfg, err := s.GetConfig(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("loading mega backup config: %w", err)
-	}
-
-	if err := validatePath("sourcePath", cfg.SourcePath); err != nil {
-		return nil, err
-	}
-	if err := validatePath("destinationPath", cfg.DestinationPath); err != nil {
-		return nil, err
-	}
-
-	// Validate source exists.
-	if _, err := os.Stat(cfg.SourcePath); err != nil {
-		return nil, &ValidationError{
-			Field:   "sourcePath",
-			Message: "source path does not exist or is not accessible",
-			Detail:  fmt.Sprintf("stat failed for configured sourcePath: %s: %v", cfg.SourcePath, err),
+	cfg, configErr := s.loadBackupConfig(ctx)
+	var record *models.MegaBackupRecord
+	start := func() error {
+		if configErr != nil {
+			return configErr
 		}
+		record = &models.MegaBackupRecord{
+			SourcePath: cfg.SourcePath,
+			BackupType: backupType,
+			Status:     "running",
+			StartedAt:  models.Now(),
+		}
+		id, err := s.repo.CreateHistory(ctx, record)
+		if err != nil {
+			return fmt.Errorf("creating backup history record: %w", err)
+		}
+		record.ID = id
+		ctx = WithActivity(ctx, megaBackupSubResource, strconv.FormatInt(id, 10))
+		s.publishBackupEvent(ctx, eventbus.ActionCreated, record)
+		return nil
 	}
-
-	// Create history record with "running" status.
-	now := models.Now()
-	record := &models.MegaBackupRecord{
-		SourcePath:      cfg.SourcePath,
-		DestinationPath: "", // set after ID is known
-		BackupType:      backupType,
-		Status:          "running",
-		StartedAt:       now,
+	var err error
+	if admit == nil {
+		err = start()
+	} else {
+		err = admit(start)
 	}
-
-	id, err := s.repo.CreateHistory(ctx, record)
 	if err != nil {
-		return nil, fmt.Errorf("creating backup history record: %w", err)
+		return nil, err
 	}
-	record.ID = id
-	// Tag ctx with the activity correlation key so engine.RunBackup +
-	// downstream log/span emissions land on the Activity drill-down
-	// (`/activity/mega_backup/<recordID>`).
-	ctx = WithActivity(ctx, megaBackupSubResource, strconv.FormatInt(record.ID, 10))
-	s.publishBackupEvent(ctx, eventbus.ActionCreated, record)
 
 	// Create timestamped snapshot directory using record ID for uniqueness.
-	snapshotDir := filepath.Join(cfg.DestinationPath, fmt.Sprintf("%s-%d", time.Now().UTC().Format("2006-01-02T15-04-05"), id))
+	snapshotDir := filepath.Join(cfg.DestinationPath, fmt.Sprintf("%s-%d", time.Now().UTC().Format("2006-01-02T15-04-05"), record.ID))
 	if err := os.MkdirAll(snapshotDir, ownerOnlyDirPerm); err != nil {
 		return nil, fmt.Errorf("creating snapshot directory: %w", err)
 	}
@@ -218,9 +211,9 @@ func (s *MegaBackupService) RunBackup(ctx context.Context, backupType string) (*
 	// Save manifest entries.
 	if len(backupResult.ManifestEntries) > 0 {
 		for i := range backupResult.ManifestEntries {
-			backupResult.ManifestEntries[i].BackupID = id
+			backupResult.ManifestEntries[i].BackupID = record.ID
 		}
-		if err := s.repo.CreateManifestEntries(ctx, id, backupResult.ManifestEntries); err != nil {
+		if err := s.repo.CreateManifestEntries(ctx, record.ID, backupResult.ManifestEntries); err != nil {
 			return nil, fmt.Errorf("saving manifest entries: %w", err)
 		}
 	}
@@ -234,7 +227,7 @@ func (s *MegaBackupService) RunBackup(ctx context.Context, backupType string) (*
 				hashPct = 10
 			}
 		}
-		manifest, manifestErr := s.repo.GetManifestEntries(ctx, id)
+		manifest, manifestErr := s.repo.GetManifestEntries(ctx, record.ID)
 		if manifestErr != nil {
 			record.VerificationStatus = "error"
 			record.VerificationDetails = fmt.Sprintf("failed to load manifest: %v", manifestErr)
@@ -266,15 +259,7 @@ func (s *MegaBackupService) RunBackup(ctx context.Context, backupType string) (*
 	return record, nil
 }
 
-// StartBackup creates a backup record and launches the backup in a background goroutine.
-func (s *MegaBackupService) StartBackup(ctx context.Context, backupType string) (*models.MegaBackupRecord, error) {
-	if backupType == "" {
-		backupType = "manual"
-	}
-	if backupType != "manual" && backupType != "scheduled" {
-		return nil, &ValidationError{Field: "backupType", Message: "must be 'manual' or 'scheduled'"}
-	}
-
+func (s *MegaBackupService) loadBackupConfig(ctx context.Context) (*models.MegaBackupConfig, error) {
 	cfg, err := s.GetConfig(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("loading mega backup config: %w", err)
@@ -294,6 +279,22 @@ func (s *MegaBackupService) StartBackup(ctx context.Context, backupType string) 
 			Message: "source path does not exist or is not accessible",
 			Detail:  fmt.Sprintf("stat failed for configured sourcePath: %s: %v", cfg.SourcePath, err),
 		}
+	}
+	return cfg, nil
+}
+
+// StartBackup creates a backup record and launches the backup in a background goroutine.
+func (s *MegaBackupService) StartBackup(ctx context.Context, backupType string) (*models.MegaBackupRecord, error) {
+	if backupType == "" {
+		backupType = "manual"
+	}
+	if backupType != "manual" && backupType != "scheduled" {
+		return nil, &ValidationError{Field: "backupType", Message: "must be 'manual' or 'scheduled'"}
+	}
+
+	cfg, err := s.loadBackupConfig(ctx)
+	if err != nil {
+		return nil, err
 	}
 
 	now := models.Now()

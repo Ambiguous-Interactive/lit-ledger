@@ -143,6 +143,8 @@ type CalibreSyncService struct {
 	// deterministic fakes.
 	readerOpener calibreReaderOpener
 
+	scheduler *SchedulerService
+
 	syncMu        sync.Mutex
 	registrations map[int64]*calibreRegistration
 }
@@ -158,6 +160,12 @@ func (s *CalibreSyncService) WithEditions(repo *db.EditionsRepository) *CalibreS
 		panic("services.CalibreSyncService.WithEditions: repo must not be nil")
 	}
 	s.editionsRepo = repo
+	return s
+}
+
+// WithScheduler wires schedule timer retirement into registration removal.
+func (s *CalibreSyncService) WithScheduler(scheduler *SchedulerService) *CalibreSyncService {
+	s.scheduler = scheduler
 	return s
 }
 
@@ -349,7 +357,14 @@ func validateCalibreLibrarySettings(name, path string) error {
 
 // DeleteLibrary removes a Calibre library by ID.
 func (s *CalibreSyncService) DeleteLibrary(ctx context.Context, id int64) error {
-	if err := s.removeCalibreRegistration(ctx, id); err != nil {
+	remove := s.removeCalibreRegistration
+	var err error
+	if s.scheduler != nil {
+		err = s.scheduler.removeCalibreRegistration(ctx, id, remove)
+	} else {
+		err = remove(ctx, id)
+	}
+	if err != nil {
 		return err
 	}
 	s.publishLibraryEvent(ctx, eventbus.ActionDeleted, id)

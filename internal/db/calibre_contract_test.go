@@ -1187,6 +1187,9 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 	if upserted.ID != schedule.ID {
 		t.Fatalf("UpsertSchedule(update) ID = %d, want existing %d", upserted.ID, schedule.ID)
 	}
+	if schedule.Generation == "" || upserted.Generation != schedule.Generation {
+		t.Fatalf("upsert changed schedule generation from %q to %q", schedule.Generation, upserted.Generation)
+	}
 	gotSchedule, err := repo.GetSchedule(ctx, schedule.ID)
 	if err != nil {
 		t.Fatalf("GetSchedule(sync after upsert) returned error: %v", err)
@@ -1214,7 +1217,7 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 
 	nextRun := models.FromUnixMilli(gotSchedule.CreatedAt.Time.UnixMilli() + 60_000)
 	lastErr := "tick failed once"
-	if err := repo.UpdateScheduleTick(ctx, schedule.ID, gotSchedule.CreatedAt, &nextRun, string(models.ScheduleStatusFailure), &lastErr); err != nil {
+	if err := repo.UpdateScheduleTick(ctx, schedule.ID, schedule.Generation, gotSchedule.CreatedAt, &nextRun, string(models.ScheduleStatusFailure), &lastErr); err != nil {
 		t.Fatalf("UpdateScheduleTick(sync) returned error: %v", err)
 	}
 	gotSchedule, err = repo.GetScheduleByLibraryAndKind(ctx, alpha.ID, models.ScheduleKindSync)
@@ -1227,12 +1230,12 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 	assertCalibreScheduleNextRunNotNull(t, database, schedule.ID)
 	assertCalibreScheduleLastErrorNotNull(t, database, schedule.ID)
 
-	if err := repo.UpdateScheduleTick(ctx, schedule.ID, gotSchedule.CreatedAt, nil, string(models.ScheduleStatusSuccess), nil); err != nil {
+	if err := repo.UpdateScheduleTick(ctx, schedule.ID, schedule.Generation, gotSchedule.CreatedAt, nil, string(models.ScheduleStatusSuccess), nil); err != nil {
 		t.Fatalf("UpdateScheduleTick(sync clear nullable) returned error: %v", err)
 	}
 	assertCalibreScheduleNextRunNull(t, database, schedule.ID)
 	assertCalibreScheduleLastErrorNull(t, database, schedule.ID)
-	if err := repo.UpdateScheduleTick(ctx, -1, gotSchedule.CreatedAt, nil, string(models.ScheduleStatusSuccess), nil); !errors.Is(err, ErrNotFound) {
+	if err := repo.UpdateScheduleTick(ctx, -1, schedule.Generation, gotSchedule.CreatedAt, nil, string(models.ScheduleStatusSuccess), nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("UpdateScheduleTick(missing) error = %v, want ErrNotFound", err)
 	}
 
@@ -1263,6 +1266,29 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 	}
 	if err := repo.DeleteSchedule(ctx, backupSchedule.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("DeleteSchedule(backup again) error = %v, want ErrNotFound", err)
+	}
+
+	// Simulate an old generation presenting the current ID. SQLite may
+	// reuse it naturally; Postgres normally allocates a new sequence value.
+	replacement := &models.CalibreSchedule{
+		LibraryID: alpha.ID, Kind: models.ScheduleKindSync, IntervalSeconds: &syncInterval,
+		Enabled: true, CreatedAt: gotSchedule.CreatedAt,
+	}
+	if err := repo.UpsertSchedule(ctx, replacement); err != nil {
+		t.Fatalf("recreate schedule: %v", err)
+	}
+	if replacement.Generation == "" || replacement.Generation == schedule.Generation {
+		t.Fatalf("recreated schedule generation = %q, want a new one", replacement.Generation)
+	}
+	if err := repo.UpdateScheduleTick(ctx, replacement.ID, schedule.Generation, gotSchedule.CreatedAt, &nextRun, string(models.ScheduleStatusFailure), &lastErr); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("stale generation write error = %v, want ErrNotFound", err)
+	}
+	persisted, err := repo.GetSchedule(ctx, replacement.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if persisted.LastRunAt != nil || persisted.NextRunAt != nil || persisted.LastStatus != nil || persisted.LastError != nil {
+		t.Fatalf("stale generation changed replacement status: %+v", persisted)
 	}
 
 	if err := repo.DeleteBookMapping(ctx, mapping.ID); err != nil {

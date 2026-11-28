@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/api"
@@ -17,29 +18,25 @@ import (
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
+	"github.com/wallstop/lit-ledger/internal/services/eventbus"
 )
 
-// noopRunner satisfies services.Runner without side effects. The schedule
-// CRUD endpoints never actually fire a tick (the scheduler is never
-// Start()ed in these tests), but NewSchedulerService still requires two
-// non-nil Runner implementations so wiring matches production.
+// noopRunner satisfies services.Runner without invoking a real backup.
 type noopRunner struct{}
 
 func (noopRunner) Run(context.Context, int64) error { return nil }
 
 // setupTestServerWithScheduler mirrors setupTestServer but also constructs
 // a SchedulerService and threads it into RegisterRoutes so the per-library
-// schedule endpoints are wired. The scheduler is NEVER Started() -- the
-// gocron runner would otherwise fire jobs while the test is still
-// arranging state -- but it is Stop()ped in cleanup so any goroutines
-// created during construction unwind cleanly.
+// schedule endpoints are wired. The scheduler starts only when a test asks
+// it to run and is always stopped in cleanup.
 func setupTestServerWithScheduler(t *testing.T) (*echo.Echo, *db.DB) {
 	t.Helper()
-	server, database, _ := setupSchedulerTestServer(t)
+	server, database, _, _ := setupSchedulerTestServer(t)
 	return server, database
 }
 
-func setupSchedulerTestServer(t *testing.T) (*echo.Echo, *db.DB, *services.CalibreSyncService) {
+func setupSchedulerTestServer(t *testing.T) (*echo.Echo, *db.DB, *services.CalibreSyncService, *services.SchedulerService) {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "test.db")
 	database, err := db.NewDB(dbPath, 1)
@@ -75,7 +72,7 @@ func setupSchedulerTestServer(t *testing.T) (*echo.Echo, *db.DB, *services.Calib
 	}
 	svcs := api.RegisterRoutes(e, database, cfg, scheduler, calibreSvc, nil, nil)
 	t.Cleanup(svcs.StopBackground)
-	return e, database, calibreSvc
+	return e, database, calibreSvc, scheduler
 }
 
 type blockingCalibreReader struct {
@@ -98,28 +95,92 @@ func (blockingCalibreReader) Close() error { return nil }
 
 func TestCalibreManualSyncConflictsWithScheduledSync(t *testing.T) {
 	t.Parallel()
-	e, database, calibreSvc := setupSchedulerTestServer(t)
+
+	e, database, calibreSvc, scheduler := setupSchedulerTestServer(t)
 	libID := seedScheduleLibrary(t, database, "sched-shared-sync")
 	reader := blockingCalibreReader{started: make(chan struct{}), release: make(chan struct{})}
 	calibreSvc.SetReaderOpenerForTest(func(string) (services.CalibreReaderForTest, error) { return reader, nil })
-	ctx, cancel := context.WithCancel(t.Context())
+	release := sync.OnceFunc(func() { close(reader.release) })
+	defer release()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- services.NewSyncRunner(calibreSvc).Run(ctx, libID) }()
-	select {
-	case <-reader.started:
-	case err := <-done:
-		t.Fatalf("scheduled sync exited early: %v", err)
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
+	interval := int64(60)
+	schedule := &models.CalibreSchedule{
+		LibraryID: libID, Kind: models.ScheduleKindSync, IntervalSeconds: &interval, Enabled: true,
 	}
-	rec := doRequest(t, e, http.MethodPost, fmt.Sprintf("/api/calibre/libraries/%d/sync", libID), "")
-	close(reader.release)
-	if err := <-done; err != nil {
+	if err := scheduler.CreateSchedule(ctx, schedule); err != nil {
 		t.Fatal(err)
 	}
+	bus := eventbus.New()
+	services.WithBus(bus)(scheduler)
+	_, events, unsubscribe := bus.Subscribe([]string{eventbus.TopicSchedules}, 1)
+	defer unsubscribe()
+
+	if err := scheduler.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := scheduler.RunJobNowForTest(schedule.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-reader.started:
+	case <-ctx.Done():
+		t.Fatalf("scheduler did not start sync: %v", ctx.Err())
+	}
+	rec := doRequest(t, e, http.MethodPost, fmt.Sprintf("/api/calibre/libraries/%d/sync", libID), "")
+	release()
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("manual sync during scheduled scan = %d, want conflict: %s", rec.Code, rec.Body.String())
+	}
+	select {
+	case event := <-events:
+		if event.Action != eventbus.ActionStatus {
+			t.Fatalf("schedule event action = %q, want status", event.Action)
+		}
+	case <-ctx.Done():
+		t.Fatalf("scheduler did not publish status: %v", ctx.Err())
+	}
+	stored, err := db.NewCalibreRepository(database).GetSchedule(ctx, schedule.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.LastRunAt == nil || stored.LastStatus == nil || *stored.LastStatus != models.ScheduleStatusSuccess {
+		t.Errorf("schedule after sync = %+v, want a successful tick", stored)
+	}
+}
+
+func TestCalibreRegistrationRemovalRetiresScheduleTimers(t *testing.T) {
+	t.Parallel()
+
+	e, database, _, scheduler := setupSchedulerTestServer(t)
+	libraryID := seedScheduleLibrary(t, database, "sched-removed-registration")
+	otherID := seedScheduleLibrary(t, database, "sched-retained-registration")
+	ctx := t.Context()
+	interval := int64(60)
+	for _, target := range []struct {
+		libraryID int64
+		kind      models.ScheduleKind
+	}{
+		{libraryID, models.ScheduleKindSync},
+		{libraryID, models.ScheduleKindBackup},
+		{otherID, models.ScheduleKindSync},
+	} {
+		if err := scheduler.CreateSchedule(ctx, &models.CalibreSchedule{
+			LibraryID: target.libraryID, Kind: target.kind, IntervalSeconds: &interval, Enabled: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := scheduler.JobCount(); got != 3 {
+		t.Fatalf("before deletion: job count = %d, want 3", got)
+	}
+	rec := doRequest(t, e, http.MethodDelete, fmt.Sprintf("/api/calibre/libraries/%d", libraryID), "")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("remove Calibre registration = %d, want 204: %s", rec.Code, rec.Body.String())
+	}
+	if got := scheduler.JobCount(); got != 1 {
+		t.Errorf("after deletion: job count = %d, want just the unrelated timer", got)
 	}
 }
 
