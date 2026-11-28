@@ -268,3 +268,97 @@ Algernon_ pair. These counts describe the six scenarios.
 ```bash
 go test ./internal/metadata -run '^TestBulkEditionReviewAuthorCreditHoldout$' -count=1 -v
 ```
+
+### Identical titles and author credits
+
+Two catalog pairs share a title and all credited authors. _Flowers for
+Algernon_ appeared as short fiction in 1959 and as a novel in 1966.
+_Ender's Game_ appeared in _Analog_ in 1977 and as a novel in 1985.
+The replay supplies a single recorded novel edition for each title.
+The editions are the 2004 Harcourt reprint and the 1991 Tor edition,
+respectively. _Kindred_ is an unrelated sparse control.
+[Daniel Keyes on both versions](https://danielkeyesauthor.com/faq.html) ·
+[Harcourt reprint](https://books.google.com/books/about/Flowers_for_Algernon.html?id=0kxQNdebNBoC) ·
+[Analog's publication record](https://www.thehugoawards.org/hugo-history/1978-hugo-awards/) ·
+[Orson Scott Card's account and the Tor edition](https://us.macmillan.com/books/9780312932084/endersgame/) ·
+[Kindred at Beacon Press](https://www.beacon.org/Kindred-P489.aspx)
+
+The 13 scenarios project those bibliographic records into catalog fields
+and replay the candidate fields through a fixture provider. The labels
+track the intended text, short fiction or novel. Edition-level fields can
+still differ between printings of the same novel. For each pair, the sparse projections contain
+the same title and author, with blank dates and ISBNs. The candidate scores
+1.00 for both, while only the novel is a correct target. Retaining the
+short work's publication year triggers review through the existing date
+conflict check. A correct ISBN-less novel also goes to review when the
+catalog has the original novel year and the candidate is a later printing.
+The same supplied date leaves the verified ISBN control eligible.
+
+| Policy                                             | Automatic matches eligible | Wrong targets eligible | Correct ISBN-less matches deferred | Verified ISBN matches retained |
+| -------------------------------------------------- | -------------------------: | ---------------------: | ---------------------------------: | -----------------------------: |
+| Omit catalog dates                                 |                      13/13 |                    4/4 |                                0/7 |                            2/2 |
+| Retain catalog dates                               |                       9/13 |                    2/4 |                                2/7 |                            2/2 |
+| Also review sparse titles with known collisions    |                       5/13 |                    0/4 |                                4/7 |                            2/2 |
+| Also review all records with neither date nor ISBN |                       4/13 |                    0/4 |                                5/7 |                            2/2 |
+
+The known-collision comparison assumes a curated list containing the two
+pairs. Applying it in production would require evidence that the list covers
+the library's actual collisions. Reviewing all sparse records protects the
+same four wrong targets in this sample and adds an unnecessary review for
+_Kindred_. Both approaches need a librarian to check the source file or
+catalog entry and skip the candidate if its identity cannot be confirmed.
+Use **Enrich** on the book to inspect candidates before applying fields.
+The scenario counts measure eligibility under fixed responses. They cannot
+estimate catalog-wide review volume or provider recall.
+
+```bash
+go test ./internal/metadata -run '^TestBulkEditionReviewShortFictionHoldout$' -count=1 -v
+```
+
+#### What imports retain
+
+- **Publication date**. Calibre maps `books.pubdate` to the catalog date.
+  CSV and LibraryThing can carry an explicitly supplied date. Bulk apply
+  compares catalog and candidate years. The first publication year and the
+  printing year can differ on a correct match.
+- **ISBN and other identifiers**. CSV with a mapped ISBN and LibraryThing
+  imports retain ISBN identifiers for enrichment. Calibre reads ISBNs for
+  its dedupe lookup. The Calibre probe found an empty identifier list on
+  each imported book, leaving enrichment without the source ISBN.
+  Enrichment queries use only ISBNs from the identifier list.
+- **Source IDs, UUIDs, format, and hashes**. Calibre retains source IDs
+  and UUIDs in mappings and tracks format and file identity in editions
+  and digital files. Both versions can be EPUB. Source IDs distinguish
+  local records and hashes distinguish byte versions. The replayed
+  provider records offer no corresponding ID or hash to join against.
+- **Page count**. Mapped CSV and LibraryThing rows can carry page counts.
+  The Calibre import left the catalog count at zero even when the source
+  fixture supplied a custom page-count value. Bulk review ignores page
+  counts. Print length, estimated ebook length, and the length of a
+  containing issue measure different things.
+- **Embedded EPUB metadata**. Staged EPUB validation extracts title and
+  creator for review and computes file identity. The metadata it extracts
+  omits the embedded ISBN and edition date.
+
+These paths were checked against the [Calibre mapper](../internal/calibre/mapper.go),
+[Calibre sync](../internal/services/calibre_sync_service.go),
+[CSV and LibraryThing import](../internal/services/import_service.go),
+[staged EPUB inspection](../internal/services/upload_epub.go), and the
+[enrichment inputs](../internal/services/enrichment_service.go).
+Calibre's own tools support publication dates and identifiers and document
+that metadata availability varies by file format.
+[Calibre metadata manual](https://manual.calibre-ebook.com/generated/en/ebook-meta.html)
+
+A disposable sync used the repository's minimal Calibre SQLite schema. For
+each title it seeded source ID 2 with the novel edition's date, ISBN, an
+EPUB format row, a UUID, and a custom page count column. It repeated the
+sync in a fresh catalog after adding the short version at source ID 1,
+with its own date, UUID, and EPUB format row. In both single-record runs,
+the imported book retained the novel date and edition external ID 2,
+with zero pages and no catalog ISBN. In both paired runs, the two source
+mappings pointed to one catalog book with one EPUB edition. The catalog
+date and edition external ID came from source ID 1. The probe exercised
+catalog metadata and format rows using a disposable library, with no
+ebook content files. The findings are tracked in
+[Calibre source ISBN retention #258](https://github.com/Ambiguous-Interactive/lit-ledger/issues/258)
+and [Calibre same-title import separation #257](https://github.com/Ambiguous-Interactive/lit-ledger/issues/257).
