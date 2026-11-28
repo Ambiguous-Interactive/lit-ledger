@@ -90,22 +90,7 @@ func (h *CalibreHandler) UpdateLibrary(c *echo.Context) error {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
 	}
 
-	lib, err := h.svc.GetLibrary(c.Request().Context(), id)
-	if err != nil {
-		return handleError(c, err)
-	}
-
-	lib.Name = req.Name
-	lib.LibraryPath = req.LibraryPath
-	if req.IsActive != nil {
-		lib.IsActive = *req.IsActive
-	}
-
-	if err := h.svc.UpdateLibrary(c.Request().Context(), lib); err != nil {
-		return handleError(c, err)
-	}
-
-	updated, err := h.svc.GetLibrary(c.Request().Context(), id)
+	updated, err := h.svc.UpdateLibrarySettings(c.Request().Context(), id, req.Name, req.LibraryPath, req.IsActive)
 	if err != nil {
 		return handleError(c, err)
 	}

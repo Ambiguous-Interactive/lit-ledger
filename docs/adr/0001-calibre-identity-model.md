@@ -190,6 +190,21 @@ source UUID withdraws that mapping from media resolution and keeps other copies
 available. A legacy file can be adopted in place when its book, integer Calibre
 ID, and extension identify a single file and mapping.
 
+## Registration changes during sync
+
+One server coordinates registration edits and sync publication by registration
+ID. The per-registration lock covers the catalog writes for one observation and
+the final presence, tombstone, and sync-log writes. Reading Calibre metadata
+and hashing files happen outside the lock so an administrator can change a
+registration while the source is slow. A path, owner, or activity change
+invalidates the active observation even if a later edit restores its settings.
+A name change can leave the sync running.
+
+Removing a registration invalidates its active sync and removes the old sync
+log with it. SQLite can reuse a deleted row ID, so the old run skips writeback
+to that log even if another registration already uses the same ID.
+[SQLite row ID allocation](https://sqlite.org/autoinc.html)
+
 ## Consequences
 
 ### Positive

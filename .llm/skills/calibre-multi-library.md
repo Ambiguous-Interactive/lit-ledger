@@ -133,8 +133,12 @@ Two layered identities. Do not collapse them.
 - **Panic recovery**: tick handlers run under a `defer recover()` that
   persists `last_status='failure'` with the stack trace in
   `last_error`. One panic must not crash the scheduler.
-- Per-library sync lock in `CalibreSyncService` already guards against
-  overlapping runs — reuse it, do not add a second lock.
+- Use the same per-registration lock for sync publication and registration
+  edits or removal. Read Calibre metadata and files outside the lock.
+- An obsolete sync must stop before publishing its next catalog change.
+  Publish its final presence and tombstones with sync-log completion under
+  the same lock. After removal, skip writeback to deleted rows because
+  SQLite can reuse their IDs.
 
 ---
 

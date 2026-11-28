@@ -13,6 +13,10 @@ Library Management Software!
 - **In-app filesystem picker**: every path input across the wizard, settings, sync, and backup flows uses the allowlisted server-side file browser, so users never hand-type paths.
 - **Library invitations**: open Lit Ledger at an address the recipient can reach. For single sign-on, use the origin configured in `OIDC_REDIRECT_URL`. In Memberships, select a library and create an invitation, then share the single-use link from **Copy invitation link**. When single sign-on is configured, invitations created in Memberships require it by default. The recipient opens the link, chooses **Accept with single sign-on**, and completes sign-in in the same browser. Their provider must return the invited email and its verification status with the `email` scope. For token-based invitations, choose **Redeem invitation**. If clipboard access is unavailable, select and copy the link from the field.
 
+After changing a Calibre library path, sync the updated registration to import
+from the new path. Any in-flight sync of the old path stops publishing when
+the registration changes.
+
 For a legacy book whose cover moved before Lit Ledger began tracking the source, see [recover a moved Calibre cover](docs/recover-calibre-cover.md).
 
 To transfer your reading history, open **Import / Export** and select

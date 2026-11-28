@@ -135,6 +135,12 @@ func TestServiceDBContractPostgresSchemaNameFitsIdentifierLimit(t *testing.T) {
 	}
 }
 
+// RunServiceDBContractForTest runs repository-backed service tests on both supported databases.
+func RunServiceDBContractForTest(t *testing.T, slug string, testFunc func(t *testing.T, database *db.DB)) {
+	t.Helper()
+	runServiceDBContract(t, slug, testFunc)
+}
+
 func runServiceDBContract(t *testing.T, slug string, testFunc func(t *testing.T, database *db.DB)) {
 	t.Helper()
 

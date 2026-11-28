@@ -748,6 +748,12 @@ func (s *SchedulerService) runTick(scheduleID, libraryID int64, kind models.Sche
 		tickErr = runner.Run(ctx, libraryID)
 	}()
 
+	// A deleted registration can release both its library and schedule IDs
+	// while an earlier sync is unwinding. Its result belongs to the old job.
+	if kind == models.ScheduleKindSync && errors.Is(tickErr, errCalibreRegistrationRemoved) {
+		return
+	}
+
 	var nextRun *models.UnixTime
 	s.mu.Lock()
 	entry, ok := s.jobs[scheduleID]

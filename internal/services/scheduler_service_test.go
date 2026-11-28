@@ -384,6 +384,42 @@ func TestSchedulerSkipsSyncWhenAlreadyRunning(t *testing.T) {
 	}
 }
 
+func TestSchedulerDiscardsResultsFromRemovedCalibreRegistration(t *testing.T) {
+	t.Parallel()
+
+	repo := newFakeScheduleRepo()
+	sched := seedEnabledSync(repo, 9, 60)
+	runner := newFakeRunner()
+	runner.fn = func(context.Context, int64) error {
+		return fmt.Errorf("sync runner: %w", errCalibreRegistrationRemoved)
+	}
+	s := newTestScheduler(t, repo, runner, newFakeRunner())
+	s.runTick(sched.ID, sched.LibraryID, sched.Kind)
+
+	if ticks := repo.ticks(); len(ticks) != 0 {
+		t.Fatalf("stale sync ticks = %+v, want no writeback", ticks)
+	}
+}
+
+func TestSchedulerRecordsTickAfterCalibrePathChange(t *testing.T) {
+	t.Parallel()
+
+	repo := newFakeScheduleRepo()
+	sched := seedEnabledSync(repo, 9, 60)
+	runner := newFakeRunner()
+	runner.fn = func(context.Context, int64) error {
+		return fmt.Errorf("sync runner: %w", errCalibreRegistrationChanged)
+	}
+	s := newTestScheduler(t, repo, runner, newFakeRunner())
+	s.runTick(sched.ID, sched.LibraryID, sched.Kind)
+
+	ticks := repo.ticks()
+	if len(ticks) != 1 || ticks[0].Status != string(models.ScheduleStatusFailure) ||
+		ticks[0].LastError == nil || !strings.Contains(*ticks[0].LastError, errCalibreRegistrationChanged.Error()) {
+		t.Fatalf("repointed sync ticks = %+v, want one failed tick with the registration change error", ticks)
+	}
+}
+
 func TestSchedulerPanicRecovery(t *testing.T) {
 	t.Parallel()
 

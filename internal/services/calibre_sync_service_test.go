@@ -193,7 +193,7 @@ func createTestCalibreDBWithBooks(t *testing.T, dir string) string {
 // production (cmd/server/main.go wires it unconditionally); without the wire
 // the post-migration-021 dedup fix would leave digital_files writes without
 // a resolved edition id to attach to.
-func newSyncService(t *testing.T, database *db.DB) *services.CalibreSyncService {
+func newSyncService(t *testing.T, database *db.DB, opts ...services.Option) *services.CalibreSyncService {
 	t.Helper()
 
 	calibreRepo := db.NewCalibreRepository(database)
@@ -203,7 +203,7 @@ func newSyncService(t *testing.T, database *db.DB) *services.CalibreSyncService 
 	bookFormatRepo := db.NewBookFormatRepository(database)
 	editionsRepo := db.NewEditionsRepository(database)
 	return services.NewCalibreSyncService(
-		calibreRepo, bookRepo, authorRepo, tagRepo, bookFormatRepo, calibre.NewHasher(),
+		calibreRepo, bookRepo, authorRepo, tagRepo, bookFormatRepo, calibre.NewHasher(), opts...,
 	).WithEditions(editionsRepo)
 }
 
