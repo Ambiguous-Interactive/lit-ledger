@@ -369,6 +369,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- KOReader title searches keep the selected Recently added order in the library catalog and in collections.
+
 - Bulk enrichment sends comic issues to Skipped review when their issue numbers conflict across series-title formats or when the same issue number belongs to different explicitly labeled runs.
 
 - Bulk enrichment sends whole and fractional comic issue conflicts to Skipped review. Equivalent spellings such as `#½`, `#1/2`, and `#1 / 2` can still enrich the same issue.

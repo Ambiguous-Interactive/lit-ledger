@@ -344,11 +344,12 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 	}) {
 		t.Fatalf("unexpected collection title or search link: %+v", collectionFeed)
 	}
-	var scopedSearch struct {
+	type searchDescriptor struct {
 		URL struct {
 			Template string `xml:"template,attr"`
 		} `xml:"Url"`
 	}
+	var scopedSearch searchDescriptor
 	searchBody := check(http.MethodGet, requestOrigin+scopedDescription, "", basic, http.StatusOK)
 	if err := xml.Unmarshal([]byte(searchBody), &scopedSearch); err != nil {
 		t.Fatal(err)
@@ -397,6 +398,38 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 	}
 	expectEntries(recentBody, recentCopies)
 	expectEntries([]byte(check(http.MethodGet, recent+"&offset=1", "", basic, http.StatusOK)), recentCopies[1:])
+	t.Run("search keeps selected sort", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, pageURL, descriptorURL, template string
+			want                                   []expectedCopy
+		}{
+			{"catalog", recent, searchDescription + "?sort=recent", catalog + "?q={searchTerms}&sort=recent", []expectedCopy{recentCopies[1], recentCopies[3]}},
+			{"collection", collectionPage + "&sort=recent", scopedDescription + "&sort=recent", collectionPage + "&q={searchTerms}&sort=recent", []expectedCopy{recentCopies[1], recentCopies[3]}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var page acquisitionPage
+				body := check(http.MethodGet, tc.pageURL+"&offset=1", "", basic, http.StatusOK)
+				if err := xml.Unmarshal([]byte(body), &page); err != nil {
+					t.Fatal(err)
+				}
+				link := slices.IndexFunc(page.Links, func(link catalogLink) bool { return link.Rel == "search" })
+				if link < 0 || page.Links[link].Href != tc.descriptorURL {
+					t.Fatalf("want search link %q in %+v", tc.descriptorURL, page.Links)
+				}
+				var descriptor searchDescriptor
+				body = check(http.MethodGet, page.Links[link].Href, "", basic, http.StatusOK)
+				if err := xml.Unmarshal([]byte(body), &descriptor); err != nil {
+					t.Fatal(err)
+				}
+				if want := publicOrigin + tc.template; descriptor.URL.Template != want {
+					t.Fatalf("search template = %q, want %q", descriptor.URL.Template, want)
+				}
+				resultURL := strings.Replace(descriptor.URL.Template, "{searchTerms}", url.QueryEscape(title), 1)
+				expectEntries([]byte(check(http.MethodGet, resultURL, "", basic, http.StatusOK)), tc.want)
+			})
+		}
+	})
+	check(http.MethodGet, searchDescription+"?sort=invalid", "", basic, http.StatusBadRequest)
 	check(http.MethodGet, catalog+"?sort=invalid", "", basic, http.StatusBadRequest)
 	check(http.MethodGet, recent, "", nil, http.StatusUnauthorized)
 

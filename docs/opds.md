@@ -17,7 +17,8 @@ Enter part of its title. A search with no results means the current library
 has no published EPUBs with matching titles. Open the catalog menu and
 choose **Sort** → **Recently added** to see the newest copies published to
 the library first. Choose **Title** to return to alphabetical order. Both
-options also work in title-search results.
+options also work in title-search results. Starting a new search keeps the
+selected order.
 
 To browse curated collections, use **Add catalog** again and enter
 **Collections URL** with the same username and password. If you already
@@ -58,8 +59,8 @@ default configurations. A nonempty query can contain up to 1,024 bytes after
 trimming. An empty query returns all published EPUB copies in the current
 collection or, from the full catalog, all published EPUB copies in the
 library. Pagination links carry the active query and collection. The search
-description advertised in a collection feed keeps its collection ID in the
-template. A malformed query or collection ID returns 400.
+description advertised by the feed keeps the selected sort and collection in
+the template. A malformed query or collection ID returns 400.
 
 Acquisition feeds advertise a **Sort** facet with **Title** and **Recently
 added**. The default is alphabetical. `sort=recent` orders by the time each

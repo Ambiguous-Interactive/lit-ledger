@@ -208,11 +208,12 @@ func opdsCollectionParam(params url.Values) (int64, error) {
 	return id, nil
 }
 
-func opdsCollectionQuery(id int64) string {
-	if id == 0 {
-		return ""
+func opdsSortParam(params url.Values) (string, error) {
+	sort := params.Get("sort")
+	if sort != "" && sort != opdsRecentSort {
+		return "", &services.ValidationError{Field: "sort", Message: "must be recent or empty"}
 	}
-	return "?collection=" + strconv.FormatInt(id, 10)
+	return sort, nil
 }
 
 func (h opdsHandler) Browse(c *echo.Context) error {
@@ -259,7 +260,7 @@ func (h opdsHandler) Browse(c *echo.Context) error {
 		feed.Entries = append(feed.Entries, opdsEntry{
 			ID: id + ":" + strconv.FormatInt(collection.ID, 10), Title: "Collection: " + collection.Name,
 			Updated: collection.UpdatedAt.Time.UTC().Format(time.RFC3339),
-			Links:   []opdsLink{{Rel: "subsection", Href: opdsCatalogPath + opdsCollectionQuery(collection.ID), Type: opdsFeedMediaType}},
+			Links:   []opdsLink{{Rel: "subsection", Href: opdsPageURL(0, "", "", collection.ID), Type: opdsFeedMediaType}},
 			Content: &opdsTextContent{Type: "text", Text: "Browse published EPUBs in this collection."},
 		})
 	}
@@ -279,12 +280,14 @@ func (h opdsHandler) SearchDescription(c *echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
-	template := cmp.Or(h.publicCatalogURL, opdsCatalogPath)
-	if collectionID == 0 {
-		template += "?q={searchTerms}"
-	} else {
-		template += opdsCollectionQuery(collectionID) + "&q={searchTerms}"
+	sort, err := opdsSortParam(params)
+	if err != nil {
+		return handleError(c, err)
 	}
+	const searchTerms = "{searchTerms}"
+	query := opdsQuery(0, searchTerms, sort, collectionID)
+	template := cmp.Or(h.publicCatalogURL, opdsCatalogPath) +
+		strings.Replace(query, url.QueryEscape(searchTerms), searchTerms, 1)
 	// Only the configured origin may supply an absolute destination for Basic credentials.
 	document, err := xml.Marshal(opdsSearchDescription{
 		ShortName:   "Lit Ledger",
@@ -301,6 +304,10 @@ func (h opdsHandler) SearchDescription(c *echo.Context) error {
 }
 
 func opdsPageURL(offset int, titleQuery, sort string, collectionID int64) string {
+	return opdsCatalogPath + opdsQuery(offset, titleQuery, sort, collectionID)
+}
+
+func opdsQuery(offset int, titleQuery, sort string, collectionID int64) string {
 	params := url.Values{}
 	if collectionID != 0 {
 		params.Set("collection", strconv.FormatInt(collectionID, 10))
@@ -315,9 +322,9 @@ func opdsPageURL(offset int, titleQuery, sort string, collectionID int64) string
 		params.Set("sort", sort)
 	}
 	if len(params) == 0 {
-		return opdsCatalogPath
+		return ""
 	}
-	return opdsCatalogPath + "?" + params.Encode()
+	return "?" + params.Encode()
 }
 
 func opdsEntryTitle(title, assetID string) string {
@@ -343,9 +350,9 @@ func (h opdsHandler) Catalog(c *echo.Context) error {
 	if len(titleQuery) > opdsSearchMaxBytes || !utf8.ValidString(titleQuery) || strings.ContainsRune(titleQuery, 0) {
 		return handleError(c, &services.ValidationError{Field: "q", Message: "must be valid UTF-8 text of at most 1024 bytes without null characters"})
 	}
-	sort := params.Get("sort")
-	if sort != "" && sort != opdsRecentSort {
-		return handleError(c, &services.ValidationError{Field: "sort", Message: "must be recent or empty"})
+	sort, err := opdsSortParam(params)
+	if err != nil {
+		return handleError(c, err)
 	}
 	collectionID, err := opdsCollectionParam(params)
 	if err != nil {
@@ -369,7 +376,7 @@ func (h opdsHandler) Catalog(c *echo.Context) error {
 		Links: []opdsLink{
 			{Rel: "self", Href: opdsPageURL(offset, titleQuery, sort, collectionID), Type: opdsFeedMediaType},
 			{Rel: "start", Href: opdsBrowsePath, Type: opdsBrowseMediaType},
-			{Rel: "search", Href: opdsSearchPath + opdsCollectionQuery(collectionID), Type: opdsSearchMediaType},
+			{Rel: "search", Href: opdsSearchPath + opdsQuery(0, "", sort, collectionID), Type: opdsSearchMediaType},
 			{Rel: opdsFacetRel, Href: opdsPageURL(0, titleQuery, "", collectionID), Type: opdsFeedMediaType, Title: "Title", FacetGroup: "Sort", ActiveFacet: !recentlyAdded},
 			{Rel: opdsFacetRel, Href: opdsPageURL(0, titleQuery, opdsRecentSort, collectionID), Type: opdsFeedMediaType, Title: "Recently added", FacetGroup: "Sort", ActiveFacet: recentlyAdded},
 		},
