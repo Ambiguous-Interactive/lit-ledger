@@ -7,10 +7,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -62,18 +64,12 @@ func TestLocalUploadSessionScansWithClamAV(t *testing.T) {
 			t.Fatalf("reserving EPUB returned %d: %s", rec.Code, rec.Body)
 		}
 		headers["Content-Type"] = "application/octet-stream"
-		deadline := time.Now().Add(uploadScanTestTimeout)
-		for {
-			rec := doRequestWithHeaders(t, e, http.MethodPut, "/api/upload-session-content"+query, content, headers)
-			body := rec.Body.String()
-			if rec.Code == http.StatusConflict && strings.Contains(body, `"message":"upload staging is busy. Retry this request."`) && time.Now().Before(deadline) {
-				time.Sleep(10 * time.Millisecond)
-				continue
-			}
-			if rec.Code != status || (message != "" && !strings.Contains(body, `"message":"`+message+`"`)) {
-				t.Fatalf("staging EPUB returned %d: %s, want %d and message %q", rec.Code, body, status, message)
-			}
-			break
+		rec := retryBusyUpload(func() *httptest.ResponseRecorder {
+			return doRequestWithHeaders(t, e, http.MethodPut, "/api/upload-session-content"+query, content, headers)
+		})
+		body := rec.Body.String()
+		if rec.Code != status || (message != "" && !strings.Contains(body, `"message":"`+message+`"`)) {
+			t.Fatalf("staging EPUB returned %d: %s, want %d and message %q", rec.Code, body, status, message)
 		}
 		return session
 	}
@@ -147,6 +143,25 @@ func TestLocalUploadSessionScansWithClamAV(t *testing.T) {
 		t.Fatalf("startup cleanup left infected bytes in place: %v", err)
 	}
 	expect(infected, "rejected", "infected")
+}
+
+func retryBusyUpload(request func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	deadline := time.Now().Add(uploadScanTestTimeout)
+	for {
+		rec := request()
+		if !isBusyUploadResponse(rec) || !time.Now().Before(deadline) {
+			return rec
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func isBusyUploadResponse(rec *httptest.ResponseRecorder) bool {
+	var response api.ErrorResponse
+	return rec.Code == http.StatusConflict &&
+		json.Unmarshal(rec.Body.Bytes(), &response) == nil &&
+		response.Error.Code == http.StatusConflict &&
+		response.Error.Message == "upload staging is busy. Retry this request."
 }
 
 func startUploadScanTestServer(t *testing.T, database *db.DB, cfg *config.Config) (*echo.Echo, func() error) {

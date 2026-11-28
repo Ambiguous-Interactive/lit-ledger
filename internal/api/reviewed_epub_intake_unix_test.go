@@ -4,6 +4,7 @@ package api_test
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -154,13 +155,16 @@ func TestReviewedEPUBIntakeJourney(t *testing.T) {
 		reservation := fmt.Sprintf(`{"fileName":"Test Book.epub","sizeBytes":%d,"sha256":"%x"}`, len(content), sha256.Sum256([]byte(content)))
 		request(http.MethodPut, statusURL, reservation, ownerToken, http.StatusOK)
 		if interrupt {
-			partial := io.MultiReader(strings.NewReader(content[:10]), iotest.ErrReader(io.ErrUnexpectedEOF))
-			req := httptest.NewRequest(http.MethodPut, contentURL, partial)
-			req.ContentLength = int64(len(content))
-			req.Header.Set("Authorization", "Bearer "+ownerToken)
-			req.Header.Set("Content-Type", "application/octet-stream")
-			rec := httptest.NewRecorder()
-			e.ServeHTTP(rec, req)
+			rec := retryBusyUpload(func() *httptest.ResponseRecorder {
+				partial := io.MultiReader(strings.NewReader(content[:10]), iotest.ErrReader(io.ErrUnexpectedEOF))
+				req := httptest.NewRequest(http.MethodPut, contentURL, partial)
+				req.ContentLength = int64(len(content))
+				req.Header.Set("Authorization", "Bearer "+ownerToken)
+				req.Header.Set("Content-Type", "application/octet-stream")
+				rec := httptest.NewRecorder()
+				e.ServeHTTP(rec, req)
+				return rec
+			})
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("interrupted upload returned %d: %s", rec.Code, rec.Body)
 			}
@@ -173,7 +177,52 @@ func TestReviewedEPUBIntakeJourney(t *testing.T) {
 		}
 		binaryHeaders := bearer(ownerToken)
 		binaryHeaders["Content-Type"] = "application/octet-stream"
-		if rec := doRequestWithHeaders(t, e, http.MethodPut, contentURL, content, binaryHeaders); rec.Code != http.StatusOK {
+		stage := func() *httptest.ResponseRecorder {
+			return doRequestWithHeaders(t, e, http.MethodPut, contentURL, content, binaryHeaders)
+		}
+		if interrupt {
+			// A cleanup pass can hold the lock when a client replays the
+			// interrupted transfer. Hold it through the first attempt.
+			var key string
+			if err := database.Reader().QueryRowContext(t.Context(),
+				"SELECT storage_key FROM upload_sessions WHERE library_id = ? AND id = ?", libraryID, id).Scan(&key); err != nil {
+				t.Fatal(err)
+			}
+			store, err := storage.NewLocalProvider(cfg.Storage.LocalRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = store.Close() }()
+			var release func() error
+			for deadline := time.Now().Add(uploadScanTestTimeout); ; {
+				release, err = store.TryLockUploadStage(t.Context(), key)
+				if err == nil {
+					break
+				}
+				if !errors.Is(err, storage.ErrUploadStageBusy) || !time.Now().Before(deadline) {
+					t.Fatalf("holding the upload stage for the contention check: %v", err)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			defer func() { _ = release() }()
+			requestContent := stage
+			observedBusy := false
+			stage = func() *httptest.ResponseRecorder {
+				rec := requestContent()
+				if observedBusy {
+					return rec
+				}
+				if !isBusyUploadResponse(rec) {
+					t.Fatalf("staging with a held lock returned %d: %s", rec.Code, rec.Body)
+				}
+				if err := release(); err != nil {
+					t.Fatal(err)
+				}
+				observedBusy = true
+				return rec
+			}
+		}
+		if rec := retryBusyUpload(stage); rec.Code != http.StatusOK {
 			t.Fatalf("staging EPUB returned %d: %s", rec.Code, rec.Body)
 		}
 		conn := receiveClamdEPUB(t, listener, content)
@@ -201,20 +250,15 @@ func TestReviewedEPUBIntakeJourney(t *testing.T) {
 		expectPrivate()
 		request(http.MethodPut, reviewURL, choice, ownerToken, http.StatusOK)
 		expectPrivate()
-		var published api.ItemResponse[models.LibraryEPUBAsset]
-		deadline := time.Now().Add(uploadScanTestTimeout)
-		for {
-			rec := doRequestWithHeaders(t, e, http.MethodPost, publishURL, choice, bearer(ownerToken))
-			if rec.Code == http.StatusOK {
-				parseJSON(t, rec.Body, &published)
-				break
-			}
-			// The scan verdict can commit before the worker releases its stage lock.
-			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "upload staging is busy") || time.Now().After(deadline) {
-				t.Fatalf("publishing EPUB returned %d: %s", rec.Code, rec.Body)
-			}
-			time.Sleep(10 * time.Millisecond)
+		// The scan verdict can commit before the worker releases its stage lock.
+		rec := retryBusyUpload(func() *httptest.ResponseRecorder {
+			return doRequestWithHeaders(t, e, http.MethodPost, publishURL, choice, bearer(ownerToken))
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("publishing EPUB returned %d: %s", rec.Code, rec.Body)
 		}
+		var published api.ItemResponse[models.LibraryEPUBAsset]
+		parseJSON(t, rec.Body, &published)
 		if published.Data.LibraryID != libraryID || published.Data.ID == "" || published.Data.PublishedAt == nil {
 			t.Fatalf("unexpected published copy: %+v", published.Data)
 		}
