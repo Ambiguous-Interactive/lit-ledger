@@ -42,10 +42,19 @@ Two layered identities. Do not collapse them.
      header for why triggers were used). Never bypass both.
    - Two files with the same hash are the same exact bytes — therefore
      the same version.
-2. **Book identity — ISBN or title+author fuzzy match.**
-   - Resolved via `calibre.MapIdentifiers` / `calibre.MapBook`.
-   - Groups versions into a logical work. Two distinct hashes sharing a
-     `book_id` = two versions (formats, revisions) of one logical book.
+2. **Book identity — validated ISBN, file digest, or source coordinates.**
+   - Keep established mappings on repeat sync. For a new mapping, a validated
+     ISBN or a matching representative file digest can identify the catalog
+     book within the owner library when known publication years are compatible.
+     A first evidence match can fill missing author and tag links. An
+     unreadable identifier lookup leaves file and source evidence available.
+   - Bind each imported source to its book independently of work-key matching.
+     Hash the registered root, source row ID, and source UUID. When the UUID
+     is missing, include the observed title, credits, and publication date.
+   - Retain trusted UUID bindings when removing a registration. Reconnecting
+     a source restores its mapping and downloads while preserving catalog
+     metadata and reader state. Digest keys group identical files across roots,
+     and completed observations can identify copies imported under older keys.
 3. **Never** store uppercase, `0x`-prefixed, or non-hex values in
    `file_hash`. Migration 013 enforces this; tests assert rejection.
 

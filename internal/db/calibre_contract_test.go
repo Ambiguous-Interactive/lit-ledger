@@ -6,7 +6,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/wallstop/lit-ledger/internal/db/dialect"
 	"github.com/wallstop/lit-ledger/internal/models"
 )
 
@@ -56,6 +58,152 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 	ctx := context.Background()
 	repo := NewCalibreRepository(database)
 	libraryRepo := NewLibraryRepository(database)
+
+	t.Run("persistent Calibre sources and contested keys", func(t *testing.T) {
+		books := NewBookRepository(database)
+		sourceKey := "contract-calibre-source"
+		workKey := "contract-calibre-work"
+		newBook := func(label string) *models.Book {
+			return &models.Book{
+				Title:  calibreContractBookTitlePrefix + label,
+				Source: "calibre", LibraryID: models.DefaultLibraryID,
+			}
+		}
+		first, err := books.CreateCalibreImport(ctx, newBook("Stable Source"), workKey, sourceKey, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		before, err := books.CountTotal(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, conflict := range []struct{ workKey, sourceKey string }{
+			{workKey: workKey, sourceKey: "contract-other-source"},
+			{workKey: "contract-other-work", sourceKey: sourceKey},
+		} {
+			if _, err := books.CreateCalibreImport(ctx, newBook("Conflicting Source"), conflict.workKey, conflict.sourceKey, nil, nil); !errors.Is(err, ErrDuplicate) {
+				t.Fatalf("conflicting Calibre book creation = %v, want a uniqueness error", err)
+			}
+		}
+		for _, link := range []struct {
+			sourceKey string
+			authors   []int64
+			tags      []int64
+		}{
+			{sourceKey: "contract-calibre-missing-author", authors: []int64{-1}},
+			{sourceKey: "contract-calibre-missing-tag", tags: []int64{-1}},
+		} {
+			if _, err := books.CreateCalibreImport(ctx, newBook("Failed Link"), link.sourceKey, link.sourceKey, link.authors, link.tags); err == nil {
+				t.Fatalf("Calibre creation accepted missing links for %s", link.sourceKey)
+			}
+			if _, err := books.FindByCalibreSourceKey(ctx, first.LibraryID, link.sourceKey); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("failed Calibre link left a source binding: %v", err)
+			}
+		}
+		if count, err := books.CountTotal(ctx); err != nil || count != before {
+			t.Fatalf("failed Calibre book creation left %d books, %v, want %d", count, err, before)
+		}
+
+		peerID, err := books.Create(ctx, newBook("Source Peer"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if inserted, err := books.BindCalibreSourceKey(ctx, first.LibraryID, peerID, sourceKey, nil, nil); err != nil || inserted {
+			t.Fatalf("existing source replaced = %t, %v, want false without error", inserted, err)
+		}
+		for _, link := range []struct{ authors, tags []int64 }{
+			{authors: []int64{-1}},
+			{tags: []int64{-1}},
+		} {
+			const failedBinding = "contract-calibre-failed-binding"
+			if _, err := books.BindCalibreSourceKey(ctx, first.LibraryID, peerID, failedBinding, link.authors, link.tags); err == nil {
+				t.Fatal("source binding accepted missing initial links")
+			}
+			if _, err := books.FindByCalibreSourceKey(ctx, first.LibraryID, failedBinding); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("failed link left a source binding: %v", err)
+			}
+		}
+
+		otherLibrary := &models.Library{Name: calibreContractLibraryNamePrefix + "Source Owner"}
+		if _, err := libraryRepo.Create(ctx, otherLibrary); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := books.FindByCalibreSourceKey(ctx, otherLibrary.ID, sourceKey); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("source lookup crossed owner library: %v", err)
+		}
+		if _, err := books.BindCalibreSourceKey(ctx, otherLibrary.ID, first.ID, sourceKey, nil, nil); err == nil {
+			t.Fatal("source binding accepted a book from another library")
+		}
+		candidate := newBook("Independent Library Source")
+		candidate.LibraryID = otherLibrary.ID
+		second, err := books.CreateCalibreImport(ctx, candidate, workKey, sourceKey, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []*models.Book{first, second} {
+			stored, err := books.FindByCalibreSourceKey(ctx, want.LibraryID, sourceKey)
+			if err != nil || stored.ID != want.ID {
+				t.Fatalf("stored source in library %d = %+v, %v, want %d", want.LibraryID, stored, err, want.ID)
+			}
+		}
+		if err := books.Delete(ctx, first.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := books.FindByCalibreSourceKey(ctx, first.LibraryID, sourceKey); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("deleted book retained a source binding: %v", err)
+		}
+	})
+
+	t.Run("unregister only retains verified UUID sources", func(t *testing.T) {
+		library := &models.CalibreLibrary{
+			Name:        calibreContractLibraryNamePrefix + "Unverified Sources",
+			LibraryPath: calibreContractPathPrefix + "unverified",
+		}
+		if _, err := repo.CreateLibrary(ctx, library); err != nil {
+			t.Fatal(err)
+		}
+		books := NewBookRepository(database)
+		bookID, err := books.Create(ctx, &models.Book{
+			Title:  calibreContractBookTitlePrefix + "Unverified Source",
+			Source: "calibre", LibraryID: library.OwnerLibraryID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		const uuid = "unverified-uuid"
+		for _, sourceID := range []int64{1, 2} {
+			mapping := &models.CalibreBookMapping{
+				LibraryID: library.ID, CalibreBookID: sourceID, BookID: bookID, SourceBookUUID: uuid,
+			}
+			if _, err := repo.CreateBookMapping(ctx, mapping); err != nil {
+				t.Fatal(err)
+			}
+			if sourceID == 2 {
+				if err := repo.WithdrawMappedAssets(ctx, mapping.ID, library.LibraryPath); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if err := repo.DeleteLibrary(ctx, library.ID); err != nil {
+			t.Fatal(err)
+		}
+		root, err := NormalizeCalibreSourceRoot(library.LibraryPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, sourceID := range []int64{1, 2} {
+			if _, err := books.FindByCalibreSourceKey(ctx, library.OwnerLibraryID, CalibreSourceKey(root, sourceID, uuid)); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("unverified source %d retained a binding: %v", sourceID, err)
+			}
+		}
+	})
+
+	if database.Dialect().Name() == dialect.NamePostgres {
+		t.Run("curation wins a concurrent first Calibre attachment", func(t *testing.T) {
+			assertCalibreAttachmentSerializesWithCuration(t, database)
+		})
+	}
 
 	// --- Library lifecycle ---------------------------------------------
 
@@ -834,6 +982,50 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 		t.Fatalf("ListVersionsForBook library IDs = %+v, want [%d]", versions[0].LibraryIDs, alpha.ID)
 	}
 
+	t.Run("completed file hash resolves only an unambiguous book in the owner library", func(t *testing.T) {
+		books := NewBookRepository(database)
+		digest := strings.Repeat("9", 64)
+		observe := func(logID, sourceID, bookID int64) {
+			t.Helper()
+			if err := repo.CreateBookPresence(ctx, &models.CalibreBookPresence{
+				SyncLogID: logID, LibraryID: alpha.ID, CalibreBookID: sourceID,
+				BookID: &bookID, FileHash: &digest,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		createBook := func(label string) int64 {
+			t.Helper()
+			id, err := books.Create(ctx, &models.Book{
+				LibraryID: alpha.OwnerLibraryID, Title: calibreContractBookTitlePrefix + label,
+				Source: "calibre", MediaType: models.MediaTypeDigital,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return id
+		}
+		verifiedID := createBook("Verified Hash")
+		otherID := createBook("Other Hash Candidate")
+		observe(firstLog.ID, 603, verifiedID)
+		observe(laterFailedLog.ID, 604, otherID)
+		id, err := repo.FindUnambiguousBookIDByCompletedFileHash(ctx, alpha.OwnerLibraryID, digest)
+		if err != nil || id != verifiedID {
+			t.Fatalf("hash lookup with a failed observation = %d, %v, want %d", id, err, verifiedID)
+		}
+		anotherOwner := &models.Library{Name: calibreContractLibraryNamePrefix + "Other Hash Owner"}
+		if _, err := libraryRepo.Create(ctx, anotherOwner); err != nil {
+			t.Fatal(err)
+		}
+		if id, err := repo.FindUnambiguousBookIDByCompletedFileHash(ctx, anotherOwner.ID, digest); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("hash lookup in owner %d returned book %d, %v, want ErrNotFound (source owner %d)", anotherOwner.ID, id, err, alpha.OwnerLibraryID)
+		}
+		observe(firstLog.ID, 604, otherID)
+		if _, err := repo.FindUnambiguousBookIDByCompletedFileHash(ctx, alpha.OwnerLibraryID, digest); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("ambiguous hash lookup returned %v, want ErrNotFound", err)
+		}
+	})
+
 	removedAt := models.FromUnixMilli(1_700_000_050_000)
 	tombstone := &models.CalibreBookTombstone{
 		LibraryID:     alpha.ID,
@@ -1084,6 +1276,97 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 	}
 	if err := repo.DeleteLibrary(ctx, beta.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("DeleteLibrary(beta again) error = %v, want ErrNotFound", err)
+	}
+}
+
+func assertCalibreAttachmentSerializesWithCuration(t *testing.T, database *DB) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	books := NewBookRepository(database)
+	bookID, err := books.Create(ctx, &models.Book{Title: calibreContractBookTitlePrefix + "Concurrent Curation"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	authors := NewAuthorRepository(database)
+	sourceAuthor, err := authors.Create(ctx, &models.Author{Name: "Calibre repository concurrent source author"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	curatorAuthor, err := authors.Create(ctx, &models.Author{Name: "Calibre repository concurrent curator author"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Let both transactions read the empty author set before either inserts.
+	if _, err := database.Writer().ExecContext(ctx, `CREATE FUNCTION pause_calibre_contract_author_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			PERFORM pg_advisory_xact_lock((SELECT oid::int FROM pg_namespace WHERE nspname = current_schema()), 8249137);
+			RETURN NEW;
+		END
+		$$`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Writer().ExecContext(ctx, `CREATE TRIGGER pause_calibre_contract_author_insert
+		BEFORE INSERT ON book_authors FOR EACH ROW EXECUTE FUNCTION pause_calibre_contract_author_insert()`); err != nil {
+		t.Fatal(err)
+	}
+	blocker, err := database.Writer().Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := blocker.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	const lockArgs = "(SELECT oid::int FROM pg_namespace WHERE nspname = current_schema()), 8249137"
+	if _, err := blocker.ExecContext(ctx, "SELECT pg_advisory_lock("+lockArgs+")"); err != nil {
+		t.Fatal(err)
+	}
+	const unlock = "SELECT pg_advisory_unlock(" + lockArgs + ")"
+	defer func() {
+		_, _ = blocker.ExecContext(context.Background(), unlock)
+	}()
+
+	results := make(chan error, 2)
+	go func() {
+		_, err := books.BindCalibreSourceKey(ctx, models.DefaultLibraryID, bookID, "concurrent-calibre-source", []int64{sourceAuthor}, nil)
+		results <- err
+	}()
+	go func() {
+		results <- books.SetBookRelationships(ctx, bookID, []int64{curatorAuthor}, nil, nil)
+	}()
+	for {
+		var waiting int
+		if err := database.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_locks
+			WHERE locktype = 'advisory' AND objid = 8249137 AND NOT granted
+			AND classid = (SELECT oid FROM pg_namespace WHERE nspname = current_schema())`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting == 2 {
+			break
+		}
+		select {
+		case err := <-results:
+			t.Fatalf("relationship write returned before the barrier: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	if _, err := blocker.ExecContext(ctx, unlock); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	links, err := books.GetBookAuthors(ctx, bookID)
+	if err != nil || len(links) != 1 || links[0].AuthorID != curatorAuthor {
+		t.Fatalf("concurrent Calibre attachment and curator edit left %+v, %v, want only curator author %d", links, err, curatorAuthor)
 	}
 }
 

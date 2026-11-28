@@ -293,23 +293,30 @@ func (r *CalibreRepository) currentCalibreOwnerLibraryID(ctx context.Context, li
 	return ownerLibraryID, nil
 }
 
-// DeleteLibrary removes a Calibre library by ID.
+// DeleteLibrary removes a Calibre registration while retaining verified source
+// identities so a later registration can reconnect to the catalog books.
 func (r *CalibreRepository) DeleteLibrary(ctx context.Context, id int64) error {
-	query := r.rewrite("DELETE FROM calibre_libraries WHERE id = ?")
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
-	result, err := r.db.Writer().ExecContext(ctx, query, id)
-	if err != nil {
-		return fmt.Errorf("deleting calibre library: %w", err)
-	}
+	_, err := withSerializableTx(ctx, r.db.Writer(), "delete Calibre library", func(tx *sql.Tx) (struct{}, error) {
+		if err := r.archiveVerifiedSourceKeys(ctx, tx, id); err != nil {
+			return struct{}{}, err
+		}
+		query := r.rewrite("DELETE FROM calibre_libraries WHERE id = ?")
+		//#nosec G701 -- id is still bound as a parameter
+		result, err := tx.ExecContext(ctx, query, id)
+		if err != nil {
+			return struct{}{}, fmt.Errorf("deleting calibre library: %w", err)
+		}
 
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("getting rows affected: %w", err)
-	}
-	if affected == 0 {
-		return fmt.Errorf("calibre library %d: %w", id, ErrNotFound)
-	}
-	return nil
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return struct{}{}, fmt.Errorf("getting rows affected: %w", err)
+		}
+		if affected == 0 {
+			return struct{}{}, fmt.Errorf("calibre library %d: %w", id, ErrNotFound)
+		}
+		return struct{}{}, nil
+	})
+	return err
 }
 
 // UpdateLastSyncAt updates the last_sync_at timestamp for a Calibre library.
@@ -1235,6 +1242,34 @@ func (r *CalibreRepository) ListTombstonesForBook(ctx context.Context, bookID in
 		return nil, fmt.Errorf("iterating tombstone rows for book %d: %w", bookID, err)
 	}
 	return out, nil
+}
+
+// FindUnambiguousBookIDByCompletedFileHash returns the catalog book for an
+// exact file previously observed by a completed Calibre sync in this owner
+// library. Missing or conflicting observations return ErrNotFound.
+func (r *CalibreRepository) FindUnambiguousBookIDByCompletedFileHash(ctx context.Context, ownerLibraryID int64, hash string) (int64, error) {
+	if err := requirePositiveLibraryID("Calibre file hash lookup", ownerLibraryID); err != nil {
+		return 0, err
+	}
+	query := r.rewrite(`SELECT MIN(book_id), MAX(book_id) FROM (
+		SELECT DISTINCT b.id AS book_id
+		FROM calibre_book_presence p
+		JOIN calibre_sync_log s ON s.id = p.sync_log_id AND s.library_id = p.library_id
+		JOIN calibre_libraries l ON l.id = p.library_id
+		JOIN books b ON b.id = p.book_id AND b.library_id = l.owner_library_id
+		WHERE p.file_hash = ? AND b.library_id = ? AND s.status = 'completed'
+		ORDER BY b.id
+		LIMIT 2
+	) AS candidates`)
+	var first, last sql.NullInt64
+	//#nosec G701 -- digest and owner library are bound parameters
+	if err := r.db.Reader().QueryRowContext(ctx, query, hash, ownerLibraryID).Scan(&first, &last); err != nil {
+		return 0, fmt.Errorf("finding Calibre book for file hash: %w", err)
+	}
+	if !first.Valid || first != last {
+		return 0, ErrNotFound
+	}
+	return first.Int64, nil
 }
 
 // ListVersionsForBook returns one models.BookVersion per distinct non-null

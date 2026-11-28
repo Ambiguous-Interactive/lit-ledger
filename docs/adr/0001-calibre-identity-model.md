@@ -149,6 +149,32 @@ The normative Do-Not-Regress list lives in
 `.llm/skills/calibre-multi-library.md`; this ADR captures the
 rationale.
 
+## Matching new source rows
+
+[Issue #257](https://github.com/Ambiguous-Interactive/lit-ledger/issues/257)
+reproduced short stories and their novel adaptations being merged by title
+and author. New Calibre mappings use a validated, unambiguous ISBN or
+a matching representative file digest within the owner library. A known
+publication-year conflict keeps the works separate. When neither match is
+safe, a source key hashes the normalized root, source row ID, and source
+UUID. For rows without a UUID, the key includes the observed title, author
+credits, and publication date to distinguish replaced legacy records.
+The catalog stores a source binding separately from the ISBN or file work
+key. A new book, its keys, and its author and tag links commit together.
+Removing a Calibre registration retains bindings for UUIDs previously
+verified at their recorded asset roots. Reconnecting the same source
+can therefore reuse its catalog book even after the file changes.
+
+An unambiguous digest from completed sync history can identify earlier
+imports. Matching across different format sets is tracked separately.
+[Format matching follow-up](https://github.com/Ambiguous-Interactive/lit-ledger/issues/261)
+
+Existing mappings still use the refresh path. A catalog book with several
+Calibre mappings may represent legitimate copies or linked works that need
+review. A repair needs a librarian's decision about which source to split
+and which book should retain reading history and edits.
+[Repair follow-up](https://github.com/Ambiguous-Interactive/lit-ledger/issues/260)
+
 ## Source locations for repeat sync
 
 A Calibre book UUID identifies the source record across directory and format

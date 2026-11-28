@@ -50,11 +50,8 @@ type ExistingBookLookup struct {
 //
 // Side effect: when the match came from an ISBN or title+author hit and
 // the caller supplied a non-empty WorkKey, this helper best-effort
-// stamps the work key onto the matched row so the next ingest cycle
-// hits the fast FindByWorkKey path. SetWorkKey failure is logged via
-// the returned error's wrapping (callers typically downgrade to a
-// warning) but the match result is still returned — the Book was found
-// and the caller should proceed with its attach logic.
+// stamps an unset work key so the next ingest can use FindByWorkKey.
+// Existing keys are preserved and a failed stamp leaves the match available.
 //
 // Callers typically follow up with:
 //   - hit with WorkKey match:   MergeBlankFields, UpsertEdition,
@@ -88,7 +85,7 @@ func FindExistingBook(ctx context.Context, books *db.BookRepository, lookup Exis
 		existing, err := findByISBNForLookup(ctx, books, lookup.LibraryID, isbn)
 		if err == nil && existing != nil {
 			if workKey != "" {
-				stampWorkKeyIfMissing(ctx, books, existing, workKey)
+				_ = books.StampWorkKeyIfUnset(ctx, existing.ID, workKey)
 			}
 			return existing, nil
 		}
@@ -107,7 +104,7 @@ func FindExistingBook(ctx context.Context, books *db.BookRepository, lookup Exis
 		existing, exact, err := findBookByTitleAuthorForDedupe(ctx, books, lookup.LibraryID, title, author)
 		if err == nil && existing != nil {
 			if exact && workKey != "" {
-				stampWorkKeyIfMissing(ctx, books, existing, workKey)
+				_ = books.StampWorkKeyIfUnset(ctx, existing.ID, workKey)
 			}
 			return existing, nil
 		}
@@ -160,32 +157,6 @@ func findBookByTitleAuthorForDedupe(ctx context.Context, books *db.BookRepositor
 		return nil, false, err
 	}
 	return nil, false, db.ErrNotFound
-}
-
-// stampWorkKeyIfMissing stamps the computed work_key onto an existing
-// Book row that matched by fallback (ISBN or title+author) when the
-// row's work_key column is still empty. Idempotent and best-effort:
-// SetWorkKey failure is not surfaced because the match is already
-// valid; the next sync simply re-runs the fallback until success.
-//
-// This is the fix for H-2: without it, legacy rows matched by ISBN or
-// title+author stay work_key=NULL forever and re-run the expensive
-// identifier probe on every subsequent sync.
-func stampWorkKeyIfMissing(ctx context.Context, books *db.BookRepository, existing *models.Book, workKey string) {
-	if existing == nil {
-		return
-	}
-	// SetWorkKey is a bare UPDATE; calling it unconditionally on a row
-	// whose work_key is already set writes the same value and is a
-	// no-op from the caller's perspective. We cannot inspect the
-	// current column value without a second round-trip (models.Book
-	// does not scan the work_key column today), and adding that scan
-	// here would balloon the blast radius of this fix.
-	//
-	// Ignore error: the caller's ingest proceeds regardless. A
-	// telemetry hook here would be valuable but is out of scope for
-	// this helper.
-	_ = books.SetWorkKey(ctx, existing.ID, workKey)
 }
 
 // CreateBookWithWorkKey performs an INSERT on books and stamps work_key

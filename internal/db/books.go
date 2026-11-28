@@ -1141,6 +1141,10 @@ func (r *BookRepository) findByWorkKey(ctx context.Context, libraryID int64, wor
 // pre-existing book id whose work_key is still NULL from a pre-migration
 // row). Idempotent on repeated calls with the same value.
 func (r *BookRepository) SetWorkKey(ctx context.Context, bookID int64, workKey string) error {
+	return r.setWorkKey(ctx, nil, bookID, workKey)
+}
+
+func (r *BookRepository) setWorkKey(ctx context.Context, tx *sql.Tx, bookID int64, workKey string) error {
 	workKey = strings.TrimSpace(workKey)
 	var val any
 	if workKey != "" {
@@ -1148,12 +1152,22 @@ func (r *BookRepository) SetWorkKey(ctx context.Context, bookID int64, workKey s
 	}
 	query := r.rewrite(`UPDATE books SET work_key = ? WHERE id = ?`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; workKey/bookID are still bound as parameters
-	_, err := r.db.Writer().ExecContext(ctx,
+	_, err := r.pickExecer(tx).ExecContext(ctx,
 		query,
 		val, bookID,
 	)
 	if err != nil {
 		return fmt.Errorf("setting work_key on book %d: %w", bookID, err)
+	}
+	return nil
+}
+
+// StampWorkKeyIfUnset records a work key only when the book has no key.
+func (r *BookRepository) StampWorkKeyIfUnset(ctx context.Context, bookID int64, workKey string) error {
+	query := r.rewrite(`UPDATE books SET work_key = ? WHERE id = ? AND work_key IS NULL`)
+	//#nosec G701 -- work key and book ID are bound parameters
+	if _, err := r.db.Writer().ExecContext(ctx, query, workKey, bookID); err != nil {
+		return fmt.Errorf("stamping work key on book %d: %w", bookID, err)
 	}
 	return nil
 }
@@ -2409,39 +2423,38 @@ func (r *BookRepository) SetBookTags(ctx context.Context, bookID int64, tagIDs [
 // SetBookRelationships atomically replaces all author, category, and tag links for a book.
 // Only author-role links are replaced; other roles (editor, illustrator, translator) are preserved.
 func (r *BookRepository) SetBookRelationships(ctx context.Context, bookID int64, authorIDs, categoryIDs, tagIDs []int64) error {
-	tx, err := r.db.Writer().BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("beginning transaction: %w", err)
-	}
-	defer tx.Rollback()
+	// Calibre can fill empty relationships during an initial attachment.
+	// Both writers use serializable isolation so curation cannot merge with
+	// a source fill after observing the same empty links.
+	_, err := withSerializableTx(ctx, r.db.Writer(), "book relationships", func(tx *sql.Tx) (struct{}, error) {
+		deleteAuthors := r.rewrite("DELETE FROM book_authors WHERE book_id = ? AND role = 'author'")
+		//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; bookID is still bound as a parameter
+		if _, err := tx.ExecContext(ctx, deleteAuthors, bookID); err != nil {
+			return struct{}{}, fmt.Errorf("deleting book authors: %w", err)
+		}
+		deleteCategories := r.rewrite("DELETE FROM book_categories WHERE book_id = ?")
+		//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; bookID is still bound as a parameter
+		if _, err := tx.ExecContext(ctx, deleteCategories, bookID); err != nil {
+			return struct{}{}, fmt.Errorf("deleting book categories: %w", err)
+		}
+		deleteTags := r.rewrite("DELETE FROM book_tags WHERE book_id = ?")
+		//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; bookID is still bound as a parameter
+		if _, err := tx.ExecContext(ctx, deleteTags, bookID); err != nil {
+			return struct{}{}, fmt.Errorf("deleting book tags: %w", err)
+		}
 
-	deleteAuthors := r.rewrite("DELETE FROM book_authors WHERE book_id = ? AND role = 'author'")
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; bookID is still bound as a parameter
-	if _, err := tx.ExecContext(ctx, deleteAuthors, bookID); err != nil {
-		return fmt.Errorf("deleting book authors: %w", err)
-	}
-	deleteCategories := r.rewrite("DELETE FROM book_categories WHERE book_id = ?")
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; bookID is still bound as a parameter
-	if _, err := tx.ExecContext(ctx, deleteCategories, bookID); err != nil {
-		return fmt.Errorf("deleting book categories: %w", err)
-	}
-	deleteTags := r.rewrite("DELETE FROM book_tags WHERE book_id = ?")
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; bookID is still bound as a parameter
-	if _, err := tx.ExecContext(ctx, deleteTags, bookID); err != nil {
-		return fmt.Errorf("deleting book tags: %w", err)
-	}
-
-	if err := r.insertBookAuthorLinks(ctx, tx, bookID, authorIDs); err != nil {
-		return err
-	}
-	if err := r.insertBookCategoryLinks(ctx, tx, bookID, categoryIDs); err != nil {
-		return err
-	}
-	if err := r.insertBookTagLinks(ctx, tx, bookID, tagIDs); err != nil {
-		return err
-	}
-
-	return tx.Commit()
+		if err := r.insertBookAuthorLinks(ctx, tx, bookID, authorIDs); err != nil {
+			return struct{}{}, err
+		}
+		if err := r.insertBookCategoryLinks(ctx, tx, bookID, categoryIDs); err != nil {
+			return struct{}{}, err
+		}
+		if err := r.insertBookTagLinks(ctx, tx, bookID, tagIDs); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, nil
+	})
+	return err
 }
 
 // insertBookAuthorLinks prepares a single INSERT statement for book_authors

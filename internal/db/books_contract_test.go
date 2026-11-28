@@ -254,6 +254,26 @@ func runBookRepositoryContract(t *testing.T, database *DB) {
 	assertBookCategoryIDs(t, books, alphaID, []int64{categoryID})
 	assertBookTagIDs(t, books, alphaID, []int64{tagAID, tagBID})
 
+	t.Run("relationship replacement rolls back on invalid links", func(t *testing.T) {
+		for _, links := range []struct {
+			name                      string
+			authors, categories, tags []int64
+		}{
+			{name: "missing author", authors: []int64{-1}},
+			{name: "missing category", authors: []int64{authorAID}, categories: []int64{-1}},
+			{name: "missing tag", authors: []int64{authorAID}, tags: []int64{-1}},
+		} {
+			t.Run(links.name, func(t *testing.T) {
+				if err := books.SetBookRelationships(ctx, alphaID, links.authors, links.categories, links.tags); err == nil {
+					t.Fatal("relationship replacement accepted a missing link")
+				}
+				assertBookAuthorIDs(t, books, alphaID, []int64{authorAID, authorBID})
+				assertBookCategoryIDs(t, books, alphaID, []int64{categoryID})
+				assertBookTagIDs(t, books, alphaID, []int64{tagAID, tagBID})
+			})
+		}
+	})
+
 	if err := books.SetBookAuthors(ctx, betaID, []int64{authorAID}); err != nil {
 		t.Fatalf("SetBookAuthors(beta) returned error: %v", err)
 	}
@@ -388,6 +408,9 @@ func runBookRepositoryContract(t *testing.T, database *DB) {
 	if err := books.SetWorkKey(ctx, alphaID, "contract-book-work-key-alpha"); err != nil {
 		t.Fatalf("SetWorkKey(alpha) returned error: %v", err)
 	}
+	if err := books.StampWorkKeyIfUnset(ctx, alphaID, "contract-book-work-key-other"); err != nil {
+		t.Fatalf("StampWorkKeyIfUnset(alpha) returned error: %v", err)
+	}
 	defaultLibraryPeerID, err := books.Create(ctx, &models.Book{
 		Title:     bookContractTitlePrefix + "Default Library Peer",
 		Source:    "manual",
@@ -396,8 +419,8 @@ func runBookRepositoryContract(t *testing.T, database *DB) {
 	if err != nil {
 		t.Fatalf("Create(default library peer) returned error: %v", err)
 	}
-	if err := books.SetWorkKey(ctx, defaultLibraryPeerID, "contract-book-work-key-alpha"); err != nil {
-		t.Fatalf("SetWorkKey(default library peer) returned error: %v", err)
+	if err := books.StampWorkKeyIfUnset(ctx, defaultLibraryPeerID, "contract-book-work-key-alpha"); err != nil {
+		t.Fatalf("StampWorkKeyIfUnset(default library peer) returned error: %v", err)
 	}
 	byWorkKey, err := books.FindByWorkKey(ctx, "contract-book-work-key-alpha")
 	if err != nil {

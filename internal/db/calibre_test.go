@@ -283,6 +283,71 @@ func TestCalibreRepository_UpdateLibrary(t *testing.T) {
 	})
 }
 
+func TestCalibreRepositoryDeleteRollsBackSourceArchive(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		trigger string
+	}{
+		{
+			name: "archive failure",
+			trigger: `CREATE TRIGGER reject_calibre_archive BEFORE INSERT ON calibre_source_keys
+				BEGIN SELECT RAISE(ABORT, 'injected source archive failure'); END`,
+		},
+		{
+			name: "registration deletion failure",
+			trigger: `CREATE TRIGGER reject_calibre_unregistration BEFORE DELETE ON calibre_libraries
+				BEGIN SELECT RAISE(ABORT, 'injected registration deletion failure'); END`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			database := newTestDBWithMigrations(t)
+			repo := NewCalibreRepository(database)
+			books := NewBookRepository(database)
+			library := &models.CalibreLibrary{Name: "Source", LibraryPath: t.TempDir(), IsActive: true}
+			if _, err := repo.CreateLibrary(ctx, library); err != nil {
+				t.Fatal(err)
+			}
+			const title, uuid = "Retained book", "retained-source-uuid"
+			bookID, err := books.Create(ctx, &models.Book{Title: title, Source: "calibre", LibraryID: library.OwnerLibraryID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mapping := &models.CalibreBookMapping{
+				LibraryID: library.ID, CalibreBookID: 1, BookID: bookID, SourceBookUUID: uuid,
+			}
+			if _, err := repo.CreateBookMapping(ctx, mapping); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, library.LibraryPath, title, uuid, "", nil); err != nil {
+				t.Fatal(err)
+			}
+			//#nosec G701 -- DDL comes from the fixed test cases above
+			if _, err := database.Writer().ExecContext(ctx, tc.trigger); err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.DeleteLibrary(ctx, library.ID); err == nil {
+				t.Fatal("unregister succeeded despite the injected failure")
+			}
+			if _, err := repo.GetBookMappingByCalibreID(ctx, library.ID, mapping.CalibreBookID); err != nil {
+				t.Fatalf("unregister removed the original mapping: %v", err)
+			}
+			root, err := NormalizeCalibreSourceRoot(library.LibraryPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := CalibreSourceKey(root, mapping.CalibreBookID, uuid)
+			if _, err := books.FindByCalibreSourceKey(ctx, library.OwnerLibraryID, key); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("unregister retained a partial source binding: %v", err)
+			}
+		})
+	}
+}
+
 func TestCalibreRepository_DeleteLibrary(t *testing.T) {
 	t.Parallel()
 

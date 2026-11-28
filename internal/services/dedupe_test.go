@@ -645,24 +645,40 @@ func TestDedupe_LibraryThingRSSFuzzyFoldDoesNotStampWorkKey(t *testing.T) {
 	}
 }
 
-func TestDedupe_LibraryThingTSVExactFoldStampsWorkKey(t *testing.T) {
+func TestDedupe_LibraryThingTSVExactFoldStampsMissingWorkKey(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
-	svc, database, editions, bookRepo := newTestImportServiceWithEditions(t)
-	existingID := seedCalibreBookWithAuthorAndEditionWithoutWorkKey(t, database, bookRepo, editions, "Kindred", "Octavia Butler")
+	for _, tc := range []struct {
+		name       string
+		initialKey string
+		wantKey    string
+	}{
+		{name: "missing key", wantKey: WorkKey(models.Book{}, "", "", "Kindred", "Octavia Butler")},
+		{name: "Calibre source key", initialKey: "calibre:source", wantKey: "calibre:source"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			svc, database, editions, bookRepo := newTestImportServiceWithEditions(t)
+			existingID := seedCalibreBookWithAuthorAndEditionWithoutWorkKey(t, database, bookRepo, editions, "Kindred", "Octavia Butler")
+			if tc.initialKey != "" {
+				if err := bookRepo.SetWorkKey(ctx, existingID, tc.initialKey); err != nil {
+					t.Fatal(err)
+				}
+			}
 
-	tsv := buildLibraryThingTSV("Kindred", "Octavia Butler", "")
-	res, err := svc.ImportLibraryThingTSVDetailed(ctx, "lt-exact.tsv", strings.NewReader(tsv))
-	if err != nil {
-		t.Fatalf("import TSV: %v", err)
-	}
-	if res.Skipped != 1 {
-		t.Fatalf("Skipped = %d, want 1 exact fold", res.Skipped)
-	}
-	wantWorkKey := WorkKey(models.Book{}, "", "", "Kindred", "Octavia Butler")
-	if got := readBookWorkKey(t, database, existingID); got != wantWorkKey {
-		t.Fatalf("work_key after exact fold = %q, want %q", got, wantWorkKey)
+			tsv := buildLibraryThingTSV("Kindred", "Octavia Butler", "")
+			res, err := svc.ImportLibraryThingTSVDetailed(ctx, "lt-exact.tsv", strings.NewReader(tsv))
+			if err != nil {
+				t.Fatalf("import TSV: %v", err)
+			}
+			if res.Skipped != 1 {
+				t.Fatalf("Skipped = %d, want 1 exact fold", res.Skipped)
+			}
+			if got := readBookWorkKey(t, database, existingID); got != tc.wantKey {
+				t.Fatalf("work_key after exact fold = %q, want %q", got, tc.wantKey)
+			}
+		})
 	}
 }
 

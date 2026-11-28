@@ -15,9 +15,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/wallstop/lit-ledger/internal/calibre"
 	"github.com/wallstop/lit-ledger/internal/db"
+	"github.com/wallstop/lit-ledger/internal/metadata"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services/eventbus"
 	"github.com/wallstop/lit-ledger/internal/sources"
@@ -624,6 +626,10 @@ func (s *CalibreSyncService) doSync(ctx context.Context, lib *models.CalibreLibr
 		return fmt.Errorf("opening Calibre asset root: %w", err)
 	}
 	defer func() { _ = root.Close() }()
+	sourceRoot, err := db.NormalizeCalibreSourceRoot(lib.LibraryPath)
+	if err != nil {
+		return err
+	}
 
 	// presenceBatch collects rows to write after the per-book loop. Using a
 	// single bulk insert keeps the sync transaction hot-path short even for
@@ -673,7 +679,7 @@ func (s *CalibreSyncService) doSync(ctx context.Context, lib *models.CalibreLibr
 				continue
 			}
 		} else {
-			importedMapping, importErr := s.importBook(ctx, lib.ID, lib.OwnerLibraryID, cb, reader, formatHashes)
+			importedMapping, importErr := s.importBook(ctx, lib, sourceRoot, cb, reader, formatHashes)
 			if importErr != nil {
 				errMsg := fmt.Sprintf("calibre book %d (%s): %v", cb.ID, cb.Title, importErr)
 				s.logger.Warn("calibre sync: skipping import", "error", errMsg)
@@ -936,6 +942,213 @@ func (s *CalibreSyncService) emitTombstoneDiff(
 	return nil
 }
 
+type calibreImportLookup struct {
+	workKey  string
+	isbns    []string
+	fileHash string
+}
+
+func calibreImportISBNs(identifiers []calibre.CalibreIdentifier) (string, []string) {
+	var canonical, original10 string
+	for _, identifier := range identifiers {
+		if !strings.EqualFold(strings.TrimSpace(identifier.Type), "isbn") {
+			continue
+		}
+		original := strings.TrimSpace(identifier.Value)
+		isbn := metadata.CanonicalISBN13(original)
+		if isbn == "" {
+			continue
+		}
+		if canonical != "" && isbn != canonical {
+			return "", nil
+		}
+		canonical = isbn
+		compact := strings.ReplaceAll(strings.ReplaceAll(original, "-", ""), " ", "")
+		if len(compact) == 10 {
+			original10 = strings.ToUpper(compact)
+		}
+	}
+	if canonical == "" {
+		return "", nil
+	}
+	isbns := []string{canonical}
+	if original10 != "" {
+		isbns = append(isbns, original10)
+	}
+	return canonical, isbns
+}
+
+func calibreImportPublicationYear(date string) int {
+	date = strings.TrimSpace(date)
+	// Calibre uses 0101-01-01 (and earlier dates) for an undefined date.
+	undefined := time.Date(101, time.January, 1, 0, 0, 0, 0, time.UTC)
+	for _, layout := range []string{"2006", "2006-01", time.DateOnly} {
+		if len(date) == len(layout) {
+			if parsed, err := time.Parse(layout, date); err == nil && parsed.After(undefined) {
+				return parsed.Year()
+			}
+		}
+	}
+	return 0
+}
+
+func calibreImportYearsConflict(existing, incoming *models.Book) bool {
+	existingYear := calibreImportPublicationYear(existing.PublicationDate)
+	incomingYear := calibreImportPublicationYear(incoming.PublicationDate)
+	return existingYear > 0 && incomingYear > 0 && existingYear != incomingYear
+}
+
+func calibreSourceWorkKey(root string, cb *calibre.CalibreBook, authors []calibre.CalibreAuthor, publicationDate string) string {
+	if cb.UUID != "" {
+		return db.CalibreSourceKey(root, cb.ID, cb.UUID)
+	}
+	// A legacy row ID can be reused at the same root after re-registration.
+	normalize := func(value string) string {
+		return strings.ToLower(strings.Join(strings.Fields(value), " "))
+	}
+	credits := make([]string, 0, len(authors))
+	for _, author := range authors {
+		credits = append(credits, normalize(author.Name))
+	}
+	slices.Sort(credits)
+	if calibreImportPublicationYear(publicationDate) == 0 {
+		publicationDate = ""
+	}
+	legacyFields := append([]string{normalize(cb.Title), publicationDate}, credits...)
+	return db.CalibreSourceKey(root, cb.ID, "", legacyFields...)
+}
+
+func (s *CalibreSyncService) findCalibreImportBook(ctx context.Context, ownerLibraryID int64, lookup calibreImportLookup) (*models.Book, error) {
+	existing, err := FindExistingBook(ctx, s.bookRepo, ExistingBookLookup{LibraryID: ownerLibraryID, WorkKey: lookup.workKey})
+	if err != nil || existing != nil {
+		return existing, err
+	}
+	// Search legacy identifiers without stamping work keys before validating
+	// the candidate. Past title matches may have carried the wrong ISBN.
+	if len(lookup.isbns) > 0 {
+		return FindExistingBook(ctx, s.bookRepo, ExistingBookLookup{LibraryID: ownerLibraryID, ISBNs: lookup.isbns})
+	}
+	if lookup.fileHash == "" {
+		return nil, nil
+	}
+	bookID, err := s.calibreRepo.FindUnambiguousBookIDByCompletedFileHash(ctx, ownerLibraryID, lookup.fileHash)
+	if errors.Is(err, db.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	existing, err = s.bookRepo.GetByID(ctx, bookID)
+	if errors.Is(err, db.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if existing.LibraryID != ownerLibraryID {
+		return nil, nil
+	}
+	return existing, nil
+}
+
+func (s *CalibreSyncService) bindCalibreImportBook(ctx context.Context, existing *models.Book, sourceKey string, authorIDs, tagIDs []int64) (*models.Book, bool, error) {
+	inserted, err := s.bookRepo.BindCalibreSourceKey(ctx, existing.LibraryID, existing.ID, sourceKey, authorIDs, tagIDs)
+	if err != nil {
+		return nil, false, err
+	}
+	if inserted {
+		return existing, true, nil
+	}
+	bound, err := s.bookRepo.FindByCalibreSourceKey(ctx, existing.LibraryID, sourceKey)
+	return bound, false, err
+}
+
+// findOrCreateCalibreImportBook permits blank-fill only for the caller that
+// attached a new source key to an existing book through ISBN or file evidence.
+func (s *CalibreSyncService) findOrCreateCalibreImportBook(
+	ctx context.Context,
+	incoming *models.Book,
+	sourceKey string,
+	lookups []calibreImportLookup,
+	initialLinks func() (authorIDs, tagIDs []int64, err error),
+) (*models.Book, bool, error) {
+	existing, err := s.bookRepo.FindByCalibreSourceKey(ctx, incoming.LibraryID, sourceKey)
+	if !errors.Is(err, db.ErrNotFound) {
+		return existing, false, err
+	}
+
+	// A rejected match makes its key unsafe. A miss can reserve the key
+	// so independent sources with the same evidence converge on import.
+	availableKeys := make([]string, 0, len(lookups)+1)
+	for _, lookup := range lookups {
+		existing, err := s.findCalibreImportBook(ctx, incoming.LibraryID, lookup)
+		if err != nil {
+			return nil, false, err
+		}
+		if existing == nil {
+			availableKeys = append(availableKeys, lookup.workKey)
+		} else if !calibreImportYearsConflict(existing, incoming) {
+			authorIDs, tagIDs, err := initialLinks()
+			if err != nil {
+				return nil, false, err
+			}
+			return s.bindCalibreImportBook(ctx, existing, sourceKey, authorIDs, tagIDs)
+		}
+	}
+
+	authorIDs, tagIDs, err := initialLinks()
+	if err != nil {
+		return nil, false, err
+	}
+	availableKeys = append(availableKeys, sourceKey)
+	for _, workKey := range availableKeys {
+		created, err := s.bookRepo.CreateCalibreImport(ctx, incoming, workKey, sourceKey, authorIDs, tagIDs)
+		if err == nil {
+			return created, false, nil
+		}
+		if !errors.Is(err, db.ErrDuplicate) {
+			return nil, false, err
+		}
+		// A competing import may have won either the source key or the
+		// shared work key while this import was creating the book.
+		existing, err := s.bookRepo.FindByCalibreSourceKey(ctx, incoming.LibraryID, sourceKey)
+		if !errors.Is(err, db.ErrNotFound) {
+			return existing, false, err
+		}
+		existing, err = s.bookRepo.FindByWorkKeyInLibrary(ctx, incoming.LibraryID, workKey)
+		if errors.Is(err, db.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		if workKey == sourceKey || !calibreImportYearsConflict(existing, incoming) {
+			return s.bindCalibreImportBook(ctx, existing, sourceKey, authorIDs, tagIDs)
+		}
+	}
+	return nil, false, errors.New("calibre import could not reserve a book identity")
+}
+
+func (s *CalibreSyncService) calibreImportLinks(ctx context.Context, reader calibreReader, calibreBookID int64, authors []calibre.CalibreAuthor) ([]int64, []int64, error) {
+	tags, err := reader.GetBookTags(ctx, calibreBookID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("getting Calibre tags: %w", err)
+	}
+	authorIDs := make([]int64, 0, len(authors))
+	for i := range authors {
+		id, err := s.findOrCreateAuthor(ctx, &authors[i])
+		if err != nil {
+			return nil, nil, fmt.Errorf("finding or creating author %q: %w", authors[i].Name, err)
+		}
+		authorIDs = append(authorIDs, id)
+	}
+	tagIDs, err := s.findOrCreateTags(ctx, tags)
+	if err != nil {
+		return nil, nil, fmt.Errorf("resolving tag ids: %w", err)
+	}
+	return authorIDs, tagIDs, nil
+}
+
 // importBook creates a new book in our database from a Calibre book, links
 // its authors + tags, upserts its publisher / series, populates digital_files
 // rows with file_hash for each observed format, and records the mapping.
@@ -951,8 +1164,8 @@ func (s *CalibreSyncService) emitTombstoneDiff(
 // row lands with its FKs populated in a single INSERT.
 func (s *CalibreSyncService) importBook(
 	ctx context.Context,
-	libraryID int64,
-	ownerLibraryID int64,
+	library *models.CalibreLibrary,
+	sourceRoot string,
 	cb *calibre.CalibreBook,
 	reader calibreReader,
 	formatHashes map[string]calibreFormatRecord,
@@ -989,8 +1202,19 @@ func (s *CalibreSyncService) importBook(
 		cb.Series = series
 	}
 
+	calibreIdentifiers, err := reader.GetBookIdentifiers(ctx, cb.ID)
+	if err != nil {
+		// The source binding remains stable when ISBNs become readable again.
+		s.logger.Warn("calibre sync: reading identifiers", "calibreBookID", cb.ID, "error", err)
+		calibreIdentifiers = nil
+	}
+	calibreAuthors, err := reader.GetBookAuthors(ctx, cb.ID)
+	if err != nil {
+		return nil, fmt.Errorf("getting calibre authors: %w", err)
+	}
+
 	book := calibre.MapBook(cb)
-	book.LibraryID = ownerLibraryID
+	book.LibraryID = library.OwnerLibraryID
 
 	// Pre-compute the per-book format set so we can stamp `media_type`
 	// onto the Book before Create rather than PATCHing it in afterwards.
@@ -1013,13 +1237,8 @@ func (s *CalibreSyncService) importBook(
 	// the Calibre source id is a compiler-guided refactor.
 	book.MediaType = DeriveMediaType(preBookFormats, sources.CalibreID)
 
-	// Resolve publisher and series FKs before insert. We do NOT open a tx
-	// for the full import: SetBookAuthors / SetBookTags each own their own
-	// tx today, and threading a single outer tx through every repo method
-	// is a wider refactor than this wave. The upserts here are idempotent
-	// by UNIQUE(name); in the worst case a partial failure leaves an
-	// orphan publisher/series row with no book referencing it, which is
-	// benign and is swept up on the next sync if the same book re-imports.
+	// These idempotent source lookups resolve publisher and series foreign
+	// keys for either a new book or the blank-fill on a first attachment.
 	if cb.Publisher != "" {
 		publisherID, err := s.bookRepo.UpsertPublisher(ctx, nil, cb.Publisher)
 		if err != nil {
@@ -1042,149 +1261,28 @@ func (s *CalibreSyncService) importBook(
 		book.SeriesPosition = &pos
 	}
 
-	// PR-4 Workstream 4c cross-source dedupe: compute a work key for the
-	// incoming Calibre book. If an existing Book row already carries the
-	// same key (typically a prior LibraryThing paperback ingest), fold
-	// onto that row: its id is reused, metadata is blank-fill-merged so
-	// existing non-empty fields win, and the caller proceeds to attach
-	// Calibre's editions to the existing Book.
-	calibreIdentifiers, idErr := reader.GetBookIdentifiers(ctx, cb.ID)
-	if idErr != nil {
-		// An identifier-lookup failure is not fatal for the import —
-		// we simply forfeit the cross-source dedupe fast-path for this
-		// book. The title+author fallback in WorkKey still fires.
-		s.logger.Warn("calibre sync: reading calibre identifiers", "calibreBookID", cb.ID, "error", idErr)
-		calibreIdentifiers = nil
+	// Titles and author credits alone cannot identify a Calibre work.
+	// Source coordinates let a retry find its own book without folding
+	// unrelated rows or depending on a reusable registration ID.
+	sourceKey := calibreSourceWorkKey(sourceRoot, cb, calibreAuthors, book.PublicationDate)
+	lookups := make([]calibreImportLookup, 0, 2)
+	if isbn, forms := calibreImportISBNs(calibreIdentifiers); isbn != "" {
+		lookups = append(lookups, calibreImportLookup{workKey: "isbn:" + isbn, isbns: forms})
 	}
-	var isbn13, isbn10, primaryAuthor string
-	for _, ci := range calibreIdentifiers {
-		if strings.EqualFold(ci.Type, "isbn") {
-			// Calibre stores ISBNs under type='isbn' regardless of
-			// 10/13 length; rely on NormalizeISBN13 to disambiguate.
-			digits := strings.Map(func(r rune) rune {
-				if (r >= '0' && r <= '9') || r == 'X' || r == 'x' {
-					return r
-				}
-				return -1
-			}, ci.Value)
-			switch len(digits) {
-			case 13:
-				if isbn13 == "" {
-					isbn13 = digits
-				}
-			case 10:
-				if isbn10 == "" {
-					isbn10 = digits
-				}
-			}
-		}
+	if hash := pickCanonicalFormatHash(formatHashes); hash != nil {
+		lookups = append(lookups, calibreImportLookup{workKey: "calibre-file:" + *hash, fileHash: *hash})
 	}
-	// Peek the first author name for the title+author fallback. We do a
-	// second GetBookAuthors call later for the full link set; reusing
-	// its output here would re-order the call graph, so accept the extra
-	// round-trip for readability.
-	if authorsForKey, aErr := reader.GetBookAuthors(ctx, cb.ID); aErr == nil && len(authorsForKey) > 0 {
-		primaryAuthor = authorsForKey[0].Name
-	}
-	workKey := WorkKey(*book, isbn13, isbn10, book.Title, primaryAuthor)
 
-	var bookID int64
-	// FindExistingBook runs the full dedupe chain: work_key → each
-	// ISBN → title+primary_author. On ISBN/title+author hits against a
-	// legacy (pre-PR-4) row with work_key=NULL, the helper best-effort
-	// stamps work_key so the next sync takes the fast path (H-1, H-2).
-	isbnList := make([]string, 0, 2)
-	if isbn13 != "" {
-		isbnList = append(isbnList, isbn13)
-	}
-	if isbn10 != "" {
-		isbnList = append(isbnList, isbn10)
-	}
-	existing, err := FindExistingBook(ctx, s.bookRepo, ExistingBookLookup{
-		LibraryID:     ownerLibraryID,
-		WorkKey:       workKey,
-		ISBNs:         isbnList,
-		Title:         book.Title,
-		PrimaryAuthor: primaryAuthor,
+	stored, shouldMerge, err := s.findOrCreateCalibreImportBook(ctx, book, sourceKey, lookups, func() ([]int64, []int64, error) {
+		return s.calibreImportLinks(ctx, reader, cb.ID, calibreAuthors)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("dedupe lookup for calibre book %d: %w", cb.ID, err)
+		return nil, fmt.Errorf("finding or creating Calibre book %d: %w", cb.ID, err)
 	}
-	if existing != nil {
-		bookID = existing.ID
-		// Blank-fill-merge: existing non-empty fields WIN. A user
-		// may have enriched the LibraryThing row with a nicer
-		// description, and a Calibre re-sync must not clobber it.
-		if updErr := mergeAndUpdateBook(ctx, s.bookRepo, existing, book); updErr != nil {
-			s.logger.Warn("calibre sync: merging metadata", "bookID", bookID, "error", updErr)
-		}
-	}
-	if existing == nil {
-		// Race-aware Create: if another goroutine just inserted a row
-		// with the same work_key, CreateBookWithWorkKey falls back to
-		// FindByWorkKey and returns the winner (H-3 protection).
-		created, wasCreated, err := CreateBookWithWorkKey(ctx, s.bookRepo, book, workKey)
-		if err != nil {
-			// Even when SetWorkKey failed after a successful INSERT,
-			// CreateBookWithWorkKey returns the book pointer; we
-			// demote the stamp failure to a log line and keep going
-			// rather than aborting the entire ingest.
-			if created == nil {
-				return nil, fmt.Errorf("creating book: %w", err)
-			}
-			s.logger.Warn("calibre sync: warn", "error", err)
-		}
-		bookID = created.ID
-		if !wasCreated {
-			// A concurrent writer won the race; treat this as a
-			// match hit so downstream metadata writes do not
-			// duplicate the merge. The edition attach below is
-			// idempotent via editions_unique_bst, so re-running
-			// it against the winner's row is safe.
-			if updErr := mergeAndUpdateBook(ctx, s.bookRepo, created, book); updErr != nil {
-				s.logger.Warn("calibre sync: merging metadata after race", "bookID", bookID, "error", updErr)
-			}
-		}
-	}
-
-	calibreAuthors, err := reader.GetBookAuthors(ctx, cb.ID)
-	if err != nil {
-		return nil, fmt.Errorf("getting calibre authors: %w", err)
-	}
-
-	var authorIDs []int64
-	for j := range calibreAuthors {
-		authorID, err := s.findOrCreateAuthor(ctx, &calibreAuthors[j])
-		if err != nil {
-			return nil, fmt.Errorf("finding or creating author %q: %w", calibreAuthors[j].Name, err)
-		}
-		authorIDs = append(authorIDs, authorID)
-	}
-
-	if len(authorIDs) > 0 {
-		if err := s.bookRepo.SetBookAuthors(ctx, bookID, authorIDs); err != nil {
-			return nil, fmt.Errorf("setting book authors: %w", err)
-		}
-	}
-
-	// Tags: Calibre's per-book tag list maps directly onto lit-ledger's tag
-	// taxonomy. Empty / whitespace-only tag names are dropped. Unlike the
-	// LibraryThing import path, Calibre tags come from a curated `tags`
-	// table rather than a free-text cell, so we do not apply the numeric-
-	// work-id heuristic here — Calibre users control their own tag names.
-	calibreTags, err := reader.GetBookTags(ctx, cb.ID)
-	if err != nil {
-		return nil, fmt.Errorf("getting calibre tags: %w", err)
-	}
-	if len(calibreTags) > 0 {
-		tagIDs, err := s.findOrCreateTags(ctx, calibreTags)
-		if err != nil {
-			return nil, fmt.Errorf("resolving tag ids: %w", err)
-		}
-		if len(tagIDs) > 0 {
-			if err := s.bookRepo.SetBookTags(ctx, bookID, tagIDs); err != nil {
-				return nil, fmt.Errorf("setting book tags: %w", err)
-			}
+	bookID := stored.ID
+	if shouldMerge {
+		if err := mergeAndUpdateBook(ctx, s.bookRepo, stored, book); err != nil {
+			s.logger.Warn("calibre sync: merging metadata", "bookID", bookID, "error", err)
 		}
 	}
 
@@ -1302,7 +1400,7 @@ func (s *CalibreSyncService) importBook(
 	}
 
 	mapping := &models.CalibreBookMapping{
-		LibraryID:           libraryID,
+		LibraryID:           library.ID,
 		CalibreBookID:       cb.ID,
 		BookID:              bookID,
 		LastSyncAt:          models.Now(),

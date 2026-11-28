@@ -369,6 +369,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Calibre sync keeps distinct same-title works, such as a short story and its novel adaptation, in separate catalog records with their own downloads. A matching ISBN or file digest can still group copies unless their known publication years conflict. A first match fills missing author and tag links. Reconnecting a verified source with a revised file retains the catalog book and curator edits.
+
 - Bulk metadata enrichment sends single-author records with a blank publication date to review when a title search finds an ISBN and an additional coauthor.
 
 - KOReader title searches keep the selected Recently added order in the library catalog and in collections.
