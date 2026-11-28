@@ -369,6 +369,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Bulk metadata enrichment sends single-author records with a blank publication date to review when a title search finds an ISBN and an additional coauthor.
+
 - KOReader title searches keep the selected Recently added order in the library catalog and in collections.
 
 - Bulk enrichment sends comic issues to Skipped review when their issue numbers conflict across series-title formats or when the same issue number belongs to different explicitly labeled runs.

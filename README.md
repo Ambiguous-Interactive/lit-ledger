@@ -170,6 +170,14 @@ picker or enter a three- or six-digit hex value such as `#abc` or `#aabbcc`.
 Select **Save Custom Theme** when the palette is ready.
 If saving fails, the preview stays in place and you can select **Save Custom Theme** again.
 
+### Bulk enrichment review
+
+In **Enrichment Jobs**, open a completed run and inspect **Skipped** books
+for conflicts. For example, a book with a blank publication date and one
+recorded author can go to review if a title match adds a coauthor and no
+provider verifies the catalog ISBN. Open the book and choose **Enrich from External Sources** to
+compare candidates and apply the fields you want.
+
 ### Bulk enrichment startup
 
 Bulk metadata enrichment waits for startup repair before processing jobs.

@@ -85,21 +85,25 @@ func TestBulkEditionReviewAmbiguousWorkHoldout(t *testing.T) {
 			if result.NeedsISBNReview || result.TopConfidence < DefaultBulkConfidenceFloor {
 				t.Fatalf("expected candidate to pass ISBN and confidence checks: %+v", result)
 			}
-			productionReview := BulkEditionNeedsReview(result, row.title, row.date)
-			if productionReview != row.wantReview {
-				t.Errorf("bulk review = %t, want %t", productionReview, row.wantReview)
+			// This historical comparison predates the author-credit check.
+			priorReview, err := BulkEditionNeedsReview(result, row.title, row.date, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if priorReview != row.wantReview {
+				t.Errorf("bulk review = %t, want %t", priorReview, row.wantReview)
 			}
 			hasISBN := row.isbn != ""
 			exactVerifiedTitle := hasISBN && editionReviewTitleKey(row.title) == editionReviewTitleKey(result.Merged.Title)
 			sparse := !hasISBN && publicationYear(row.date) == 0
-			// Keep historical decisions fixed so changes to the production rule remain measurable.
+			// Keep historical decisions fixed so changes to the title and year checks remain measurable.
 			decisions := [...]struct{ review, editionFields bool }{
 				{row.previousReview, true},
 				{row.previousReview || !exactVerifiedTitle, true},
 				{row.previousReview || hasISBN && !exactVerifiedTitle, exactVerifiedTitle},
 				{row.previousReview || row.datedConflict, true},
-				{productionReview, true},
-				{productionReview || sparse, true},
+				{priorReview, true},
+				{priorReview || sparse, true},
 			}
 			for i, decision := range decisions {
 				got := &policies[i].got
@@ -115,6 +119,136 @@ func TestBulkEditionReviewAmbiguousWorkHoldout(t *testing.T) {
 				case decision.review && !row.wrongWork && hasISBN:
 					got.deferredVerifiedISBN++
 				case decision.review && !row.wrongWork:
+					got.deferredISBNLess++
+				}
+			}
+		})
+	}
+	for _, policy := range policies {
+		t.Logf("%s: %+v", policy.name, policy.got)
+		if policy.got != policy.want {
+			t.Errorf("%s produced %+v, want %+v", policy.name, policy.got, policy.want)
+		}
+	}
+}
+
+// These scenarios use records separate from the Nightfall and Kindred cases
+// that motivated the rule. The catalog omits identifiers and dates unless
+// the scenario explicitly supplies an ISBN.
+func TestBulkEditionReviewAuthorCreditHoldout(t *testing.T) {
+	t.Parallel()
+
+	uglyLittleBoy := BookMetadata{
+		Title: "The Ugly Little Boy", Authors: []string{"Isaac Asimov", "Robert Silverberg"},
+		ISBN13: "9780553561227", PublicationDate: "1993", PageCount: 387, GoogleID: "EatOPgAACAAJ",
+		CoverURL: "https://books.google.com/books?id=EatOPgAACAAJ",
+	}
+	flowersForAlgernon := BookMetadata{
+		Title: "Flowers for Algernon", Authors: []string{"Daniel Keyes"},
+		ISBN13: "9780156030083", PublicationDate: "2004", GoogleID: "0kxQNdebNBoC",
+		CoverURL: "https://books.google.com/books?id=0kxQNdebNBoC",
+	}
+	talisman := BookMetadata{
+		Title: "The Talisman", Subtitle: "A Novel", Authors: []string{"Stephen King", "Peter Straub"},
+		ISBN13: "9781501192272", PublicationDate: "2018-04-17", PageCount: 800, GoogleID: "61H6yQEACAAJ",
+		CoverURL: "https://books.google.com/books?id=61H6yQEACAAJ",
+	}
+	cases := []struct {
+		name, catalogTitle, isbn string
+		catalogAuthors           []string
+		candidate                BookMetadata
+		wrongTarget, wantReview  bool
+	}{
+		{
+			name: "The Ugly Little Boy short story", catalogTitle: "The Ugly Little Boy", catalogAuthors: []string{"Isaac Asimov"},
+			candidate: uglyLittleBoy, wrongTarget: true, wantReview: true,
+		},
+		{
+			name: "Flowers for Algernon short story", catalogTitle: "Flowers for Algernon", catalogAuthors: []string{"Daniel Keyes"},
+			candidate: flowersForAlgernon, wrongTarget: true,
+		},
+		{
+			name: "Flowers for Algernon novel", catalogTitle: "Flowers for Algernon", catalogAuthors: []string{"Daniel Keyes"},
+			candidate: flowersForAlgernon,
+		},
+		{
+			name: "The Talisman with one catalog credit", catalogTitle: "The Talisman", catalogAuthors: []string{"Stephen King"},
+			candidate: talisman, wantReview: true,
+		},
+		{
+			name: "The Talisman with both catalog credits", catalogTitle: "The Talisman", catalogAuthors: []string{"Stephen King", "Peter Straub"},
+			candidate: talisman,
+		},
+		{
+			name: "The Talisman with a verified ISBN", catalogTitle: "The Talisman", isbn: "9781501192272", catalogAuthors: []string{"Stephen King"},
+			candidate: talisman,
+		},
+	}
+
+	type outcomes struct {
+		eligibleTargets, wrongTarget, wrongEditionFields, deferredISBNLess, deferredVerifiedISBN int
+	}
+	policies := []struct {
+		name      string
+		got, want outcomes
+	}{
+		{name: "previous bulk policy", want: outcomes{6, 2, 2, 0, 0}},
+		{name: "work fields only without verified ISBN", want: outcomes{6, 2, 0, 0, 0}},
+		{name: "require a verified ISBN", want: outcomes{1, 0, 0, 3, 0}},
+		{name: "review additional author credit", want: outcomes{4, 1, 1, 1, 0}},
+	}
+	for _, row := range cases {
+		t.Run(row.name, func(t *testing.T) {
+			result, err := NewEnricher(matchingEvaluationProvider{"google", row.candidate}).Enrich(
+				t.Context(), row.isbn, row.catalogTitle, row.catalogAuthors[0],
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.NeedsISBNReview || result.TopConfidence < DefaultBulkConfidenceFloor {
+				t.Fatalf("expected candidate to pass ISBN and confidence checks: %+v", result)
+			}
+			priorReview, err := BulkEditionNeedsReview(result, row.catalogTitle, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			review, err := BulkEditionNeedsReview(result, row.catalogTitle, "", func() (string, error) {
+				if len(row.catalogAuthors) == 1 {
+					return row.catalogAuthors[0], nil
+				}
+				return "", nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if review != row.wantReview {
+				t.Errorf("bulk review = %t, want %t", review, row.wantReview)
+			}
+			verified := result.Sources[0].Candidates[0].Reason == ReasonISBN
+			if verified != (row.isbn != "") {
+				t.Fatalf("verified ISBN = %t, requested ISBN = %q", verified, row.isbn)
+			}
+			// These decisions model eligibility. They do not count changes
+			// to catalog fields, which depend on the bulk apply strategy.
+			for i, decision := range []struct{ review, editionFields bool }{
+				{priorReview, true},
+				{priorReview, verified},
+				{priorReview || !verified, true},
+				{review, true},
+			} {
+				got := &policies[i].got
+				switch {
+				case !decision.review:
+					got.eligibleTargets++
+					if row.wrongTarget {
+						got.wrongTarget++
+						if decision.editionFields {
+							got.wrongEditionFields++
+						}
+					}
+				case !row.wrongTarget && verified:
+					got.deferredVerifiedISBN++
+				case !row.wrongTarget:
 					got.deferredISBNLess++
 				}
 			}

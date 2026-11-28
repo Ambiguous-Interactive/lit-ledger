@@ -214,8 +214,57 @@ a general rule for sparse records.
 [#237](https://github.com/Ambiguous-Interactive/lit-ledger/issues/237)
 
 The test prints and checks the six rows above. It replays recorded decisions
-for the first four rows and runs the current production rule for the last two.
+for the first four rows and runs the edition rule without author credits for
+the last two.
 
 ```bash
 go test ./internal/metadata -run '^TestBulkEditionReviewAmbiguousWorkHoldout$' -count=1 -v
+```
+
+### Additional author credits on undated records
+
+The short story and later novel _Nightfall_ share a title and first author.
+Robert Silverberg is credited on the novel. The same pattern appears in
+_The Ugly Little Boy_. The works can also be distinguished by date and
+length when the catalog retains those fields. For _Flowers for Algernon_,
+Daniel Keyes wrote both versions under the same title. A title search on an
+undated record can return the novel for the short story with no conflict
+in the author credits.
+[Nightfall catalog record](https://discover.bklynlibrary.org/item?b=11651477) ·
+[The Ugly Little Boy original bibliography](https://www.asimovonline.com/oldsite/sf_fantasy_story_list.html#The_Ugly_Little_Boy) ·
+[The Ugly Little Boy novel record](https://books.google.com/books/about/The_Ugly_Little_Boy.html?id=EatOPgAACAAJ) ·
+[Daniel Keyes on both versions](https://danielkeyesauthor.com/faq.html) ·
+[Flowers for Algernon novel record](https://books.google.com/books/about/Flowers_for_Algernon.html?id=0kxQNdebNBoC)
+
+The six-scenario holdout uses titles outside the original eight-case
+evaluation. It replays public bibliographic fields through the scorer and
+merger with one candidate per scenario. Catalog projections omit dates and
+usually omit ISBNs. The three _Talisman_ cases vary the catalog's author
+credits and ISBN while keeping the Scribner edition fixed. The _Flowers for
+Algernon_ pair has identical input and opposite expected identities.
+The earlier synthetic probes remain in the separate matching fixture.
+[The Talisman publisher record](https://www.simonandschuster.com/books/The-Talisman/Stephen-King/9781501192272)
+
+| Policy                                   | Eligible targets | Wrong targets accepted | Wrong edition fields eligible | Correct ISBN-less matches deferred | Correct verified ISBNs deferred |
+| ---------------------------------------- | ---------------: | ---------------------: | ----------------------------: | ---------------------------------: | ------------------------------: |
+| Previous bulk policy                     |                6 |                      2 |                             2 |                                  0 |                               0 |
+| Work fields only without a verified ISBN |                6 |                      2 |                             0 |                                  0 |                               0 |
+| Require a verified ISBN                  |                1 |                      0 |                             0 |                                  3 |                               0 |
+| Review an additional author credit       |                4 |                      1 |                             1 |                                  1 |                               0 |
+
+Bulk apply reviews a catalog book with a blank publication date and one
+author when an exact normalized title match with an ISBN credits that
+author and adds someone else. A provider that verifies the catalog ISBN can still confirm
+that book. A sparse record of a real collaboration can also be sent to
+review, as in the one-credit _Talisman_ scenario. The work-only policy
+would still accept both wrong targets. In these scenarios the title already
+matches, and bulk apply does not write the merger's other work-level
+fields. The work-only comparison therefore models eligibility, while the
+description, date, page count and cover would be excluded. Extra author credits
+offer no signal when every credited author matches, as in the _Flowers for
+Algernon_ pair. These counts describe the six scenarios.
+[Follow-up #255](https://github.com/Ambiguous-Interactive/lit-ledger/issues/255)
+
+```bash
+go test ./internal/metadata -run '^TestBulkEditionReviewAuthorCreditHoldout$' -count=1 -v
 ```

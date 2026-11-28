@@ -2,6 +2,7 @@ package metadata
 
 import (
 	"context"
+	"errors"
 	"testing"
 )
 
@@ -147,8 +148,8 @@ func TestBulkEditionReviewComicIssue(t *testing.T) {
 					Candidates: []Candidate{{Metadata: edition, Reason: ReasonISBN}},
 				}},
 			}
-			if got := BulkEditionNeedsReview(result, tc.catalog, ""); got != tc.wantReview {
-				t.Fatalf("review for %q with %q = %v, want %v", tc.catalog, tc.provider, got, tc.wantReview)
+			if got, err := BulkEditionNeedsReview(result, tc.catalog, "", nil); err != nil || got != tc.wantReview {
+				t.Fatalf("review for %q with %q = %v, error = %v, want %v", tc.catalog, tc.provider, got, err, tc.wantReview)
 			}
 		})
 	}
@@ -179,8 +180,8 @@ func TestBulkEditionReviewComicIssueCompetingISBN(t *testing.T) {
 					},
 				}},
 			}
-			if got := BulkEditionNeedsReview(result, merged.Title, ""); got != tc.wantReview {
-				t.Fatalf("review for %q with competing ISBN for %q = %v, want %v", tc.merged, tc.alternate, got, tc.wantReview)
+			if got, err := BulkEditionNeedsReview(result, merged.Title, "", nil); err != nil || got != tc.wantReview {
+				t.Fatalf("review for %q with competing ISBN for %q = %v, error = %v, want %v", tc.merged, tc.alternate, got, err, tc.wantReview)
 			}
 		})
 	}
@@ -311,8 +312,48 @@ func TestBulkEditionReviewProviderHoldout(t *testing.T) {
 				tc.wantWinner == "" && result.Merged.ISBN13 != penguin.ISBN13 {
 				t.Fatalf("baseline chose an unexpected edition: %+v", result.Merged)
 			}
-			if got := BulkEditionNeedsReview(result, tc.catalogTitle, tc.catalogDate); got != tc.wantReview {
-				t.Fatalf("review = %v, want %v", got, tc.wantReview)
+			if got, err := BulkEditionNeedsReview(result, tc.catalogTitle, tc.catalogDate, nil); err != nil || got != tc.wantReview {
+				t.Fatalf("review = %v, error = %v, want %v", got, err, tc.wantReview)
+			}
+		})
+	}
+}
+
+func TestBulkEditionReviewOnlyLooksUpRelevantAuthorCredits(t *testing.T) {
+	t.Parallel()
+
+	const isbn = "9781501192272"
+	distinctCredits := []string{"Stephen King", "Peter Straub"}
+	lookupErr := errors.New("catalog author lookup failed")
+	for _, tc := range []struct {
+		name, catalogTitle, catalogDate, isbn string
+		authors                               []string
+		reason                                string
+		lookUp, review                        bool
+	}{
+		{name: "ordinary title lookup", catalogTitle: "The Talisman", isbn: isbn, authors: distinctCredits, lookUp: true},
+		{name: "verified ISBN", catalogTitle: "The Talisman", isbn: isbn, authors: distinctCredits, reason: ReasonISBN},
+		{name: "competing edition year", catalogTitle: "The Talisman", catalogDate: "1984", isbn: isbn, authors: distinctCredits, review: true},
+		{name: "matching edition year", catalogTitle: "The Talisman", catalogDate: "2018", isbn: isbn, authors: distinctCredits},
+		{name: "different title", catalogTitle: "Talisman: The Novel", isbn: isbn, authors: distinctCredits},
+		{name: "no ISBN on the candidate", catalogTitle: "The Talisman", authors: distinctCredits},
+		{name: "duplicate and reordered credits", catalogTitle: "The Talisman", isbn: isbn, authors: []string{"King, Stephen", "Stephen King", "King, Stephen", " "}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			candidate := BookMetadata{Title: "The Talisman", ISBN13: tc.isbn, Authors: tc.authors, PublicationDate: "2018"}
+			result := &EnrichmentResult{
+				Merged:  candidate,
+				Sources: []SourceResult{{Candidates: []Candidate{{Metadata: candidate, Reason: tc.reason}}}},
+			}
+			called := false
+			review, err := BulkEditionNeedsReview(result, tc.catalogTitle, tc.catalogDate, func() (string, error) {
+				called = true
+				return "", lookupErr
+			})
+			if review != tc.review || called != tc.lookUp || (err != nil) != tc.lookUp || tc.lookUp && !errors.Is(err, lookupErr) {
+				t.Errorf("review = %v, looked up = %v, error = %v, want review = %v and lookup = %v",
+					review, called, err, tc.review, tc.lookUp)
 			}
 		})
 	}

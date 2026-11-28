@@ -56,12 +56,14 @@ var (
 
 // BulkEditionNeedsReview reports contradictory evidence that would make the
 // merged result unsafe to apply without a librarian selecting the edition.
-func BulkEditionNeedsReview(result *EnrichmentResult, catalogTitle, catalogDate string) bool {
+// When soleCatalogAuthor is provided, it is called only if a sole author
+// could establish a credit conflict.
+func BulkEditionNeedsReview(result *EnrichmentResult, catalogTitle, catalogDate string, soleCatalogAuthor func() (string, error)) (bool, error) {
 	merged := result.Merged
 	title := parseEditionReviewTitle(merged.Title)
 	catalog := parseEditionReviewTitle(catalogTitle)
 	if conflictingEditionTitles(title, catalog) {
-		return true
+		return true, nil
 	}
 
 	var author, reorderedAuthor string
@@ -87,7 +89,7 @@ func BulkEditionNeedsReview(result *EnrichmentResult, catalogTitle, catalogDate 
 					// A reused ISBN can point to an unrelated title regardless of publication date.
 					if titleConflict || materiallyDifferentTitles(merged.Title, md.Title, true) ||
 						conflictingVerifiedWork(catalogTitle, md.Title, catalogYear, publicationYear(md.PublicationDate)) {
-						return true
+						return true, nil
 					}
 					verifiedISBN = true
 				} else {
@@ -100,9 +102,7 @@ func BulkEditionNeedsReview(result *EnrichmentResult, catalogTitle, catalogDate 
 				continue
 			}
 			otherAuthor, reorderedOtherAuthor := editionAuthorKeys(md.Authors[0])
-			if otherAuthor != "" && (otherAuthor == author ||
-				reorderedAuthor == "" && reorderedOtherAuthor == author ||
-				reorderedOtherAuthor == "" && reorderedAuthor == otherAuthor) {
+			if sameEditionAuthor(author, reorderedAuthor, otherAuthor, reorderedOtherAuthor) {
 				otherYear := publicationYear(md.PublicationDate)
 				competingEdition = competingEdition ||
 					(isbn10 != "" || isbn13 != "") && (other10 != "" || other13 != "") ||
@@ -110,7 +110,66 @@ func BulkEditionNeedsReview(result *EnrichmentResult, catalogTitle, catalogDate 
 			}
 		}
 	}
-	return competingEdition && !verifiedISBN
+	if verifiedISBN {
+		return false, nil
+	}
+	if competingEdition {
+		return true, nil
+	}
+	// A later adaptation can share the original's title and author. An
+	// additional credit is reason to review an undated, single-author record
+	// before accepting an edition found by title.
+	if soleCatalogAuthor == nil || isbn10 == "" && isbn13 == "" || strings.TrimSpace(catalogDate) != "" ||
+		title.key == "" || title.key != catalog.key || !hasDistinctEditionAuthors(merged.Authors) {
+		return false, nil
+	}
+	catalogAuthor, err := soleCatalogAuthor()
+	if err != nil {
+		return false, err
+	}
+	return hasAdditionalEditionAuthor(catalogAuthor, merged.Authors), nil
+}
+
+func hasDistinctEditionAuthors(authors []string) bool {
+	if len(authors) < 2 {
+		return false
+	}
+	var first, reorderedFirst string
+	for _, name := range authors {
+		ordered, reordered := editionAuthorKeys(name)
+		if ordered == "" {
+			continue
+		}
+		if first == "" {
+			first, reorderedFirst = ordered, reordered
+		} else if !sameEditionAuthor(first, reorderedFirst, ordered, reordered) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasAdditionalEditionAuthor(catalogAuthor string, authors []string) bool {
+	ordered, reordered := editionAuthorKeys(catalogAuthor)
+	if ordered == "" {
+		return false
+	}
+	var matched, additional bool
+	for _, name := range authors {
+		other, reorderedOther := editionAuthorKeys(name)
+		if sameEditionAuthor(ordered, reordered, other, reorderedOther) {
+			matched = true
+		} else if other != "" {
+			additional = true
+		}
+	}
+	return matched && additional
+}
+
+func sameEditionAuthor(left, reorderedLeft, right, reorderedRight string) bool {
+	return right != "" && (left == right ||
+		reorderedLeft == "" && reorderedRight == left ||
+		reorderedRight == "" && reorderedLeft == right)
 }
 
 func conflictingVerifiedWork(catalogTitle, providerTitle string, catalogYear, providerYear int) bool {

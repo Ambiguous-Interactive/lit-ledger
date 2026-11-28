@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/wallstop/lit-ledger/internal/metadata"
+	"github.com/wallstop/lit-ledger/internal/models"
 )
 
 func TestBulkEnrichmentEditionReview(t *testing.T) {
@@ -13,6 +14,7 @@ func TestBulkEnrichmentEditionReview(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		title      string
+		authors    []string
 		year       string
 		floor      float64
 		strategy   string
@@ -320,6 +322,34 @@ func TestBulkEnrichmentEditionReview(t *testing.T) {
 			competing: metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Pride and Prejudice", ISBN13: "9781904633013", PublicationDate: "1813", OpenLibraryID: "/works/OL14921850W"}},
 		},
 		{
+			name:    "undated short story shares a title and first author with a later novel",
+			title:   "Nightfall",
+			authors: []string{"Isaac Asimov"},
+			winner: metadata.Candidate{Metadata: metadata.BookMetadata{
+				Title: "Nightfall", Authors: []string{"Isaac Asimov", "Robert Silverberg"}, ISBN10: "0330314688",
+				PublicationDate: "1991", CoverURL: "https://books.google.com/books?id=A6F8AAAACAAJ",
+			}},
+			wantReview: true,
+		},
+		{
+			name:    "verified ISBN confirms a novel with an incomplete catalog author list",
+			title:   "The Talisman",
+			authors: []string{"Stephen King"},
+			winner: metadata.Candidate{Reason: metadata.ReasonISBN, Metadata: metadata.BookMetadata{
+				Title: "The Talisman", Authors: []string{"Stephen King", "Peter Straub"}, ISBN13: "9781501192272",
+				PublicationDate: "2018-04-17",
+			}},
+		},
+		{
+			name:    "undated record credits both authors",
+			title:   "The Talisman",
+			authors: []string{"Stephen King", "Peter Straub"},
+			winner: metadata.Candidate{Metadata: metadata.BookMetadata{
+				Title: "The Talisman", Authors: []string{"Stephen King", "Peter Straub"}, ISBN13: "9781501192272",
+				PublicationDate: "2018-04-17",
+			}},
+		},
+		{
 			name:   "ISBN-less work can still enrich",
 			title:  "Pride and Prejudice",
 			winner: metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Pride and Prejudice"}},
@@ -329,6 +359,19 @@ func TestBulkEnrichmentEditionReview(t *testing.T) {
 			t.Parallel()
 			svc, database := newTestEnrichmentSvc(t)
 			id := seedBlankBook(t, database, tc.title)
+			var authorIDs []int64
+			for _, name := range tc.authors {
+				authorID, err := svc.authorRepo.Create(t.Context(), &models.Author{Name: name})
+				if err != nil {
+					t.Fatal(err)
+				}
+				authorIDs = append(authorIDs, authorID)
+			}
+			if len(authorIDs) > 0 {
+				if err := svc.bookRepo.SetBookAuthors(t.Context(), id, authorIDs); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if tc.year != "" {
 				if _, err := database.Writer().ExecContext(t.Context(), "UPDATE books SET publication_date = ? WHERE id = ?", tc.year, id); err != nil {
 					t.Fatal(err)
@@ -384,6 +427,67 @@ func TestBulkEnrichmentEditionReview(t *testing.T) {
 			}
 			if after.CoverGeneration != before.CoverGeneration && tc.wantReview {
 				t.Fatalf("review advanced the cover generation")
+			}
+		})
+	}
+}
+
+func TestEnrichBookAndApply_UndatedAuthorCredits(t *testing.T) {
+	t.Parallel()
+
+	const isbn = "0330314688"
+	for _, tc := range []struct {
+		name, catalogISBN string
+		wantReview        bool
+	}{
+		{name: "short story without ISBN", wantReview: true},
+		{name: "verified novel", catalogISBN: isbn},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			svc, database := newTestEnrichmentSvc(t)
+			id := seedBlankBook(t, database, "Nightfall")
+			authorID, err := svc.authorRepo.Create(ctx, &models.Author{Name: "Isaac Asimov"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.bookRepo.SetBookAuthors(ctx, id, []int64{authorID}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.catalogISBN != "" {
+				if _, err := svc.metadataRepo.CreateIdentifier(ctx, &models.Identifier{
+					BookID: id, Type: "isbn10", Value: tc.catalogISBN,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const description = "Provider description for the novel"
+			svc.enricher = metadata.NewEnricher(stubMetadataProvider{name: "google", md: &metadata.BookMetadata{
+				Title: "Nightfall", Authors: []string{"Isaac Asimov", "Robert Silverberg"},
+				ISBN10: isbn, PublicationDate: "1991", Description: description,
+				CoverURL: "https://books.google.com/books?id=A6F8AAAACAAJ",
+			}})
+			before, err := svc.bookRepo.GetByID(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, changed, applyErr := svc.EnrichBookAndApply(ctx, id, BulkApplyPolicy{Floor: metadata.DefaultBulkConfidenceFloor})
+			if result == nil || result.TopConfidence < metadata.DefaultBulkConfidenceFloor {
+				t.Fatalf("expected a fetched candidate above the floor, result = %+v, error = %v", result, applyErr)
+			}
+			after, err := svc.bookRepo.GetByID(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantReview {
+				if changed || !errors.Is(applyErr, ErrConflictingEdition) || !reflect.DeepEqual(before, after) {
+					t.Fatalf("want review with no catalog changes, changed = %v, error = %v, description = %q", changed, applyErr, after.Description)
+				}
+				return
+			}
+			if !changed || applyErr != nil || after.Description != description {
+				t.Fatalf("want verified edition applied, changed = %v, error = %v, description = %q", changed, applyErr, after.Description)
 			}
 		})
 	}

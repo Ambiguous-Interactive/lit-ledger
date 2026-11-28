@@ -72,7 +72,13 @@ func (s *EnrichmentService) ApplyMergedToBook(ctx context.Context, bookID int64,
 	if err != nil {
 		return false, fmt.Errorf("apply merged to book %d: fetch: %w", bookID, err)
 	}
-	if metadata.BulkEditionNeedsReview(result, book.Title, book.PublicationDate) {
+	needsReview, err := metadata.BulkEditionNeedsReview(result, book.Title, book.PublicationDate, func() (string, error) {
+		return s.soleCatalogAuthor(ctx, bookID)
+	})
+	if err != nil {
+		return false, err
+	}
+	if needsReview {
 		return false, ErrConflictingEdition
 	}
 	coverPath, coverURL := book.CoverImagePath, book.CoverImageURL
@@ -199,6 +205,31 @@ func (s *EnrichmentService) ApplyMergedToBook(ctx context.Context, bookID int64,
 	}
 	s.publishBookUpdated(ctx, bookID)
 	return true, nil
+}
+
+func (s *EnrichmentService) soleCatalogAuthor(ctx context.Context, bookID int64) (string, error) {
+	links, err := s.bookRepo.GetBookAuthors(ctx, bookID)
+	if err != nil {
+		return "", fmt.Errorf("fetching author links for book %d: %w", bookID, err)
+	}
+	var authorID int64
+	for _, link := range links {
+		if link.Role != "author" {
+			continue
+		}
+		if authorID != 0 {
+			return "", nil
+		}
+		authorID = link.AuthorID
+	}
+	if authorID == 0 {
+		return "", nil
+	}
+	author, err := s.authorRepo.GetByID(ctx, authorID)
+	if err != nil {
+		return "", fmt.Errorf("fetching sole author for book %d: %w", bookID, err)
+	}
+	return author.Name, nil
 }
 
 // EnrichBookAndApply runs the per-book enrichment AND then applies the
