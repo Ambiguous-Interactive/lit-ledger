@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -377,19 +378,33 @@ func TestCalibreScheduleCreateRejectsMissingCadence(t *testing.T) {
 func TestCalibreScheduleUpdateExistingRow(t *testing.T) {
 	t.Parallel()
 
-	e, database := setupTestServerWithScheduler(t)
+	e, database, _, scheduler := setupSchedulerTestServer(t)
 	libID := seedScheduleLibrary(t, database, "sched-update")
 
-	// Seed a schedule via POST first.
-	createBody := `{"kind":"sync","intervalSeconds":120,"enabled":true}`
-	rec := doRequest(t, e, http.MethodPost, fmt.Sprintf("/api/calibre/libraries/%d/schedules", libID), createBody)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("seed create expected 201, got %d: %s", rec.Code, rec.Body.String())
+	repo := db.NewCalibreRepository(database)
+	ctx := t.Context()
+	interval := int64(120)
+	original := &models.CalibreSchedule{
+		LibraryID: libID, Kind: models.ScheduleKindSync, IntervalSeconds: &interval,
+		Enabled: true, CreatedAt: models.FromUnixMilli(1000),
 	}
+	if err := scheduler.CreateSchedule(ctx, original); err != nil {
+		t.Fatal(err)
+	}
+	nextRun := models.FromUnixMilli(original.CreatedAt.Time.UnixMilli() + 120_000)
+	runError := "previous tick failed"
+	if err := repo.UpdateScheduleTick(ctx, original.ID, original.Generation,
+		original.CreatedAt, &nextRun, string(models.ScheduleStatusFailure), &runError); err != nil {
+		t.Fatal(err)
+	}
+	bus := eventbus.New()
+	services.WithBus(bus)(scheduler)
+	_, events, unsubscribe := bus.Subscribe([]string{eventbus.TopicSchedules}, 1)
+	defer unsubscribe()
 
 	// Update it to a different cadence.
 	updateBody := `{"intervalSeconds":3600,"enabled":false}`
-	rec = doRequest(t, e, http.MethodPut, fmt.Sprintf("/api/calibre/libraries/%d/schedules/sync", libID), updateBody)
+	rec := doRequest(t, e, http.MethodPut, fmt.Sprintf("/api/calibre/libraries/%d/schedules/sync", libID), updateBody)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -402,6 +417,138 @@ func TestCalibreScheduleUpdateExistingRow(t *testing.T) {
 	}
 	if updated.Data.Enabled {
 		t.Fatal("enabled = true, want false after update")
+	}
+	if updated.Data.ID != original.ID || !updated.Data.CreatedAt.Time.Equal(original.CreatedAt.Time.Truncate(time.Second)) ||
+		updated.Data.LastStatus == nil || *updated.Data.LastStatus != models.ScheduleStatusFailure ||
+		updated.Data.LastError == nil || *updated.Data.LastError != runError ||
+		updated.Data.LastRunAt == nil || !updated.Data.LastRunAt.Time.Equal(original.CreatedAt.Time.Truncate(time.Second)) ||
+		updated.Data.NextRunAt == nil || !updated.Data.NextRunAt.Time.Equal(nextRun.Time.Truncate(time.Second)) {
+		t.Errorf("PUT response lost schedule identity or tick state: %s", rec.Body.String())
+	}
+	select {
+	case event := <-events:
+		if event.Action != eventbus.ActionUpdated {
+			t.Errorf("successful PUT published %s, want %s", event.Action, eventbus.ActionUpdated)
+		}
+	default:
+		t.Error("successful PUT published no schedule update event")
+	}
+}
+
+type scheduleReaderAfterLookup struct {
+	*db.CalibreRepository
+	afterLookup func()
+}
+
+func (r scheduleReaderAfterLookup) GetScheduleByLibraryAndKind(ctx context.Context, libraryID int64, kind models.ScheduleKind) (*models.CalibreSchedule, error) {
+	schedule, err := r.CalibreRepository.GetScheduleByLibraryAndKind(ctx, libraryID, kind)
+	if err == nil {
+		r.afterLookup()
+	}
+	return schedule, err
+}
+
+func TestCalibreScheduleUpdateAfterDelete(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name     string
+		recreate bool
+	}{
+		{name: "deleted"},
+		{name: "replaced", recreate: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, database, _, scheduler := setupSchedulerTestServer(t)
+			libraryID := seedScheduleLibrary(t, database, "sched-update-delete")
+			repo := db.NewCalibreRepository(database)
+			ctx := t.Context()
+			bus := eventbus.New()
+			services.WithBus(bus)(scheduler)
+			if err := scheduler.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			path := fmt.Sprintf("/api/calibre/libraries/%d/schedules", libraryID)
+			create := func(interval int64) models.CalibreSchedule {
+				t.Helper()
+				rec := doRequest(t, server, http.MethodPost, path,
+					fmt.Sprintf(`{"kind":"sync","intervalSeconds":%d,"enabled":true}`, interval))
+				if rec.Code != http.StatusCreated {
+					t.Fatalf("POST returned %d: %s", rec.Code, rec.Body.String())
+				}
+				var response api.ItemResponse[models.CalibreSchedule]
+				parseJSON(t, rec.Body, &response)
+				return response.Data
+			}
+			original := create(60)
+
+			var replacement *models.CalibreSchedule
+			var events <-chan eventbus.Event
+			reader := scheduleReaderAfterLookup{CalibreRepository: repo, afterLookup: func() {
+				rec := doRequest(t, server, http.MethodDelete, fmt.Sprintf("%s/%d", path, original.ID), "")
+				if rec.Code != http.StatusNoContent {
+					t.Fatalf("DELETE returned %d: %s", rec.Code, rec.Body.String())
+				}
+				if tc.recreate {
+					created := create(180)
+					if created.ID != original.ID {
+						t.Fatalf("expected SQLite to reuse schedule ID %d, got %d", original.ID, created.ID)
+					}
+					var err error
+					replacement, err = repo.GetSchedule(ctx, created.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					runError := "replacement tick failed"
+					nextRun := models.FromUnixMilli(replacement.CreatedAt.Time.UnixMilli() + 180_000)
+					if err := repo.UpdateScheduleTick(ctx, replacement.ID, replacement.Generation,
+						replacement.CreatedAt, &nextRun, string(models.ScheduleStatusFailure), &runError); err != nil {
+						t.Fatal(err)
+					}
+					replacement, err = repo.GetSchedule(ctx, created.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				_, updates, unsubscribe := bus.Subscribe([]string{eventbus.TopicSchedules}, 1)
+				events = updates
+				t.Cleanup(unsubscribe)
+			}}
+			updateServer := echo.New()
+			updateServer.HTTPErrorHandler = api.ErrorHandler
+			handler := api.ExportNewCalibreScheduleHandlerWithReader(scheduler, reader)
+			updateServer.PUT("/api/calibre/libraries/:libraryId/schedules/:kind", handler.UpdateSchedule)
+			rec := doRequest(t, updateServer, http.MethodPut, path+"/sync",
+				`{"intervalSeconds":120,"enabled":true}`)
+
+			rows, err := repo.ListSchedulesForLibrary(ctx, libraryID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("stale PUT returned %d, want 404: %s", rec.Code, rec.Body.String())
+			}
+			wantJobs := 0
+			if replacement != nil {
+				wantJobs = 1
+				if len(rows) != 1 || !reflect.DeepEqual(rows[0], *replacement) {
+					t.Errorf("replacement changed: got %+v, want %+v", rows, *replacement)
+				}
+			} else if len(rows) != 0 {
+				t.Errorf("stale PUT recreated schedule: %+v", rows)
+			}
+			if got := scheduler.JobCount(); got != wantJobs {
+				t.Errorf("registered jobs = %d, want %d", got, wantJobs)
+			}
+			if events == nil {
+				t.Fatal("PUT never reached the lookup pause")
+			}
+			select {
+			case event := <-events:
+				t.Errorf("rejected PUT published a schedule event: %+v", event)
+			default:
+			}
+		})
 	}
 }
 
@@ -563,10 +710,8 @@ func TestDeleteScheduleWrongLibraryReturns404(t *testing.T) {
 	}
 }
 
-// TestUpdateScheduleNonExistentReturns404 verifies PUT is update-only: a PUT
-// against a (libraryId, kind) that has never been POSTed must 404, not
-// silently create a row. Previously the handler blindly called UpsertSchedule
-// which happily inserted, masking operator mistakes.
+// TestUpdateScheduleNonExistentReturns404 verifies that a PUT to a missing
+// schedule leaves the schedule list empty.
 func TestUpdateScheduleNonExistentReturns404(t *testing.T) {
 	t.Parallel()
 

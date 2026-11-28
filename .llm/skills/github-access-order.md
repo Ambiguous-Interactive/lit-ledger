@@ -30,11 +30,21 @@ have. Steps 1 and 2 work with what the user already authorized.
 - Use the worktree and local Git history for files, diffs, and commit
   inspection. Fetch remote refs with Git when that transport is available.
 - Request current issues, open PRs, CI, and review feedback only when they
-  inform the next action. Prefer consolidated queries and reuse results for
-  the same head SHA. Fetch failed job details only when investigating a failure.
-- While checks run, do other work and space out status polls. Refresh mutable
-  PR state and the explicit required check before merging, then confirm the
-  merge and resulting main CI.
+  inform the next action. Start with paginated issue and PR lists. Reuse
+  those results and read individual objects when a decision requires more detail.
+- Prefer consolidated queries and send separate requests serially. For a PR,
+  collect checks, inline review threads, submitted reviews, and conversation
+  comments in one sweep. Reuse evidence for the same head SHA. Follow
+  pagination and fetch failed job details only when investigating a failure.
+- Batch verified fixes in one push. While checks run, prefer one event-driven
+  completion watch. If polling is needed, use status-only reads at least one
+  minute apart, including reads by a watch that polls. Refresh the full sweep
+  for the merge decision. Confirm the merge and the resulting main CI.
+- On a rate-limit response, wait for GitHub's retry or reset time. If neither
+  is provided, wait at least a minute, back off on repeated throttling, and
+  bound retries. After an ambiguous write failure, read back the target
+  before resending the write.
+  [GitHub API best practices](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api)
 
 ---
 

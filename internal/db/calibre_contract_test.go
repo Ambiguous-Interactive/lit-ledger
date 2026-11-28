@@ -1175,27 +1175,27 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 	}
 
 	cron := "0 */6 * * *"
-	upserted := &models.CalibreSchedule{
-		LibraryID: alpha.ID,
-		Kind:      models.ScheduleKindSync,
-		Cron:      &cron,
-		Enabled:   false,
+	updated := &models.CalibreSchedule{
+		LibraryID:  alpha.ID,
+		Kind:       models.ScheduleKindSync,
+		Cron:       &cron,
+		Generation: schedule.Generation,
 	}
-	if err := repo.UpsertSchedule(ctx, upserted); err != nil {
-		t.Fatalf("UpsertSchedule(update) returned error: %v", err)
+	if err := repo.UpdateSchedule(ctx, updated); err != nil {
+		t.Fatalf("UpdateSchedule(sync) returned error: %v", err)
 	}
-	if upserted.ID != schedule.ID {
-		t.Fatalf("UpsertSchedule(update) ID = %d, want existing %d", upserted.ID, schedule.ID)
+	if updated.ID != schedule.ID {
+		t.Fatalf("UpdateSchedule(sync) ID = %d, want existing %d", updated.ID, schedule.ID)
 	}
-	if schedule.Generation == "" || upserted.Generation != schedule.Generation {
-		t.Fatalf("upsert changed schedule generation from %q to %q", schedule.Generation, upserted.Generation)
+	if schedule.Generation == "" || updated.Generation != schedule.Generation {
+		t.Fatalf("update changed schedule generation from %q to %q", schedule.Generation, updated.Generation)
 	}
 	gotSchedule, err := repo.GetSchedule(ctx, schedule.ID)
 	if err != nil {
-		t.Fatalf("GetSchedule(sync after upsert) returned error: %v", err)
+		t.Fatalf("GetSchedule(sync after update) returned error: %v", err)
 	}
 	if gotSchedule.Cron == nil || *gotSchedule.Cron != cron || gotSchedule.IntervalSeconds != nil || gotSchedule.Enabled {
-		t.Fatalf("GetSchedule(sync after upsert) = %+v, want cron disabled schedule", gotSchedule)
+		t.Fatalf("GetSchedule(sync after update) = %+v, want cron disabled schedule", gotSchedule)
 	}
 
 	backupInterval := int64(600)
@@ -1205,8 +1205,8 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 		IntervalSeconds: &backupInterval,
 		Enabled:         true,
 	}
-	if err := repo.UpsertSchedule(ctx, backupSchedule); err != nil {
-		t.Fatalf("UpsertSchedule(backup insert) returned error: %v", err)
+	if err := repo.CreateSchedule(ctx, backupSchedule); err != nil {
+		t.Fatalf("CreateSchedule(backup) returned error: %v", err)
 	}
 	enabledSchedules, err := repo.ListEnabledSchedules(ctx)
 	if err != nil {
@@ -1261,6 +1261,9 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 	if _, err := repo.GetSchedule(ctx, schedule.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetSchedule(deleted) error = %v, want ErrNotFound", err)
 	}
+	if err := repo.UpdateSchedule(ctx, updated); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateSchedule(deleted) error = %v, want ErrNotFound", err)
+	}
 	if err := repo.DeleteSchedule(ctx, backupSchedule.ID); err != nil {
 		t.Fatalf("DeleteSchedule(backup) returned error: %v", err)
 	}
@@ -1274,11 +1277,14 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 		LibraryID: alpha.ID, Kind: models.ScheduleKindSync, IntervalSeconds: &syncInterval,
 		Enabled: true, CreatedAt: gotSchedule.CreatedAt,
 	}
-	if err := repo.UpsertSchedule(ctx, replacement); err != nil {
+	if err := repo.CreateSchedule(ctx, replacement); err != nil {
 		t.Fatalf("recreate schedule: %v", err)
 	}
 	if replacement.Generation == "" || replacement.Generation == schedule.Generation {
 		t.Fatalf("recreated schedule generation = %q, want a new one", replacement.Generation)
+	}
+	if err := repo.UpdateSchedule(ctx, updated); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateSchedule(replaced) error = %v, want ErrNotFound", err)
 	}
 	if err := repo.UpdateScheduleTick(ctx, replacement.ID, schedule.Generation, gotSchedule.CreatedAt, &nextRun, string(models.ScheduleStatusFailure), &lastErr); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("stale generation write error = %v, want ErrNotFound", err)
@@ -1287,8 +1293,10 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if persisted.LastRunAt != nil || persisted.NextRunAt != nil || persisted.LastStatus != nil || persisted.LastError != nil {
-		t.Fatalf("stale generation changed replacement status: %+v", persisted)
+	if persisted.LastRunAt != nil || persisted.NextRunAt != nil || persisted.LastStatus != nil ||
+		persisted.LastError != nil || !persisted.Enabled || persisted.Cron != nil ||
+		persisted.IntervalSeconds == nil || *persisted.IntervalSeconds != syncInterval {
+		t.Fatalf("stale generation changed replacement schedule: %+v", persisted)
 	}
 
 	if err := repo.DeleteBookMapping(ctx, mapping.ID); err != nil {

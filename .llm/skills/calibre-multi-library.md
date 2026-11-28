@@ -145,6 +145,8 @@ Two layered identities. Do not collapse them.
   the new schedule has the same cadence. Order the persisted start and
   status event with schedule mutations, then let scans and backups run
   outside the scheduler lock. Retire affected timers when the registration is removed.
+- Match the observed generation in the schedule PUT's conditional update.
+  A stale edit returns 404 without an update event. A successful edit returns the original run history.
 
 ---
 

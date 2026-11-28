@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -27,7 +28,7 @@ func seedScheduleTestLibrary(t *testing.T, ctx context.Context, repo *CalibreRep
 // intervalPtr returns &v for use in *int64 fields.
 func intervalPtr(v int64) *int64 { return &v }
 
-func TestUpsertScheduleInserts(t *testing.T) {
+func TestCreateScheduleInserts(t *testing.T) {
 	t.Parallel()
 
 	database := newTestDBWithMigrations(t)
@@ -42,8 +43,8 @@ func TestUpsertScheduleInserts(t *testing.T) {
 		IntervalSeconds: intervalPtr(300),
 		Enabled:         true,
 	}
-	if err := repo.UpsertSchedule(ctx, s); err != nil {
-		t.Fatalf("UpsertSchedule insert: %v", err)
+	if err := repo.CreateSchedule(ctx, s); err != nil {
+		t.Fatalf("CreateSchedule insert: %v", err)
 	}
 	if s.ID <= 0 {
 		t.Fatalf("expected assigned ID, got %d", s.ID)
@@ -57,14 +58,14 @@ func TestUpsertScheduleInserts(t *testing.T) {
 	}
 }
 
-func TestUpsertScheduleUpdatesOnConflict(t *testing.T) {
+func TestUpdateScheduleReplacesCadence(t *testing.T) {
 	t.Parallel()
 
 	database := newTestDBWithMigrations(t)
 	repo := NewCalibreRepository(database)
 	ctx := context.Background()
 
-	libID := seedScheduleTestLibrary(t, ctx, repo, "sched-upsert")
+	libID := seedScheduleTestLibrary(t, ctx, repo, "sched-update")
 
 	first := &models.CalibreSchedule{
 		LibraryID:       libID,
@@ -72,23 +73,23 @@ func TestUpsertScheduleUpdatesOnConflict(t *testing.T) {
 		IntervalSeconds: intervalPtr(300),
 		Enabled:         true,
 	}
-	if err := repo.UpsertSchedule(ctx, first); err != nil {
-		t.Fatalf("first upsert: %v", err)
+	if err := repo.CreateSchedule(ctx, first); err != nil {
+		t.Fatalf("create schedule: %v", err)
 	}
 
 	// Flip to cron + disabled.
 	cron := "0 */5 * * *"
 	second := &models.CalibreSchedule{
-		LibraryID: libID,
-		Kind:      models.ScheduleKindSync,
-		Cron:      &cron,
-		Enabled:   false,
+		LibraryID:  libID,
+		Kind:       models.ScheduleKindSync,
+		Cron:       &cron,
+		Generation: first.Generation,
 	}
-	if err := repo.UpsertSchedule(ctx, second); err != nil {
-		t.Fatalf("second upsert: %v", err)
+	if err := repo.UpdateSchedule(ctx, second); err != nil {
+		t.Fatalf("update schedule: %v", err)
 	}
 	if second.ID != first.ID {
-		t.Fatalf("expected same id on conflict: first=%d second=%d", first.ID, second.ID)
+		t.Fatalf("expected update to retain id: first=%d second=%d", first.ID, second.ID)
 	}
 
 	got, err := repo.GetSchedule(ctx, first.ID)
@@ -106,7 +107,7 @@ func TestUpsertScheduleUpdatesOnConflict(t *testing.T) {
 	}
 }
 
-func TestUpsertScheduleRejectsInvalid(t *testing.T) {
+func TestUpdateScheduleErrors(t *testing.T) {
 	t.Parallel()
 
 	database := newTestDBWithMigrations(t)
@@ -118,12 +119,34 @@ func TestUpsertScheduleRejectsInvalid(t *testing.T) {
 	s := &models.CalibreSchedule{
 		LibraryID:       libID,
 		Kind:            models.ScheduleKindSync,
-		IntervalSeconds: intervalPtr(-1),
+		IntervalSeconds: intervalPtr(60),
 		Enabled:         true,
 	}
-	if err := repo.UpsertSchedule(ctx, s); err == nil {
-		t.Fatalf("expected validation error for negative interval, got nil")
+	if err := repo.CreateSchedule(ctx, s); err != nil {
+		t.Fatalf("CreateSchedule: %v", err)
 	}
+
+	t.Run("nil schedule", func(t *testing.T) {
+		if err := repo.UpdateSchedule(ctx, nil); err == nil || !strings.Contains(err.Error(), "nil schedule") {
+			t.Fatalf("UpdateSchedule(nil) error = %v, want nil schedule error", err)
+		}
+	})
+	t.Run("invalid interval", func(t *testing.T) {
+		invalid := *s
+		invalid.IntervalSeconds = intervalPtr(-1)
+		if err := repo.UpdateSchedule(ctx, &invalid); err == nil || !strings.Contains(err.Error(), "intervalSeconds -1 is below 60s floor") {
+			t.Fatalf("UpdateSchedule(invalid interval) error = %v, want interval validation error", err)
+		}
+	})
+	t.Run("canceled context", func(t *testing.T) {
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+		update := *s
+		update.IntervalSeconds = intervalPtr(120)
+		if err := repo.UpdateSchedule(canceled, &update); !errors.Is(err, context.Canceled) {
+			t.Fatalf("UpdateSchedule with canceled context error = %v, want context.Canceled", err)
+		}
+	})
 }
 
 func TestListEnabledSchedulesFiltersDisabled(t *testing.T) {
@@ -142,8 +165,8 @@ func TestListEnabledSchedulesFiltersDisabled(t *testing.T) {
 		IntervalSeconds: intervalPtr(120),
 		Enabled:         true,
 	}
-	if err := repo.UpsertSchedule(ctx, enabled); err != nil {
-		t.Fatalf("enabled upsert: %v", err)
+	if err := repo.CreateSchedule(ctx, enabled); err != nil {
+		t.Fatalf("create enabled schedule: %v", err)
 	}
 	disabled := &models.CalibreSchedule{
 		LibraryID:       libB,
@@ -151,8 +174,8 @@ func TestListEnabledSchedulesFiltersDisabled(t *testing.T) {
 		IntervalSeconds: intervalPtr(180),
 		Enabled:         false,
 	}
-	if err := repo.UpsertSchedule(ctx, disabled); err != nil {
-		t.Fatalf("disabled upsert: %v", err)
+	if err := repo.CreateSchedule(ctx, disabled); err != nil {
+		t.Fatalf("create disabled schedule: %v", err)
 	}
 
 	got, err := repo.ListEnabledSchedules(ctx)
@@ -181,8 +204,8 @@ func TestUpdateScheduleTickHappyPath(t *testing.T) {
 		IntervalSeconds: intervalPtr(60),
 		Enabled:         true,
 	}
-	if err := repo.UpsertSchedule(ctx, s); err != nil {
-		t.Fatalf("upsert: %v", err)
+	if err := repo.CreateSchedule(ctx, s); err != nil {
+		t.Fatalf("CreateSchedule: %v", err)
 	}
 
 	lastRun := models.Now()
@@ -219,8 +242,8 @@ func TestUpdateScheduleTickClampsClockSkew(t *testing.T) {
 		IntervalSeconds: intervalPtr(60),
 		Enabled:         true,
 	}
-	if err := repo.UpsertSchedule(ctx, s); err != nil {
-		t.Fatalf("upsert: %v", err)
+	if err := repo.CreateSchedule(ctx, s); err != nil {
+		t.Fatalf("CreateSchedule: %v", err)
 	}
 
 	// Simulate NTP backward step: caller passes a lastRunAt before
@@ -265,8 +288,8 @@ func TestUpdateScheduleTickClampsFutureTimestamp(t *testing.T) {
 		IntervalSeconds: intervalPtr(60),
 		Enabled:         true,
 	}
-	if err := repo.UpsertSchedule(ctx, s); err != nil {
-		t.Fatalf("upsert: %v", err)
+	if err := repo.CreateSchedule(ctx, s); err != nil {
+		t.Fatalf("CreateSchedule: %v", err)
 	}
 
 	before := time.Now().UTC()
@@ -419,8 +442,8 @@ func TestDeleteScheduleHappyPath(t *testing.T) {
 		IntervalSeconds: intervalPtr(60),
 		Enabled:         true,
 	}
-	if err := repo.UpsertSchedule(ctx, s); err != nil {
-		t.Fatalf("upsert: %v", err)
+	if err := repo.CreateSchedule(ctx, s); err != nil {
+		t.Fatalf("CreateSchedule: %v", err)
 	}
 	if err := repo.DeleteSchedule(ctx, s.ID); err != nil {
 		t.Fatalf("DeleteSchedule: %v", err)

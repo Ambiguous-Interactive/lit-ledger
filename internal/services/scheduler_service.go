@@ -36,7 +36,7 @@ type scheduleRepo interface {
 	ListEnabledSchedules(ctx context.Context) ([]models.CalibreSchedule, error)
 	GetSchedule(ctx context.Context, id int64) (*models.CalibreSchedule, error)
 	CreateSchedule(ctx context.Context, s *models.CalibreSchedule) error
-	UpsertSchedule(ctx context.Context, s *models.CalibreSchedule) error
+	UpdateSchedule(ctx context.Context, s *models.CalibreSchedule) error
 	DeleteSchedule(ctx context.Context, id int64) error
 	DeleteScheduleForLibrary(ctx context.Context, libraryID, id int64) error
 	UpdateScheduleTick(
@@ -215,10 +215,8 @@ func (cfg SchedulerConfig) withDefaults() SchedulerConfig {
 }
 
 // SchedulerService owns the in-process gocron scheduler that fires sync and
-// backup jobs for Calibre libraries. Start() loads enabled schedules from
-// the DB and Reload() re-diffs on demand; callers (handlers) invoke
-// UpsertSchedule / DeleteSchedule to mutate schedules and have the live
-// scheduler picked up automatically.
+// backup jobs for Calibre libraries. Start loads enabled schedules from
+// the database. Schedule changes reconcile live timers as they are made.
 type SchedulerService struct {
 	repo      scheduleRepo
 	scheduler gocron.Scheduler
@@ -577,23 +575,21 @@ func (s *SchedulerService) CreateSchedule(ctx context.Context, schedule *models.
 	return nil
 }
 
-// UpsertSchedule validates, persists, and reloads the scheduler so the new
-// row takes effect immediately.
+// UpdateSchedule edits the observed schedule generation's settings and
+// reconciles live timers.
+// A deleted or replaced schedule returns a wrapped db.ErrNotFound.
 //
-// NB: if the DB upsert succeeds but the in-memory reload fails (for
-// example, a transient DB error during ListEnabledSchedules), the row is
-// persisted but the live scheduler is not updated. The next reload -- via
-// another UpsertSchedule, CreateSchedule, or an explicit Reload call --
-// will reconcile. Callers that care about strong consistency may retry.
-func (s *SchedulerService) UpsertSchedule(ctx context.Context, schedule *models.CalibreSchedule) error {
+// If persistence succeeds and the reload fails, the next reload reconciles
+// the live scheduler with the database.
+func (s *SchedulerService) UpdateSchedule(ctx context.Context, schedule *models.CalibreSchedule) error {
 	s.reloadMu.Lock()
 	defer s.reloadMu.Unlock()
 
-	if err := s.repo.UpsertSchedule(ctx, schedule); err != nil {
-		return fmt.Errorf("scheduler: upsert schedule: %w", err)
+	if err := s.repo.UpdateSchedule(ctx, schedule); err != nil {
+		return fmt.Errorf("scheduler: update schedule: %w", err)
 	}
 	if err := s.reloadLocked(ctx); err != nil {
-		return fmt.Errorf("scheduler: reload after upsert: %w", err)
+		return fmt.Errorf("scheduler: reload after update: %w", err)
 	}
 	s.publishScheduleEvent(ctx, eventbus.ActionUpdated, schedule.LibraryID, schedule.ID, map[string]any{
 		"scheduleId": schedule.ID,
@@ -645,12 +641,8 @@ func (s *SchedulerService) JobCount() int {
 	return len(s.jobs)
 }
 
-// RunJobNowForTest fires the gocron job for the given schedule ID
-// synchronously. The name makes the test-only nature compiler-enforced: a
-// production caller reaching for this method should instead rely on
-// gocron's own timer (or on UpsertSchedule with a short interval). Kept on
-// the main service struct rather than a _test.go file because tests in
-// other packages legitimately drive the scheduler end-to-end.
+// RunJobNowForTest asks gocron to run a schedule immediately for end-to-end
+// tests in other packages. Production jobs use their configured timer.
 func (s *SchedulerService) RunJobNowForTest(scheduleID int64) error {
 	s.mu.Lock()
 	job, ok := s.jobs[scheduleID]

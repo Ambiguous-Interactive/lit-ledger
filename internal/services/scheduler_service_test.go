@@ -15,7 +15,7 @@ import (
 )
 
 // fakeScheduleRepo is an in-memory scheduleRepo used by scheduler tests. It
-// supports the method surface the service exercises: list/get/upsert/delete
+// supports the method surface the service exercises: list/get/create/update/delete
 // plus UpdateScheduleTick. No locking concerns beyond a single mutex: tests
 // never run more than a handful of parallel ticks against one instance.
 type fakeScheduleRepo struct {
@@ -82,30 +82,23 @@ func (f *fakeScheduleRepo) CreateSchedule(ctx context.Context, s *models.Calibre
 	return nil
 }
 
-func (f *fakeScheduleRepo) UpsertSchedule(ctx context.Context, s *models.CalibreSchedule) error {
+func (f *fakeScheduleRepo) UpdateSchedule(ctx context.Context, s *models.CalibreSchedule) error {
 	if err := s.Validate(); err != nil {
 		return err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if s.ID == 0 {
-		// Look for an existing row matching (library, kind).
-		for id, r := range f.rows {
-			if r.LibraryID == s.LibraryID && r.Kind == s.Kind {
-				s.ID = id
-				break
-			}
+	for _, row := range f.rows {
+		if row.LibraryID == s.LibraryID && row.Kind == s.Kind && row.Generation == s.Generation {
+			row.Cron = s.Cron
+			row.IntervalSeconds = s.IntervalSeconds
+			row.Enabled = s.Enabled
+			row.UpdatedAt = models.Now()
+			*s = *row
+			return nil
 		}
 	}
-	if s.ID == 0 {
-		f.nextID++
-		s.ID = f.nextID
-		s.CreatedAt = models.Now()
-	}
-	s.UpdatedAt = models.Now()
-	cp := *s
-	f.rows[s.ID] = &cp
-	return nil
+	return db.ErrNotFound
 }
 
 func (f *fakeScheduleRepo) DeleteSchedule(ctx context.Context, id int64) error {
@@ -258,7 +251,7 @@ func seedEnabledSync(repo *fakeScheduleRepo, libraryID, intervalSeconds int64) *
 		IntervalSeconds: &intervalSeconds,
 		Enabled:         true,
 	}
-	_ = repo.UpsertSchedule(context.Background(), s)
+	_ = repo.CreateSchedule(context.Background(), s)
 	return s
 }
 
@@ -275,7 +268,7 @@ func TestSchedulerLoadsEnabledSchedulesAtStart(t *testing.T) {
 		IntervalSeconds: func() *int64 { v := int64(300); return &v }(),
 		Enabled:         false,
 	}
-	_ = repo.UpsertSchedule(context.Background(), disabled)
+	_ = repo.CreateSchedule(context.Background(), disabled)
 
 	s := newTestScheduler(t, repo, newFakeRunner(), newFakeRunner())
 	if err := s.Start(context.Background()); err != nil {
@@ -508,8 +501,8 @@ func TestSchedulerReloadAddsRemovedUpdated(t *testing.T) {
 		IntervalSeconds: func() *int64 { v := int64(60); return &v }(),
 		Enabled:         true,
 	}
-	if err := s.UpsertSchedule(context.Background(), addSched); err != nil {
-		t.Fatalf("UpsertSchedule(add): %v", err)
+	if err := s.CreateSchedule(context.Background(), addSched); err != nil {
+		t.Fatalf("CreateSchedule(add): %v", err)
 	}
 	if got := s.JobCount(); got != 3 {
 		t.Fatalf("after add: JobCount = %d, want 3", got)
@@ -599,7 +592,7 @@ func TestSchedulerDoesNotFireDisabledSchedules(t *testing.T) {
 		IntervalSeconds: &interval,
 		Enabled:         false,
 	}
-	_ = repo.UpsertSchedule(context.Background(), disabled)
+	_ = repo.CreateSchedule(context.Background(), disabled)
 
 	runner := newFakeRunner()
 	s := newTestScheduler(t, repo, runner, newFakeRunner())
@@ -740,7 +733,7 @@ func TestSchedulerStopOnNeverStartedIsSafe(t *testing.T) {
 	}
 }
 
-// TestSchedulerReloadConcurrent hammers UpsertSchedule from multiple
+// TestSchedulerReloadConcurrent hammers CreateSchedule from multiple
 // goroutines to assert reloadMu actually serializes reload(). Without the
 // mutex this test would deadlock, panic on concurrent map writes, or land
 // on a JobCount that does not match the final desired set.
@@ -766,8 +759,8 @@ func TestSchedulerReloadConcurrent(t *testing.T) {
 				IntervalSeconds: func() *int64 { v := int64(60); return &v }(),
 				Enabled:         true,
 			}
-			if err := s.UpsertSchedule(context.Background(), sched); err != nil {
-				t.Errorf("UpsertSchedule(%d): %v", libID, err)
+			if err := s.CreateSchedule(context.Background(), sched); err != nil {
+				t.Errorf("CreateSchedule(%d): %v", libID, err)
 			}
 		}()
 	}
@@ -780,11 +773,11 @@ func TestSchedulerReloadConcurrent(t *testing.T) {
 	select {
 	case <-doneCh:
 	case <-time.After(5 * time.Second):
-		t.Fatalf("concurrent UpsertSchedule timed out (possible deadlock)")
+		t.Fatalf("concurrent CreateSchedule timed out (possible deadlock)")
 	}
 
 	if got := s.JobCount(); got != n {
-		t.Fatalf("JobCount after concurrent upserts = %d, want %d", got, n)
+		t.Fatalf("JobCount after concurrent creates = %d, want %d", got, n)
 	}
 }
 

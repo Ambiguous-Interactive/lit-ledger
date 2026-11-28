@@ -5,7 +5,7 @@
 // services.SchedulerService so the in-process gocron runner picks changes up
 // on the next reload without a process restart; the list endpoint reads
 // straight from the repository so the response reflects the persisted row
-// even when the scheduler is still reloading after an upsert.
+// even when the scheduler is still reloading after a change.
 package api
 
 import (
@@ -42,12 +42,17 @@ type updateScheduleRequest struct {
 }
 
 // CalibreScheduleHandler serves the per-library Calibre schedule CRUD
-// endpoints. It keeps references to both the scheduler (for upsert/delete,
-// which must reload the live runner) and the calibre repository (for list,
-// which bypasses the scheduler to keep the response DB-truthful).
+// endpoints. The scheduler owns changes to live timers, and the repository
+// provides persisted schedule data.
 type CalibreScheduleHandler struct {
 	scheduler *services.SchedulerService
-	repo      *db.CalibreRepository
+	repo      calibreScheduleReader
+}
+
+type calibreScheduleReader interface {
+	GetLibrary(context.Context, int64) (*models.CalibreLibrary, error)
+	GetScheduleByLibraryAndKind(context.Context, int64, models.ScheduleKind) (*models.CalibreSchedule, error)
+	ListSchedulesForLibrary(context.Context, int64) ([]models.CalibreSchedule, error)
 }
 
 // NewCalibreScheduleHandler returns a CalibreScheduleHandler wired to the
@@ -150,9 +155,7 @@ func (h *CalibreScheduleHandler) CreateSchedule(c *echo.Context) error {
 }
 
 // UpdateSchedule replaces the fields of the schedule identified by the
-// (libraryId, kind) path tuple. The underlying repo UpsertSchedule preserves
-// tick-state columns (last_run_at / last_status / ...) so a PUT from an
-// operator cannot accidentally clobber live scheduler state.
+// (libraryId, kind) path tuple while preserving the schedule's run history.
 func (h *CalibreScheduleHandler) UpdateSchedule(c *echo.Context) error {
 	libraryID, err := parseID(c, "libraryId")
 	if err != nil {
@@ -193,19 +196,13 @@ func (h *CalibreScheduleHandler) UpdateSchedule(c *echo.Context) error {
 		return handleError(c, err)
 	}
 
-	// PUT is update-only: if no row exists for (libraryID, kind), return 404
-	// instead of silently creating. This preserves REST semantics and
-	// prevents operators from accidentally instantiating a schedule via a
-	// misdirected PUT.
 	existing, lookupErr := h.repo.GetScheduleByLibraryAndKind(c.Request().Context(), libraryID, kind)
 	if lookupErr != nil {
 		return handleError(c, lookupErr)
 	}
-	if existing == nil {
-		return handleError(c, db.ErrNotFound)
-	}
 
-	if err := h.scheduler.UpsertSchedule(c.Request().Context(), schedule); err != nil {
+	schedule.Generation = existing.Generation
+	if err := h.scheduler.UpdateSchedule(c.Request().Context(), schedule); err != nil {
 		return handleError(c, err)
 	}
 

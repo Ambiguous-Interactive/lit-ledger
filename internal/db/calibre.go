@@ -1562,10 +1562,7 @@ func (r *CalibreRepository) GetSchedule(ctx context.Context, id int64) (*models.
 }
 
 // GetScheduleByLibraryAndKind returns the calibre_schedules row uniquely
-// identified by the (library_id, kind) pair, or ErrNotFound. Used by the
-// handler layer so PUT-on-missing can 404 instead of silently inserting, and
-// so POST-on-existing can short-circuit with an explicit 409 before the DB
-// UNIQUE branch fires.
+// identified by the (library_id, kind) pair, or ErrNotFound.
 func (r *CalibreRepository) GetScheduleByLibraryAndKind(
 	ctx context.Context, libraryID int64, kind models.ScheduleKind,
 ) (*models.CalibreSchedule, error) {
@@ -1588,11 +1585,7 @@ func (r *CalibreRepository) GetScheduleByLibraryAndKind(
 
 // CreateSchedule inserts a new (library_id, kind) calibre_schedules row and
 // returns ErrDuplicate when the UNIQUE (library_id, kind) index rejects the
-// insert. Unlike UpsertSchedule, this path uses a plain INSERT (no
-// ON CONFLICT) so concurrent POSTs for the same pair deterministically
-// produce one 201 and N-1 ErrDuplicate errors — eliminating the TOCTOU race
-// the handler previously carried between read-then-upsert. Validates via
-// s.Validate() before issuing SQL.
+// insert.
 func (r *CalibreRepository) CreateSchedule(ctx context.Context, s *models.CalibreSchedule) error {
 	if s == nil {
 		return fmt.Errorf("calibre repo: create schedule: nil schedule")
@@ -1639,33 +1632,15 @@ func (r *CalibreRepository) CreateSchedule(ctx context.Context, s *models.Calibr
 	return nil
 }
 
-// UpsertSchedule inserts or updates a (library_id, kind) calibre_schedules
-// row. On conflict the cron, interval_seconds, enabled, and updated_at
-// columns are replaced from the incoming value; tick-state columns
-// (next_run_at, last_run_at, last_status, last_error) are preserved so an
-// upsert from the handler layer cannot accidentally clobber live scheduler
-// state. Validates via s.Validate() before issuing SQL so malformed rows
-// surface as a repo-level error rather than a constraint error.
-func (r *CalibreRepository) UpsertSchedule(ctx context.Context, s *models.CalibreSchedule) error {
+// UpdateSchedule replaces the cadence and enabled flag for the observed
+// schedule generation. A deleted or replaced generation returns ErrNotFound.
+// On success s holds the persisted row, including its existing run history.
+func (r *CalibreRepository) UpdateSchedule(ctx context.Context, s *models.CalibreSchedule) error {
 	if s == nil {
-		return fmt.Errorf("calibre repo: upsert schedule: nil schedule")
+		return fmt.Errorf("calibre repo: update schedule: nil schedule")
 	}
 	if err := s.Validate(); err != nil {
-		return fmt.Errorf("calibre repo: upsert schedule: %w", err)
-	}
-	now := models.Now()
-	if s.CreatedAt.Time.IsZero() {
-		s.CreatedAt = now
-	}
-	s.UpdatedAt = now
-
-	var cron sql.NullString
-	if s.Cron != nil {
-		cron = sql.NullString{String: *s.Cron, Valid: true}
-	}
-	var intervalSeconds sql.NullInt64
-	if s.IntervalSeconds != nil {
-		intervalSeconds = sql.NullInt64{Int64: *s.IntervalSeconds, Valid: true}
+		return fmt.Errorf("calibre repo: update schedule: %w", err)
 	}
 	enabled := int64(0)
 	if s.Enabled {
@@ -1673,24 +1648,21 @@ func (r *CalibreRepository) UpsertSchedule(ctx context.Context, s *models.Calibr
 	}
 
 	query := r.rewrite(
-		`INSERT INTO calibre_schedules
-		    (library_id, kind, cron, interval_seconds, enabled, created_at, updated_at, generation)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		 ` + r.db.Dialect().OnConflictDoUpdate(" (library_id, kind)", `
-		     cron             = excluded.cron,
-		     interval_seconds = excluded.interval_seconds,
-			     enabled          = excluded.enabled,
-			     updated_at       = excluded.updated_at
-			 RETURNING id, generation`))
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; schedule fields are still bound as parameters
-	err := r.db.Writer().QueryRowContext(ctx,
-		query,
-		s.LibraryID, string(s.Kind), cron, intervalSeconds, enabled,
-		s.CreatedAt, s.UpdatedAt, uuid.NewString(),
-	).Scan(&s.ID, &s.Generation)
-	if err != nil {
-		return fmt.Errorf("upserting calibre schedule: %w", err)
+		`UPDATE calibre_schedules
+		    SET cron = ?, interval_seconds = ?, enabled = ?, updated_at = ?
+		  WHERE library_id = ? AND kind = ? AND generation = ?
+		 RETURNING ` + calibreScheduleColumns)
+	//#nosec G701 -- query uses fixed schedule columns and binds all fields as parameters.
+	row := r.db.Writer().QueryRowContext(ctx, query, s.Cron, s.IntervalSeconds, enabled, models.Now(),
+		s.LibraryID, string(s.Kind), s.Generation)
+	updated, err := scanCalibreSchedule(row)
+	if err == sql.ErrNoRows {
+		return ErrNotFound
 	}
+	if err != nil {
+		return fmt.Errorf("updating calibre schedule: %w", err)
+	}
+	*s = *updated
 	return nil
 }
 

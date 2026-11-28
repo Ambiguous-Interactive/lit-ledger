@@ -146,7 +146,7 @@ type scheduleIdentityRepo struct {
 	scheduleRepo
 	afterWrite  func()
 	afterRead   func()
-	afterUpsert func()
+	afterUpdate func()
 	listError   error
 	readError   error
 }
@@ -162,12 +162,12 @@ func (r *scheduleIdentityRepo) GetSchedule(ctx context.Context, id int64) (*mode
 	return schedule, err
 }
 
-func (r *scheduleIdentityRepo) UpsertSchedule(ctx context.Context, schedule *models.CalibreSchedule) error {
-	if err := r.scheduleRepo.UpsertSchedule(ctx, schedule); err != nil {
+func (r *scheduleIdentityRepo) UpdateSchedule(ctx context.Context, schedule *models.CalibreSchedule) error {
+	if err := r.scheduleRepo.UpdateSchedule(ctx, schedule); err != nil {
 		return err
 	}
-	if r.afterUpsert != nil {
-		r.afterUpsert()
+	if r.afterUpdate != nil {
+		r.afterUpdate()
 	}
 	return nil
 }
@@ -339,7 +339,7 @@ func TestSchedulerOrdersRunnerAdmissionBeforeDisable(t *testing.T) {
 			close(checked)
 			<-allowStart
 		}),
-		afterUpsert: func() {
+		afterUpdate: func() {
 			logs, _, err := repo.ListSyncLogs(ctx, original.LibraryID, 1, 0)
 			if err == nil && (len(logs) != 1 || logs[0].Status != "running") {
 				err = errors.New("disable committed before the tick's running sync log")
@@ -371,7 +371,7 @@ func TestSchedulerOrdersRunnerAdmissionBeforeDisable(t *testing.T) {
 		schedule := original
 		schedule.Enabled = false
 		close(disabling)
-		disabled <- scheduler.UpsertSchedule(ctx, &schedule)
+		disabled <- scheduler.UpdateSchedule(ctx, &schedule)
 	}()
 	<-disabling
 	select {
@@ -544,6 +544,53 @@ func TestCalibreRegistrationRetiresTimersWithoutReload(t *testing.T) {
 	}
 }
 
+func TestSchedulerUpdatePersistsWhenReloadFails(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	repo := db.NewCalibreRepository(newSchedulerIdentityDB(t))
+	schedule := seedSchedulerIdentity(t, repo, "update-reload")
+	wrapped := &scheduleIdentityRepo{scheduleRepo: repo}
+	scheduler := newTestScheduler(t, wrapped, newFakeRunner(), nil)
+	if err := scheduler.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := scheduler.JobCount(); got != 1 {
+		t.Fatalf("initial timers = %d, want 1", got)
+	}
+	bus := eventbus.New()
+	scheduler.setBus(bus)
+	_, events, unsubscribe := bus.Subscribe([]string{eventbus.TopicSchedules}, 1)
+	defer unsubscribe()
+
+	schedule.Enabled = false
+	listError := errors.New("list schedules unavailable")
+	wrapped.listError = listError
+	if err := scheduler.UpdateSchedule(ctx, &schedule); !errors.Is(err, listError) {
+		t.Fatalf("update error = %v, want reload error %v", err, listError)
+	}
+	persisted, err := repo.GetSchedule(ctx, schedule.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Enabled {
+		t.Error("schedule stayed enabled in the database after the edit")
+	}
+	select {
+	case event := <-events:
+		t.Errorf("failed reload published an update event: %+v", event)
+	default:
+	}
+
+	wrapped.listError = nil
+	if err := scheduler.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := scheduler.JobCount(); got != 0 {
+		t.Errorf("timers after recovery = %d, want 0", got)
+	}
+}
+
 func TestSchedulerReloadReplacesTimerWithIdenticalCadence(t *testing.T) {
 	t.Parallel()
 
@@ -586,7 +633,7 @@ func TestSchedulerWritesOnlyAfterEligibilityCheckSucceeds(t *testing.T) {
 	schedule := seedSchedulerIdentity(t, repo, "scheduled-source")
 	disabled := schedule
 	disabled.Enabled = false
-	if err := repo.UpsertSchedule(ctx, &disabled); err != nil {
+	if err := repo.UpdateSchedule(ctx, &disabled); err != nil {
 		t.Fatal(err)
 	}
 
@@ -619,7 +666,7 @@ func TestSchedulerWritesOnlyAfterEligibilityCheckSucceeds(t *testing.T) {
 
 	// The same deadline error from the runner is recorded once eligibility
 	// has been verified.
-	if err := repo.UpsertSchedule(ctx, &schedule); err != nil {
+	if err := repo.UpdateSchedule(ctx, &schedule); err != nil {
 		t.Fatal(err)
 	}
 	wrapped.readError = nil
@@ -655,7 +702,7 @@ func TestSchedulerSkipsDisabledBackupWithInvalidConfig(t *testing.T) {
 	}
 	disabled := schedule
 	disabled.Enabled = false
-	if err := repo.UpsertSchedule(ctx, &disabled); err != nil {
+	if err := repo.UpdateSchedule(ctx, &disabled); err != nil {
 		t.Fatal(err)
 	}
 
@@ -684,7 +731,7 @@ func TestSchedulerSkipsDisabledBackupWithInvalidConfig(t *testing.T) {
 	default:
 	}
 
-	if err := repo.UpsertSchedule(ctx, &schedule); err != nil {
+	if err := repo.UpdateSchedule(ctx, &schedule); err != nil {
 		t.Fatal(err)
 	}
 	scheduler.runTick(schedule)
