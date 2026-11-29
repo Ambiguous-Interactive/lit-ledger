@@ -2,7 +2,6 @@ package api
 
 import (
 	"net/http"
-	"strconv"
 
 	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/models"
@@ -158,18 +157,65 @@ func (h *CalibreHandler) GetSyncHistory(c *echo.Context) error {
 
 // InspectCopyRepair returns current Calibre source evidence for the catalog book.
 func (h *CalibreHandler) InspectCopyRepair(c *echo.Context) error {
-	bookID, err := strconv.ParseInt(c.QueryParam("bookId"), 10, 64)
-	if err != nil || bookID <= 0 {
-		return handleError(c, &services.ValidationError{Field: "bookId", Message: "must be a positive integer"})
+	bookID, err := parsePositiveInt64QueryParam(c, "bookId")
+	if err != nil {
+		return handleError(c, err)
 	}
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
 	}
-	preview, err := h.svc.GetCopyRepairPreviewForPrincipal(c.Request().Context(), principal, bookID)
+	ctx := c.Request().Context()
+	var preview services.CalibreCopyRepairPreview
+	if c.QueryParam("mappingId") != "" {
+		mappingID, err := parsePositiveInt64QueryParam(c, "mappingId")
+		if err != nil {
+			return handleError(c, err)
+		}
+		preview, err = h.svc.GetCalibreCopySplitProposalForPrincipal(ctx, principal, bookID, mappingID)
+		if err != nil {
+			return handleError(c, err)
+		}
+	} else {
+		preview, err = h.svc.GetCopyRepairPreviewForPrincipal(ctx, principal, bookID)
+		if err != nil {
+			return handleError(c, err)
+		}
+	}
+	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
+	return c.JSON(http.StatusOK, ItemResponse[services.CalibreCopyRepairPreview]{Data: preview})
+}
+
+type applyCalibreCopySplitRequest struct {
+	Token string `json:"token"`
+}
+
+type applyCalibreCopySplitResult struct {
+	BookID int64 `json:"bookId"`
+}
+
+// ApplyCopyRepair moves the selected verified Calibre copy to a new catalog book.
+func (h *CalibreHandler) ApplyCopyRepair(c *echo.Context) error {
+	bookID, err := parsePositiveInt64QueryParam(c, "bookId")
+	if err != nil {
+		return handleError(c, err)
+	}
+	mappingID, err := parsePositiveInt64QueryParam(c, "mappingId")
+	if err != nil {
+		return handleError(c, err)
+	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	var request applyCalibreCopySplitRequest
+	if err := c.Bind(&request); err != nil || request.Token == "" {
+		return handleError(c, &services.ValidationError{Field: "token", Message: "a confirmed repair preview is required"})
+	}
+	newBookID, err := h.svc.UpdateCalibreCopyForPrincipal(c.Request().Context(), principal, bookID, mappingID, request.Token)
 	if err != nil {
 		return handleError(c, err)
 	}
 	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
-	return c.JSON(http.StatusOK, ItemResponse[services.CalibreCopyRepairPreview]{Data: preview})
+	return c.JSON(http.StatusOK, ItemResponse[applyCalibreCopySplitResult]{Data: applyCalibreCopySplitResult{BookID: newBookID}})
 }

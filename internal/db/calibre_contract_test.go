@@ -31,6 +31,9 @@ func TestCalibreRepositoryContract(t *testing.T) {
 		t.Run("file key completion", func(t *testing.T) {
 			testCalibreFileKeyCompletion(t, database)
 		})
+		t.Run("split a verified copy", func(t *testing.T) {
+			testCalibreCopySplit(t, database)
+		})
 		t.Run("format hash upgrade", func(t *testing.T) {
 			testCalibreFormatHashUpgrade(t, database.Dialect().Name())
 		})

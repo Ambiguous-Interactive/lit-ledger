@@ -239,6 +239,28 @@ log with it. SQLite can reuse a deleted row ID, so the old run skips writeback
 to that log even if another registration already uses the same ID.
 [SQLite row ID allocation](https://sqlite.org/autoinc.html)
 
+## Repairing previously combined copies
+
+A library administrator may separate a verified source copy after reviewing
+the current edition and download associations. Matching or ambiguous
+source evidence stays available for manual review. The confirmed proposal
+binds the source UUID, the observed bibliography, and the catalog file
+associations. Apply checks the current source and the file digests before
+committing.
+
+The transaction moves the source mapping, its catalog files, and their
+identity bindings together. The original book keeps its reader history
+and curated fields. Existing editions retain their identities. The new
+book gets its own source editions and format summaries. Published uploads
+stay with the original editions. Download visibility continues to follow
+the tracked files after a Calibre registration is removed. Replaying the
+same confirmed proposal returns the new book ID.
+
+Historic presence rows still describe what earlier syncs observed. For
+file matching, the earlier verified observations for the moved copy
+follow the new book. Deleting that book excludes those observations
+from automatic matching. Later observations establish their own evidence.
+
 ## Consequences
 
 ### Positive

@@ -183,6 +183,7 @@ export interface BookDetail extends Book {
    * detail-page affordance only.
    */
   editions?: Edition[];
+  calibreDownloadFormats?: string[];
 }
 
 // Media-source registry ----------------------------------------------------
@@ -1010,12 +1011,7 @@ export type DependencyMode = "auto" | "external";
  * on the wire and should fall back to the binary `healthy` flag.
  */
 export type DependencyPhase =
-  | "disabled"
-  | "idle"
-  | "pulling"
-  | "starting"
-  | "running"
-  | "failed";
+  "disabled" | "idle" | "pulling" | "starting" | "running" | "failed";
 
 export interface DependencyHealth {
   /** What the user configured. */
@@ -1142,21 +1138,14 @@ export interface UpdateSourceConfigRequest {
  * 'cancelled' are terminal.
  */
 export type EnrichmentJobStatus =
-  | "queued"
-  | "running"
-  | "completed"
-  | "failed"
-  | "cancelled";
+  "queued" | "running" | "completed" | "failed" | "cancelled";
 
 /**
  * EnrichmentJobBookStatus mirrors `models.EnrichmentJobBookStatus` — the
  * per-book outcome surfaced in the progress modal's per-book table.
  */
 export type EnrichmentJobBookStatus =
-  | "pending"
-  | "succeeded"
-  | "failed"
-  | "skipped";
+  "pending" | "succeeded" | "failed" | "skipped";
 
 /**
  * EnrichmentMissingField is the set of per-field "is empty" tokens accepted
@@ -1165,10 +1154,7 @@ export type EnrichmentJobBookStatus =
  * + this union + the missing-field skill).
  */
 export type EnrichmentMissingField =
-  | "cover"
-  | "description"
-  | "pageCount"
-  | "publicationDate";
+  "cover" | "description" | "pageCount" | "publicationDate";
 
 /**
  * EnrichmentFilter is the wire payload for POST /api/enrichment/jobs and

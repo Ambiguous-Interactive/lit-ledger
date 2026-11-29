@@ -927,6 +927,11 @@ classifications:
     classification: admin-scoped
     admin_scope: library
     rationale: Inspect Calibre source evidence for a book in the caller's administered library.
+  - method: PUT
+    path: /api/calibre/copy-repair
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Apply a confirmed source repair in the caller's administered library.
 
   # ---------------------------------------------------------------
   # Calibre schedules (conditional on scheduler being wired)

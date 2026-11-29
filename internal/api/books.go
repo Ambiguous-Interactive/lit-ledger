@@ -123,7 +123,8 @@ type bookDetailDTO struct {
 	// stay light. Omitted when empty so pre-migration-021 rows that
 	// have not yet been re-synced do not surface a bare "editions":[]
 	// key.
-	Editions []models.Edition `json:"editions,omitempty"`
+	Editions               []models.Edition `json:"editions,omitempty"`
+	CalibreDownloadFormats *[]string        `json:"calibreDownloadFormats,omitempty"`
 }
 
 // bookListDTO is the wire format for entries of GET /api/books. It
@@ -549,6 +550,15 @@ func (h *BookHandler) buildBookDetailDTO(ctx context.Context, book *models.Book)
 			dto.Editions = editions
 		}
 	}
+	if h.calibreAssets != nil && len(dto.Editions) > 0 {
+		formats, err := h.calibreAssets.ListSplitDownloadFormats(ctx, book.ID)
+		if err != nil {
+			h.logger.WarnContext(ctx, "reading split Calibre downloads", "bookID", book.ID, "error", err)
+		} else if formats != nil {
+			dto.CalibreDownloadFormats = &formats
+		}
+	}
+
 	return dto
 }
 

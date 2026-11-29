@@ -7,6 +7,8 @@ import type {
   BootstrapAdminRequest,
   BootstrapAdminResponse,
   CalibreCopyRepairResponse,
+  CalibreCopySplitRequest,
+  CalibreCopySplitResponse,
   CollectionBookResponse,
   CollectionResponse,
   CreateCollectionRequest,
@@ -326,13 +328,32 @@ export function listBookEPUBAssets(
 }
 
 export function inspectCalibreCopyRepair(
-  query: { bookId: number },
+  query: { bookId: number; mappingId?: number },
   options: ApiClientOptions = {},
 ): Promise<CalibreCopyRepairResponse> {
   return requestJson<CalibreCopyRepairResponse>(
     "GET",
-    withQuery("/api/calibre/copy-repair", { bookId: query.bookId }),
+    withQuery("/api/calibre/copy-repair", {
+      bookId: query.bookId,
+      mappingId: query.mappingId,
+    }),
     options,
+  );
+}
+
+export function applyCalibreCopySplit(
+  body: CalibreCopySplitRequest,
+  query: { bookId: number; mappingId: number },
+  options: ApiClientOptions = {},
+): Promise<CalibreCopySplitResponse> {
+  return requestJson<CalibreCopySplitResponse>(
+    "PUT",
+    withQuery("/api/calibre/copy-repair", {
+      bookId: query.bookId,
+      mappingId: query.mappingId,
+    }),
+    options,
+    body,
   );
 }
 

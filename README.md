@@ -37,6 +37,12 @@ Book Detail. Library administrators can see each registered copy's source
 ID, UUID, publication date, ISBNs, and available formats. When the
 source is missing, its identity changed, or the edition evidence is
 ambiguous, the dialog marks the copy for manual review.
+When the copies have distinct edition evidence, choose **Preview split**
+to see the affected editions and downloads. Confirm to create a separate
+book for the selected copy. Reader reviews, reading status, catalog
+edits, and published uploads stay on the original book.
+If the preview cannot verify the linked downloads, have an instance
+administrator sync the Calibre registration and try again.
 
 For a legacy book whose cover moved before Lit Ledger began tracking the source, see [recover a moved Calibre cover](docs/recover-calibre-cover.md).
 

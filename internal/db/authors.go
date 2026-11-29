@@ -20,6 +20,10 @@ func NewAuthorRepository(db *DB) *AuthorRepository {
 
 // Create inserts a new author and returns its ID.
 func (r *AuthorRepository) Create(ctx context.Context, author *models.Author) (int64, error) {
+	return r.create(ctx, r.db.Writer(), author)
+}
+
+func (r *AuthorRepository) create(ctx context.Context, queryer editionQueryer, author *models.Author) (int64, error) {
 	query := r.db.Dialect().RewritePlaceholders(`
 		INSERT INTO authors (name, sort_name, bio, external_ids)
 		VALUES (?, ?, ?, ?)
@@ -27,7 +31,7 @@ func (r *AuthorRepository) Create(ctx context.Context, author *models.Author) (i
 
 	var id int64
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; author fields are still bound as parameters
-	err := r.db.Writer().QueryRowContext(ctx,
+	err := queryer.QueryRowContext(ctx,
 		query,
 		author.Name,
 		nullString(author.SortName),
@@ -155,6 +159,10 @@ func (r *AuthorRepository) List(ctx context.Context, limit, offset int) ([]model
 
 // GetByName retrieves a single author by exact name match, or ErrNotFound if none exists.
 func (r *AuthorRepository) GetByName(ctx context.Context, name string) (*models.Author, error) {
+	return r.getByName(ctx, r.db.Reader(), name)
+}
+
+func (r *AuthorRepository) getByName(ctx context.Context, queryer editionQueryer, name string) (*models.Author, error) {
 	var a models.Author
 	var sortName, bio, externalIDs sql.NullString
 
@@ -163,7 +171,7 @@ func (r *AuthorRepository) GetByName(ctx context.Context, name string) (*models.
 		FROM authors WHERE name = ?`)
 
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; name is still bound as a parameter
-	err := r.db.Reader().QueryRowContext(ctx, query, name).Scan(
+	err := queryer.QueryRowContext(ctx, query, name).Scan(
 		&a.ID, &a.Name, &sortName, &bio, &externalIDs,
 	)
 	if err == sql.ErrNoRows {

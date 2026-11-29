@@ -1,7 +1,11 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { Link } from "react-router-dom";
 import type { CalibreCopyEvidence } from "@lit-ledger/domain";
 import { inspectCalibreCopyRepair } from "@/lib/api";
+import CalibreCopySplitPanel from "@/components/CalibreCopySplitPanel";
 import DataErrorState from "@/components/DataErrorState";
+import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -27,11 +31,25 @@ export default function CalibreCopyEvidenceCard({
   bookId,
   scopeId,
   authorizationSignal,
+  onOpenSeparateBook,
 }: {
   bookId: number;
   scopeId: number;
   authorizationSignal: AbortSignal;
+  onOpenSeparateBook: () => void;
 }) {
+  const queryClient = useQueryClient();
+  const [selection, setSelection] = useState<{
+    bookId: number;
+    mappingId: number;
+    calibreBookId: number;
+  }>();
+  const [created, setCreated] = useState<{
+    originalId: number;
+    newId: number;
+  }>();
+  const selectedCopy = selection?.bookId === bookId ? selection : undefined;
+  const newBookId = created?.originalId === bookId ? created.newId : undefined;
   const query = useQuery({
     queryKey: ["calibre-copy-evidence", scopeId, bookId],
     queryFn: ({ signal }) =>
@@ -52,6 +70,16 @@ export default function CalibreCopyEvidenceCard({
         <CardTitle className="text-lg">Calibre copies</CardTitle>
       </CardHeader>
       <CardContent aria-busy={checking}>
+        {newBookId != null && (
+          <div role="status" className="mb-4 flex flex-wrap items-center gap-2">
+            <span>The Calibre copy now has its own book.</span>
+            <Button asChild variant="outline" size="sm">
+              <Link to={`/books/${newBookId}`} onClick={onOpenSeparateBook}>
+                Open separate book
+              </Link>
+            </Button>
+          </div>
+        )}
         {paused ? (
           <DataErrorState message="Reconnect to check Calibre copies." />
         ) : checking ? (
@@ -97,9 +125,56 @@ export default function CalibreCopyEvidenceCard({
                       (copy.evidenceStatus === "verified" ? "None" : "Unknown")}
                   </dd>
                 </dl>
+                {copy.editionEvidence === "distinct" && !selectedCopy ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    aria-label={`Preview split for Calibre source ${copy.calibreBookId}`}
+                    onClick={() =>
+                      setSelection({
+                        bookId,
+                        mappingId: copy.mappingId,
+                        calibreBookId: copy.calibreBookId,
+                      })
+                    }
+                  >
+                    Preview split
+                  </Button>
+                ) : null}
               </li>
             ))}
           </ul>
+        )}
+        {selectedCopy && (
+          <CalibreCopySplitPanel
+            key={selectedCopy.mappingId}
+            bookId={bookId}
+            scopeId={scopeId}
+            mappingId={selectedCopy.mappingId}
+            calibreBookId={selectedCopy.calibreBookId}
+            authorizationSignal={authorizationSignal}
+            evidenceRevision={query.dataUpdatedAt}
+            canConfirm={
+              !paused &&
+              !checking &&
+              !query.isError &&
+              copies.some(
+                (copy) =>
+                  copy.mappingId === selectedCopy.mappingId &&
+                  copy.editionEvidence === "distinct",
+              )
+            }
+            onCancel={() => setSelection(undefined)}
+            onSplit={(newId) => {
+              setCreated({ originalId: bookId, newId });
+              setSelection(undefined);
+              void queryClient.invalidateQueries({ queryKey: ["books"] });
+              void queryClient.invalidateQueries({
+                queryKey: ["calibre-copy-evidence", scopeId, bookId],
+              });
+            }}
+          />
         )}
       </CardContent>
     </Card>

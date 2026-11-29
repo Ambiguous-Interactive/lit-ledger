@@ -1667,6 +1667,11 @@ paths:
           schema:
             type: integer
             minimum: 1
+        - name: mappingId
+          in: query
+          schema:
+            type: integer
+            minimum: 1
       responses:
         "200":
           description: Current source rows and edition evidence for a catalog book.
@@ -1680,6 +1685,49 @@ paths:
           description: The caller does not administer the book's library.
         "404":
           description: The book is absent or outside the caller's visible libraries.
+        "409":
+          description: The selected source needs manual review or its evidence has changed.
+    put:
+      operationId: applyCalibreCopySplit
+      summary: Move one verified Calibre copy to its own catalog book.
+      tags:
+        - calibre
+      parameters:
+        - name: bookId
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - name: mappingId
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CalibreCopySplitRequest"
+      responses:
+        "200":
+          description: The new catalog book, including on retry with the same confirmed proposal.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CalibreCopySplitResponse"
+        "400":
+          description: A required input is invalid.
+        "401":
+          description: Authentication required.
+        "403":
+          description: The caller does not administer the book's library.
+        "404":
+          description: The book is absent or outside the caller's visible libraries.
+        "409":
+          description: The proposal cannot be applied with the current source evidence.
 components:
   schemas:
     CalibreCopyRepairResponse:
@@ -1698,6 +1746,56 @@ components:
               type: array
               items:
                 $ref: "#/components/schemas/CalibreCopyEvidence"
+            proposal:
+              $ref: "#/components/schemas/CalibreCopySplitProposal"
+    CalibreCopySplitProposal:
+      type: object
+      additionalProperties: false
+      required: [token, mappingId, editions]
+      properties:
+        token:
+          type: string
+        mappingId:
+          type: integer
+        editions:
+          type: array
+          items:
+            $ref: "#/components/schemas/CalibreCopySplitEditionEffect"
+    CalibreCopySplitEditionEffect:
+      type: object
+      additionalProperties: false
+      required: [editionId, movedFormats, retainedFormats]
+      properties:
+        editionId:
+          type: integer
+        movedFormats:
+          type: array
+          items:
+            type: string
+        retainedFormats:
+          type: array
+          items:
+            type: string
+    CalibreCopySplitRequest:
+      type: object
+      additionalProperties: false
+      required: [token]
+      properties:
+        token:
+          type: string
+          minLength: 1
+    CalibreCopySplitResponse:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: object
+          additionalProperties: false
+          required: [bookId]
+          properties:
+            bookId:
+              type: integer
     CalibreCopyEvidence:
       type: object
       additionalProperties: false

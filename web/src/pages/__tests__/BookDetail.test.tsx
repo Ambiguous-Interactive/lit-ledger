@@ -1195,6 +1195,50 @@ describe("BookDetail", () => {
   });
 
   it.each([
+    { name: "retained book", available: ["epub"] },
+    { name: "separate book", available: ["epub", "pdf"] },
+  ])(
+    "shows only available Calibre downloads on the $name after a split",
+    async ({ available }) => {
+      server.use(
+        http.get("/api/books/:id", () =>
+          HttpResponse.json(
+            bookResponse({
+              calibreDownloadFormats: available,
+              editions: ["epub", "pdf", "mobi"].map((format, index) => ({
+                id: index + 1,
+                bookId: 1,
+                sourceId: "calibre",
+                isPhysical: false,
+                format,
+              })),
+            }),
+          ),
+        ),
+      );
+      renderWithProviders(<BookDetail />, {
+        initialEntries: ["/books/1"],
+        routePath: "/books/:id",
+      });
+
+      expect(
+        await screen.findByRole("button", { name: "Download epub" }),
+      ).toBeInTheDocument();
+      expect(screen.getByTestId("edition-row-2")).toBeInTheDocument();
+      expect(screen.getByTestId("edition-row-3")).toBeInTheDocument();
+      const pdf = screen.queryByRole("button", { name: "Download pdf" });
+      if (available.includes("pdf")) {
+        expect(pdf).toBeInTheDocument();
+      } else {
+        expect(pdf).not.toBeInTheDocument();
+      }
+      expect(
+        screen.queryByRole("button", { name: "Download mobi" }),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it.each([
     { name: "a Calibre-sourced book", overrides: {} },
     {
       name: "a LibraryThing book with a Calibre edition",

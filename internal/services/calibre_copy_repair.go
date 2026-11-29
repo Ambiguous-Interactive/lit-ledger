@@ -14,8 +14,9 @@ import (
 
 // CalibreCopyRepairPreview lists the source evidence for a book's Calibre copies.
 type CalibreCopyRepairPreview struct {
-	BookID int64                 `json:"bookId"`
-	Copies []CalibreCopyEvidence `json:"copies"`
+	BookID   int64                     `json:"bookId"`
+	Copies   []CalibreCopyEvidence     `json:"copies"`
+	Proposal *CalibreCopySplitProposal `json:"proposal,omitempty"`
 }
 
 // CalibreCopyEvidence describes one registered Calibre copy without exposing paths.
@@ -41,9 +42,17 @@ const (
 
 // GetCopyRepairPreviewForPrincipal reads live Calibre evidence for an administrator of the book's owning library.
 func (s *CalibreSyncService) GetCopyRepairPreviewForPrincipal(ctx context.Context, principal *AuthPrincipal, bookID int64) (CalibreCopyRepairPreview, error) {
-	userID, unrestricted, err := catalogScopeForPrincipal(principal)
+	book, err := s.getCalibreRepairBookForPrincipal(ctx, principal, bookID)
 	if err != nil {
 		return CalibreCopyRepairPreview{}, err
+	}
+	return s.inspectCalibreRepair(ctx, book)
+}
+
+func (s *CalibreSyncService) getCalibreRepairBookForPrincipal(ctx context.Context, principal *AuthPrincipal, bookID int64) (*models.Book, error) {
+	userID, unrestricted, err := catalogScopeForPrincipal(principal)
+	if err != nil {
+		return nil, err
 	}
 	load := s.bookRepo.GetByID
 	if !unrestricted {
@@ -53,16 +62,20 @@ func (s *CalibreSyncService) GetCopyRepairPreviewForPrincipal(ctx context.Contex
 	}
 	book, err := load(ctx, bookID)
 	if err != nil {
-		return CalibreCopyRepairPreview{}, err
+		return nil, err
 	}
 	if !principal.IsLibraryAdminOf(book.LibraryID) {
-		return CalibreCopyRepairPreview{}, ErrForbidden
+		return nil, ErrForbidden
 	}
-	sources, err := s.calibreRepo.ListCopyRepairSources(ctx, book.LibraryID, bookID)
+	return book, nil
+}
+
+func (s *CalibreSyncService) inspectCalibreRepair(ctx context.Context, book *models.Book) (CalibreCopyRepairPreview, error) {
+	sources, err := s.calibreRepo.ListCopyRepairSources(ctx, book.LibraryID, book.ID)
 	if err != nil {
 		return CalibreCopyRepairPreview{}, err
 	}
-	preview := CalibreCopyRepairPreview{BookID: bookID, Copies: make([]CalibreCopyEvidence, 0, len(sources))}
+	preview := CalibreCopyRepairPreview{BookID: book.ID, Copies: make([]CalibreCopyEvidence, 0, len(sources))}
 	for _, source := range sources {
 		if err := ctx.Err(); err != nil {
 			return CalibreCopyRepairPreview{}, err
@@ -103,12 +116,7 @@ func (s *CalibreSyncService) inspectCalibreCopy(ctx context.Context, source db.C
 
 	evidence.EvidenceStatus = calibreEvidenceVerified
 	evidence.Title = copy.Title
-	if !copy.PubDate.IsZero() {
-		date := copy.PubDate.Format(time.DateOnly)
-		if calibreImportPublicationYear(date) > 0 {
-			evidence.PublicationDate = date
-		}
-	}
+	evidence.PublicationDate = copyRepairPublicationDate(copy.PubDate)
 	evidence.ISBNs = append(evidence.ISBNs, copy.ISBNs...)
 	slices.Sort(evidence.ISBNs)
 	evidence.ISBNs = slices.Compact(evidence.ISBNs)
@@ -140,6 +148,16 @@ func (s *CalibreSyncService) inspectCalibreCopy(ctx context.Context, source db.C
 	slices.Sort(evidence.Formats)
 	evidence.Formats = slices.Compact(evidence.Formats)
 	return evidence
+}
+
+func copyRepairPublicationDate(pubDate time.Time) string {
+	if !pubDate.IsZero() {
+		date := pubDate.Format(time.DateOnly)
+		if calibreImportPublicationYear(date) > 0 {
+			return date
+		}
+	}
+	return ""
 }
 
 func calibreCopyEditionEvidence(copies []CalibreCopyEvidence, index int) string {

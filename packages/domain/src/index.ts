@@ -434,10 +434,31 @@ export interface CalibreCopyEvidence {
   editionEvidence: "single" | "ambiguous" | "distinct" | "sameEdition";
 }
 
+export interface CalibreCopySplitEditionEffect {
+  editionId: number;
+  movedFormats: string[];
+  retainedFormats: string[];
+}
+
+export interface CalibreCopySplitProposal {
+  token: string;
+  mappingId: number;
+  editions: CalibreCopySplitEditionEffect[];
+}
+
+export interface CalibreCopySplitRequest {
+  token: string;
+}
+
+export interface CalibreCopySplitResponse {
+  data: { bookId: number };
+}
+
 export interface CalibreCopyRepairResponse {
   data: {
     bookId: number;
     copies: CalibreCopyEvidence[];
+    proposal?: CalibreCopySplitProposal;
   };
 }
 

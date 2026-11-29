@@ -553,5 +553,14 @@ func (r *CalibreRepository) ListMediaLocations(ctx context.Context, bookID int64
 	if format != "" && recordedAssets {
 		fallback = attributableLegacy
 	}
+	if format != "" && !managed && legacyPath != "" {
+		// A removed split source must not be reconstructed from its saved
+		// summary path in whichever Calibre registration is active.
+		query = r.rewrite(`SELECT EXISTS (SELECT 1 FROM books WHERE id = ? AND calibre_split_participant = 1)`)
+		//#nosec G701 -- the book ID is bound
+		if err := r.db.Reader().QueryRowContext(ctx, query, bookID).Scan(&managed); err != nil {
+			return nil, false, fmt.Errorf("reading Calibre split participant: %w", err)
+		}
+	}
 	return append(locations, fallback...), managed, nil
 }

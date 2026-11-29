@@ -87,6 +87,7 @@ type routeAuthKey struct {
 // route is left in an instance-admin-only fallback bucket.
 var libraryAdminScopedRoutes = map[routeAuthKey]struct{}{
 	{Method: http.MethodGet, Path: "/api/calibre/copy-repair"}:            {},
+	{Method: http.MethodPut, Path: "/api/calibre/copy-repair"}:            {},
 	{Method: http.MethodPost, Path: "/api/auth/invitations"}:              {},
 	{Method: http.MethodPost, Path: "/api/auth/invitations/oidc"}:         {},
 	{Method: http.MethodGet, Path: "/api/source-configs"}:                 {},
@@ -132,6 +133,7 @@ var libraryAdminScopedRoutes = map[routeAuthKey]struct{}{
 // handler); all others require an instance admin.
 var adminScopedRoutes = map[routeAuthKey]struct{}{
 	{Method: http.MethodGet, Path: "/api/calibre/copy-repair"}:                           {},
+	{Method: http.MethodPut, Path: "/api/calibre/copy-repair"}:                           {},
 	{Method: http.MethodGet, Path: "/api/audit/events"}:                                  {},
 	{Method: http.MethodGet, Path: "/api/auth/invitations"}:                              {},
 	{Method: http.MethodPost, Path: "/api/auth/invitations"}:                             {},

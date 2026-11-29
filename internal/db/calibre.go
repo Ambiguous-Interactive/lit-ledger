@@ -1325,7 +1325,9 @@ func (r *CalibreRepository) FindCalibreFileMatch(ctx context.Context, ownerLibra
 		FROM observations o JOIN calibre_book_presence p ON p.id = o.id
 		JOIN calibre_sync_log s ON s.id = p.sync_log_id AND s.library_id = p.library_id
 		JOIN calibre_libraries l ON l.id = p.library_id
-		JOIN books b ON b.id = p.book_id AND b.library_id = l.owner_library_id
+		LEFT JOIN calibre_copy_split_presence repair ON repair.presence_id = p.id
+		JOIN books b ON b.id = ` + effectiveCalibrePresenceBookSQL + `
+			AND b.library_id = l.owner_library_id
 		WHERE b.library_id = ? AND s.status = 'completed'
 		UNION ALL
 		SELECT id FROM books WHERE work_key = ? AND library_id = ?

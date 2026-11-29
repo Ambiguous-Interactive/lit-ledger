@@ -791,7 +791,10 @@ function BookDetail() {
                   !ed.isPhysical &&
                   !!ed.format &&
                   legacyEditionFormats.has(ed.format) &&
-                  (ed.format !== "epub" || ed.sourceId === "calibre");
+                  (ed.format !== "epub" || ed.sourceId === "calibre") &&
+                  (ed.sourceId !== "calibre" ||
+                    book.calibreDownloadFormats == null ||
+                    book.calibreDownloadFormats.includes(ed.format));
                 const epubCopies = isEPUBEdition(ed)
                   ? epubCopiesByEdition.get(ed.id)
                   : undefined;

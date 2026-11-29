@@ -20,6 +20,10 @@ func NewTagRepository(db *DB) *TagRepository {
 
 // Create inserts a new tag and returns its ID.
 func (r *TagRepository) Create(ctx context.Context, tag *models.Tag) (int64, error) {
+	return r.create(ctx, r.db.Writer(), tag)
+}
+
+func (r *TagRepository) create(ctx context.Context, queryer editionQueryer, tag *models.Tag) (int64, error) {
 	query := r.db.Dialect().RewritePlaceholders(`
 		INSERT INTO tags (name, color)
 		VALUES (?, ?)
@@ -27,7 +31,7 @@ func (r *TagRepository) Create(ctx context.Context, tag *models.Tag) (int64, err
 
 	var id int64
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; tag fields are still bound as parameters
-	err := r.db.Writer().QueryRowContext(ctx,
+	err := queryer.QueryRowContext(ctx,
 		query,
 		tag.Name,
 		nullString(tag.Color),
@@ -108,11 +112,15 @@ func (r *TagRepository) ListByIDs(ctx context.Context, ids []int64) ([]models.Ta
 
 // GetByName retrieves a tag by its exact name. Returns ErrNotFound if no match.
 func (r *TagRepository) GetByName(ctx context.Context, name string) (*models.Tag, error) {
+	return r.getByName(ctx, r.db.Reader(), name)
+}
+
+func (r *TagRepository) getByName(ctx context.Context, queryer editionQueryer, name string) (*models.Tag, error) {
 	var tag models.Tag
 	var color sql.NullString
 	query := r.db.Dialect().RewritePlaceholders("SELECT id, name, color FROM tags WHERE name = ?")
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; name is still bound as a parameter
-	err := r.db.Reader().QueryRowContext(ctx, query, name).Scan(
+	err := queryer.QueryRowContext(ctx, query, name).Scan(
 		&tag.ID, &tag.Name, &color,
 	)
 	if err == sql.ErrNoRows {

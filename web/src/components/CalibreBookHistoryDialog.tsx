@@ -175,9 +175,11 @@ export function CalibreBookHistoryDialog({
 
             {enabled && canReviewCopies && (
               <CalibreCopyEvidenceCard
+                key={`${authorizationScope.id}:${bookId}`}
                 bookId={bookId}
                 scopeId={authorizationScope.id}
                 authorizationSignal={authorizationScope.signal}
+                onOpenSeparateBook={() => onOpenChange(false)}
               />
             )}
 

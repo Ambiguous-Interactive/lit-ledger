@@ -30,43 +30,7 @@ func TestCalibreCopyRepairPreview(t *testing.T) {
 	seedCalibreMembership(t, database, otherOwnerID, contributor.UserID, models.InvitationRoleLibraryAdmin)
 	seedCalibreMembership(t, database, otherOwnerID, outsider.UserID, models.InvitationRoleLibraryAdmin)
 
-	root := t.TempDir()
-	source, err := sql.Open(db.DriverName(), filepath.Join(root, "metadata.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = source.Close() })
-	if _, err := source.ExecContext(ctx, `
-		CREATE TABLE books (
-			id INTEGER PRIMARY KEY, title TEXT, sort TEXT, timestamp TEXT, pubdate TEXT,
-			series_index REAL, author_sort TEXT, path TEXT, has_cover INTEGER,
-			last_modified TEXT, uuid TEXT
-		);
-		CREATE TABLE comments (book INTEGER, text TEXT);
-		CREATE TABLE identifiers (book INTEGER, type TEXT, val TEXT);
-		CREATE TABLE data (id INTEGER PRIMARY KEY, book INTEGER, format TEXT, name TEXT, uncompressed_size INTEGER);
-		INSERT INTO books (id, title, author_sort, pubdate, path, uuid) VALUES
-			(1, 'Ender''s Game', 'Card, Orson Scott', '1977-08-01', 'short', 'short-uuid'),
-			(2, 'Ender''s Game', 'Card, Orson Scott', '1985-01-15', 'novel', 'novel-uuid');
-		INSERT INTO identifiers (book, type, val) VALUES (2, 'isbn', '9780312932084');
-		INSERT INTO data (book, format, name, uncompressed_size) VALUES
-			(1, 'EPUB', 'short', 20), (2, 'EPUB', 'novel', 90),
-			(2, 'PDF', 'empty', 0), (2, 'MOBI', 'missing', 30);
-	`); err != nil {
-		t.Fatal(err)
-	}
-
-	for _, name := range []string{"short", "novel"} {
-		if err := os.Mkdir(filepath.Join(root, name), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(root, name, name+".epub"), []byte(name), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(root, "novel", "empty.pdf"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	root, source := seedCalibreRepairMetadata(t)
 
 	repo := db.NewCalibreRepository(database)
 	registration := &models.CalibreLibrary{OwnerLibraryID: ownerID, Name: "Fiction in Calibre", LibraryPath: root, IsActive: true}
@@ -220,4 +184,54 @@ func TestCalibreCopyRepairPreview(t *testing.T) {
 			t.Fatalf("preview after source ID reuse = %+v", copies)
 		}
 	})
+}
+
+func seedCalibreRepairMetadata(t *testing.T) (string, *sql.DB) {
+	t.Helper()
+	ctx := t.Context()
+	root := t.TempDir()
+	source, err := sql.Open(db.DriverName(), filepath.Join(root, "metadata.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = source.Close() })
+	if _, err := source.ExecContext(ctx, `
+		CREATE TABLE books (
+			id INTEGER PRIMARY KEY, title TEXT, sort TEXT, timestamp TEXT, pubdate TEXT,
+			series_index REAL, author_sort TEXT, path TEXT, has_cover INTEGER,
+			last_modified TEXT, uuid TEXT
+		);
+		CREATE TABLE comments (book INTEGER, text TEXT);
+		CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT, sort TEXT, link TEXT);
+		CREATE TABLE books_authors_link (book INTEGER, author INTEGER);
+		CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT);
+		CREATE TABLE books_tags_link (book INTEGER, tag INTEGER);
+		INSERT INTO authors (id, name, sort) VALUES (1, 'Orson Scott Card', 'Card, Orson Scott');
+		INSERT INTO books_authors_link (book, author) VALUES (1, 1), (2, 1);
+		CREATE TABLE identifiers (book INTEGER, type TEXT, val TEXT);
+		CREATE TABLE data (id INTEGER PRIMARY KEY, book INTEGER, format TEXT, name TEXT, uncompressed_size INTEGER);
+		INSERT INTO books (id, title, author_sort, pubdate, path, uuid) VALUES
+			(1, 'Ender''s Game', 'Card, Orson Scott', '1977-08-01', 'short', 'short-uuid'),
+			(2, 'Ender''s Game', 'Card, Orson Scott', '1985-01-15', 'novel', 'novel-uuid');
+		INSERT INTO identifiers (book, type, val) VALUES (2, 'isbn', '9780312932084');
+		INSERT INTO data (book, format, name, uncompressed_size) VALUES
+			(1, 'EPUB', 'short', 5), (2, 'EPUB', 'novel', 5),
+			(2, 'PDF', 'empty', 0), (2, 'MOBI', 'missing', 30);
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{"short", "novel"} {
+		if err := os.Mkdir(filepath.Join(root, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, name, name+".epub"), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "novel", "empty.pdf"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	return root, source
 }

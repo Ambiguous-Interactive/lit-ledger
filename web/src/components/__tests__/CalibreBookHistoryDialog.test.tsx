@@ -259,6 +259,155 @@ describe("CalibreBookHistoryDialog", () => {
     },
   );
 
+  it("previews the selected copy and splits it only after confirmation", async () => {
+    const bookId = 42;
+    seedHandlers(bookId);
+    const copy = {
+      mappingId: 12,
+      calibreLibraryId: 3,
+      calibreBookId: 2,
+      libraryName: "Fiction in Calibre",
+      sourceUuid: "novel-uuid",
+      title: "Ender's Game",
+      publicationDate: "1985-01-15",
+      isbns: ["9780312932084"],
+      formats: ["epub"],
+      evidenceStatus: "verified",
+      editionEvidence: "distinct",
+    };
+    const applied: unknown[] = [];
+    let holdList = false;
+    let listRefreshing = false;
+    let resumeList = () => {};
+    const deferredList = new Promise<void>((resolve) => {
+      resumeList = resolve;
+    });
+    server.use(
+      http.get("/api/calibre/copy-repair", async ({ request }) => {
+        const query = new URL(request.url).searchParams;
+        expect(query.get("bookId")).toBe("42");
+        if (query.get("mappingId") === "12") {
+          return HttpResponse.json({
+            data: {
+              bookId,
+              copies: [copy],
+              proposal: {
+                token: "confirmed-proposal",
+                mappingId: 12,
+                editions: [
+                  {
+                    editionId: 8,
+                    movedFormats: ["epub"],
+                    retainedFormats: ["epub"],
+                  },
+                  { editionId: 9, movedFormats: ["pdf"], retainedFormats: [] },
+                ],
+              },
+            },
+          });
+        }
+        if (holdList) {
+          listRefreshing = true;
+          await deferredList;
+        }
+        return HttpResponse.json({
+          data: { bookId, copies: applied.length < 2 ? [copy] : [] },
+        });
+      }),
+      http.put("/api/calibre/copy-repair", async ({ request }) => {
+        const query = new URL(request.url).searchParams;
+        expect(query.get("bookId")).toBe("42");
+        expect(query.get("mappingId")).toBe("12");
+        expect(request.headers.get("Authorization")).toMatch(/^Bearer /);
+        applied.push(await request.json());
+        if (applied.length === 1) {
+          return HttpResponse.json(
+            { error: { message: "Unavailable" } },
+            { status: 503 },
+          );
+        }
+        return HttpResponse.json({ data: { bookId: 71 } });
+      }),
+    );
+    const user = userEvent.setup();
+    const { queryClient } = renderWithProviders(
+      <CalibreBookHistoryDialog bookId={bookId} open onOpenChange={() => {}} />,
+    );
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Preview split for Calibre source 2",
+      }),
+    );
+    const epubEffect = (await screen.findByText("Edition 8")).closest("li");
+    const pdfEffect = screen.getByText("Edition 9").closest("li");
+    if (!epubEffect || !pdfEffect)
+      throw new Error("Expected both edition previews");
+    expect(
+      within(epubEffect).getByText("Calibre downloads to move EPUB"),
+    ).toBeInTheDocument();
+    expect(
+      within(epubEffect).getByText("Calibre downloads to keep EPUB"),
+    ).toBeInTheDocument();
+    expect(
+      within(pdfEffect).getByText("Calibre downloads to move PDF"),
+    ).toBeInTheDocument();
+    expect(
+      within(pdfEffect).getByText("Calibre downloads to keep None"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Reading history, curator edits, and published uploads will stay on the original book.",
+      ),
+    ).toBeInTheDocument();
+    expect(applied).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(
+      screen.queryByRole("button", { name: "Confirm split" }),
+    ).not.toBeInTheDocument();
+    expect(applied).toEqual([]);
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Preview split for Calibre source 2",
+      }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Confirm split" }),
+    );
+    expect(
+      await screen.findByText(
+        "The split could not be confirmed. You can retry the same split.",
+      ),
+    ).toBeInTheDocument();
+
+    holdList = true;
+    act(() => {
+      void queryClient.invalidateQueries({
+        queryKey: ["calibre-copy-evidence"],
+      });
+    });
+    try {
+      await waitFor(() => expect(listRefreshing).toBe(true));
+      expect(
+        screen.queryByText("Distinct edition evidence"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Confirm split" }),
+      ).toBeDisabled();
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      expect(
+        await screen.findByRole("link", { name: "Open separate book" }),
+      ).toHaveAttribute("href", "/books/71");
+    } finally {
+      resumeList();
+    }
+    expect(applied).toEqual([
+      { token: "confirmed-proposal" },
+      { token: "confirmed-proposal" },
+    ]);
+  });
+
   it("keeps source copy inspection hidden from a reader", async () => {
     const bookId = 42;
     seedHandlers(bookId);

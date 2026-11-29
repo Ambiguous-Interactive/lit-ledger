@@ -111,6 +111,14 @@ func handleError(c *echo.Context, err error) error {
 				Message: "single sign-on temporarily unavailable",
 			},
 		})
+	case errors.Is(err, db.ErrCalibreCopySplitISBN):
+		return c.JSON(http.StatusConflict, ErrorResponse{Error: ErrorDetail{
+			Code: http.StatusConflict, Message: "This source matches the original catalog ISBN. Keep this source on the original book or correct its catalog ISBN before splitting.",
+		}})
+	case errors.Is(err, db.ErrCalibreCopySplitChanged):
+		return c.JSON(http.StatusConflict, ErrorResponse{Error: ErrorDetail{
+			Code: http.StatusConflict, Message: "Calibre copy evidence changed. Review the preview again.",
+		}})
 	case errors.Is(err, services.ErrSyncAlreadyRunning):
 		// Sentinel error authored in-house; its text is intentionally
 		// client-safe.
