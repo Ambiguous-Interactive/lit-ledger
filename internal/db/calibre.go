@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -20,6 +21,8 @@ import (
 // write file_hash validate against it before issuing SQL so a bad value
 // surfaces as a repo-level error rather than a driver-level constraint error.
 var sha256HexPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+const emptyCalibreFileHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
 // IsCanonicalSHA256Hex reports whether s is a 64-character lowercase-hex
 // SHA-256 digest as accepted by the file_hash triggers. It is exported for
@@ -56,9 +59,6 @@ func (r *CalibreRepository) libraryIDsAggregateExpr() string {
 	return "json_group_array(DISTINCT library_id)"
 }
 
-// insertCalibreBookPresenceSQL is the single source of truth for inserting a
-// calibre_book_presence row, shared by the single-row and bulk-prepared insert
-// paths so the column order and RETURNING clause cannot drift between them.
 const insertCalibreBookPresenceSQL = `INSERT INTO calibre_book_presence
 	    (sync_log_id, library_id, calibre_book_id, book_id, file_hash, observed_at)
 	 VALUES (?, ?, ?, ?, ?, ?)
@@ -744,40 +744,7 @@ func (r *CalibreRepository) DeleteBookMapping(ctx context.Context, id int64) err
 // (sync_log_id, library_id, calibre_book_id) will reject duplicates with a
 // wrapped constraint error rather than silently replacing.
 func (r *CalibreRepository) CreateBookPresence(ctx context.Context, presence *models.CalibreBookPresence) error {
-	if presence == nil {
-		return fmt.Errorf("calibre repo: create presence: nil presence")
-	}
-	if presence.ObservedAt.Time.IsZero() {
-		presence.ObservedAt = models.Now()
-	}
-	if presence.FileHash != nil && !IsCanonicalSHA256Hex(*presence.FileHash) {
-		return fmt.Errorf("calibre repo: create presence: file_hash must be 64 lowercase hex characters")
-	}
-
-	var bookID sql.NullInt64
-	if presence.BookID != nil {
-		bookID = sql.NullInt64{Int64: *presence.BookID, Valid: true}
-	}
-	var fileHash sql.NullString
-	if presence.FileHash != nil {
-		fileHash = sql.NullString{String: *presence.FileHash, Valid: true}
-	}
-
-	query := r.rewrite(insertCalibreBookPresenceSQL)
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; presence fields are still bound as parameters
-	err := r.db.Writer().QueryRowContext(ctx,
-		query,
-		presence.SyncLogID,
-		presence.LibraryID,
-		presence.CalibreBookID,
-		bookID,
-		fileHash,
-		presence.ObservedAt,
-	).Scan(&presence.ID)
-	if err != nil {
-		return fmt.Errorf("inserting calibre book presence: %w", err)
-	}
-	return nil
+	return r.BulkCreateBookPresence(ctx, []*models.CalibreBookPresence{presence})
 }
 
 // BulkCreateBookPresence inserts many presence rows inside a single write
@@ -794,6 +761,9 @@ func (r *CalibreRepository) BulkCreateBookPresence(ctx context.Context, presence
 		if p.FileHash != nil && !IsCanonicalSHA256Hex(*p.FileHash) {
 			return fmt.Errorf("calibre repo: bulk create presence: entry %d file_hash must be 64 lowercase hex characters", i)
 		}
+		if len(p.AdditionalFileHashes) > 0 && (p.BookID == nil || p.FileHash == nil) {
+			return fmt.Errorf("calibre repo: bulk create presence: entry %d format hashes require a book and representative hash", i)
+		}
 	}
 
 	tx, err := r.db.Writer().BeginTx(ctx, nil)
@@ -809,6 +779,7 @@ func (r *CalibreRepository) BulkCreateBookPresence(ctx context.Context, presence
 		return fmt.Errorf("prepare bulk presence insert: %w", err)
 	}
 	defer stmt.Close()
+	insertFormat := r.rewrite(`INSERT INTO calibre_book_presence_formats (presence_id, file_hash) VALUES (?, ?)`)
 
 	for i, p := range presences {
 		if p.ObservedAt.Time.IsZero() {
@@ -828,6 +799,12 @@ func (r *CalibreRepository) BulkCreateBookPresence(ctx context.Context, presence
 		).Scan(&p.ID)
 		if err != nil {
 			return fmt.Errorf("bulk presence insert entry %d: %w", i, err)
+		}
+		for _, hash := range p.AdditionalFileHashes {
+			//#nosec G701 -- presence ID and hash are bound parameters
+			if _, err := tx.ExecContext(ctx, insertFormat, p.ID, hash); err != nil {
+				return fmt.Errorf("recording format hash for presence entry %d: %w", i, err)
+			}
 		}
 	}
 
@@ -1258,32 +1235,55 @@ func (r *CalibreRepository) ListTombstonesForBook(ctx context.Context, bookID in
 	return out, nil
 }
 
-// FindUnambiguousBookIDByCompletedFileHash returns the catalog book for an
-// exact file previously observed by a completed Calibre sync in this owner
-// library. Missing or conflicting observations return ErrNotFound.
-func (r *CalibreRepository) FindUnambiguousBookIDByCompletedFileHash(ctx context.Context, ownerLibraryID int64, hash string) (int64, error) {
+// FindCalibreFileMatch returns the single catalog book identified by the exact
+// files in this owner library. A miss returns a zero ID. Evidence pointing to
+// different books is reported separately so callers cannot reserve a file key.
+func (r *CalibreRepository) FindCalibreFileMatch(ctx context.Context, ownerLibraryID int64, representative string, additional []string) (int64, bool, error) {
 	if err := requirePositiveLibraryID("Calibre file hash lookup", ownerLibraryID); err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	query := r.rewrite(`SELECT MIN(book_id), MAX(book_id) FROM (
-		SELECT DISTINCT b.id AS book_id
-		FROM calibre_book_presence p
+	if representative == "" || representative == emptyCalibreFileHash {
+		return 0, false, nil
+	}
+	hashes := append([]string{representative}, additional...)
+	hashes = slices.DeleteFunc(hashes, func(hash string) bool { return hash == emptyCalibreFileHash })
+	hashMatch := `IN (SELECT value FROM json_each(?))`
+	var hashArgument any
+	if r.db.Dialect().Name() == dialect.NamePostgres {
+		hashMatch = `= ANY(CAST(? AS TEXT[]))`
+		hashArgument = hashes
+	} else {
+		encoded, err := json.Marshal(hashes)
+		if err != nil {
+			return 0, false, fmt.Errorf("encoding Calibre file hashes: %w", err)
+		}
+		hashArgument = string(encoded)
+	}
+	query := r.rewrite(`WITH observations AS (
+		SELECT id FROM calibre_book_presence WHERE file_hash ` + hashMatch + `
+		UNION ALL
+		SELECT presence_id FROM calibre_book_presence_formats WHERE file_hash ` + hashMatch + `
+	)
+	SELECT MIN(book_id), MAX(book_id) FROM (
+		SELECT b.id AS book_id
+		FROM observations o JOIN calibre_book_presence p ON p.id = o.id
 		JOIN calibre_sync_log s ON s.id = p.sync_log_id AND s.library_id = p.library_id
 		JOIN calibre_libraries l ON l.id = p.library_id
 		JOIN books b ON b.id = p.book_id AND b.library_id = l.owner_library_id
-		WHERE p.file_hash = ? AND b.library_id = ? AND s.status = 'completed'
-		ORDER BY b.id
-		LIMIT 2
+		WHERE b.library_id = ? AND s.status = 'completed'
+		UNION ALL
+		SELECT id FROM books WHERE work_key = ? AND library_id = ?
 	) AS candidates`)
 	var first, last sql.NullInt64
-	//#nosec G701 -- digest and owner library are bound parameters
-	if err := r.db.Reader().QueryRowContext(ctx, query, hash, ownerLibraryID).Scan(&first, &last); err != nil {
-		return 0, fmt.Errorf("finding Calibre book for file hash: %w", err)
+	//#nosec G701 -- only fixed dialect SQL is concatenated; file hashes, work key and owner library are bound parameters
+	if err := r.db.Reader().QueryRowContext(ctx, query, hashArgument, hashArgument, ownerLibraryID,
+		CalibreFileWorkKey(representative), ownerLibraryID).Scan(&first, &last); err != nil {
+		return 0, false, fmt.Errorf("finding Calibre book for file hashes: %w", err)
 	}
-	if !first.Valid || first != last {
-		return 0, ErrNotFound
+	if first != last {
+		return 0, true, nil
 	}
-	return first.Int64, nil
+	return first.Int64, false, nil
 }
 
 // ListVersionsForBook returns one models.BookVersion per distinct non-null

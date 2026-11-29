@@ -26,6 +26,9 @@ func TestCalibreRepositoryContract(t *testing.T) {
 			cleanCalibreContractTables(t, database)
 		})
 		runCalibreRepositoryContract(t, database)
+		t.Run("format hash upgrade", func(t *testing.T) {
+			testCalibreFormatHashUpgrade(t, database.Dialect().Name())
+		})
 	})
 }
 
@@ -985,11 +988,12 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 	t.Run("completed file hash resolves only an unambiguous book in the owner library", func(t *testing.T) {
 		books := NewBookRepository(database)
 		digest := strings.Repeat("9", 64)
-		observe := func(logID, sourceID, bookID int64) {
+		representative := strings.Repeat("8", 64)
+		observe := func(logID, sourceID, bookID int64, hash string, additional ...string) {
 			t.Helper()
 			if err := repo.CreateBookPresence(ctx, &models.CalibreBookPresence{
 				SyncLogID: logID, LibraryID: alpha.ID, CalibreBookID: sourceID,
-				BookID: &bookID, FileHash: &digest,
+				BookID: &bookID, FileHash: &hash, AdditionalFileHashes: additional,
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -1007,22 +1011,28 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 		}
 		verifiedID := createBook("Verified Hash")
 		otherID := createBook("Other Hash Candidate")
-		observe(firstLog.ID, 603, verifiedID)
-		observe(laterFailedLog.ID, 604, otherID)
-		id, err := repo.FindUnambiguousBookIDByCompletedFileHash(ctx, alpha.OwnerLibraryID, digest)
-		if err != nil || id != verifiedID {
-			t.Fatalf("hash lookup with a failed observation = %d, %v, want %d", id, err, verifiedID)
+		observe(firstLog.ID, 603, verifiedID, representative, digest)
+		observe(laterFailedLog.ID, 604, otherID, representative, digest)
+		id, ambiguous, err := repo.FindCalibreFileMatch(ctx, alpha.OwnerLibraryID, digest, nil)
+		if err != nil || ambiguous || id != verifiedID {
+			t.Fatalf("hash lookup with a failed observation = %d, ambiguous %t, %v, want %d", id, ambiguous, err, verifiedID)
 		}
 		anotherOwner := &models.Library{Name: calibreContractLibraryNamePrefix + "Other Hash Owner"}
 		if _, err := libraryRepo.Create(ctx, anotherOwner); err != nil {
 			t.Fatal(err)
 		}
-		if id, err := repo.FindUnambiguousBookIDByCompletedFileHash(ctx, anotherOwner.ID, digest); !errors.Is(err, ErrNotFound) {
-			t.Fatalf("hash lookup in owner %d returned book %d, %v, want ErrNotFound (source owner %d)", anotherOwner.ID, id, err, alpha.OwnerLibraryID)
+		if id, ambiguous, err := repo.FindCalibreFileMatch(ctx, anotherOwner.ID, digest, nil); err != nil || ambiguous || id != 0 {
+			t.Fatalf("hash lookup in owner %d = %d, ambiguous %t, %v, want no match (source owner %d)", anotherOwner.ID, id, ambiguous, err, alpha.OwnerLibraryID)
 		}
-		observe(firstLog.ID, 604, otherID)
-		if _, err := repo.FindUnambiguousBookIDByCompletedFileHash(ctx, alpha.OwnerLibraryID, digest); !errors.Is(err, ErrNotFound) {
-			t.Fatalf("ambiguous hash lookup returned %v, want ErrNotFound", err)
+		if err := repo.CreateBookPresence(ctx, &models.CalibreBookPresence{
+			SyncLogID: firstLog.ID, LibraryID: alpha.ID, CalibreBookID: 604,
+			BookID: &otherID, FileHash: &representative, AdditionalFileHashes: []string{digest, "invalid"},
+		}); err == nil {
+			t.Fatal("accepted an invalid additional file hash")
+		}
+		observe(firstLog.ID, 604, otherID, digest)
+		if id, ambiguous, err := repo.FindCalibreFileMatch(ctx, alpha.OwnerLibraryID, digest, nil); id != 0 || !ambiguous || err != nil {
+			t.Fatalf("hash lookup = %d, ambiguous %t, %v, want ambiguity", id, ambiguous, err)
 		}
 	})
 

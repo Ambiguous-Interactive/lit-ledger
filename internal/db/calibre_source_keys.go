@@ -12,6 +12,11 @@ import (
 	"github.com/wallstop/lit-ledger/internal/pathutil"
 )
 
+// CalibreFileWorkKey returns the work key reserved for exact Calibre file bytes.
+func CalibreFileWorkKey(hash string) string {
+	return "calibre-file:" + hash
+}
+
 // NormalizeCalibreSourceRoot puts stored and observed root paths into the
 // same form when deriving Calibre source keys.
 func NormalizeCalibreSourceRoot(root string) (string, error) {

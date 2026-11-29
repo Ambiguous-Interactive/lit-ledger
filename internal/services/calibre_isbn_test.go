@@ -454,12 +454,13 @@ func TestCalibreSyncDefersISBNWhenSourceChangesAfterSnapshot(t *testing.T) {
 
 func TestCalibreSyncDefersISBNWhenFormatEvidenceChanges(t *testing.T) {
 	t.Parallel()
+	const recheckNovel = "file recheck 2"
 	for _, tc := range []struct {
 		name, filename, stage, changedBytes string
 		changeEntry                         bool
 	}{
-		{name: "Calibre selects a different format file", filename: "replacement.epub", stage: "ISBN recheck", changedBytes: "replacement novel bytes", changeEntry: true},
-		{name: "file changes after hashing", filename: "book.epub", stage: "ISBN recheck", changedBytes: "replacement novel bytes"},
+		{name: "Calibre selects a different format file", filename: "replacement.epub", stage: recheckNovel, changedBytes: "replacement novel bytes", changeEntry: true},
+		{name: "file changes after hashing", filename: "book.epub", stage: recheckNovel, changedBytes: "replacement novel bytes"},
 		{name: "file changes after snapshot and before hashing", filename: "book.epub", stage: "list", changedBytes: "short story"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -472,7 +473,7 @@ func TestCalibreSyncDefersISBNWhenFormatEvidenceChanges(t *testing.T) {
 				t.Fatal(err)
 			}
 			novelPath := filepath.Join(root, "novel", "book.epub")
-			if tc.stage == "ISBN recheck" {
+			if tc.stage == recheckNovel {
 				if err := os.WriteFile(novelPath, []byte("short story"), 0o600); err != nil {
 					t.Fatal(err)
 				}

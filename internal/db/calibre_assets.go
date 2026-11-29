@@ -96,6 +96,9 @@ func (r *CalibreRepository) verifyLegacyCalibreMapping(ctx context.Context, tx *
 			AND s.library_id = p.library_id AND s.status = 'completed'
 	)`)
 	for _, hash := range hashes {
+		if hash == emptyCalibreFileHash {
+			continue
+		}
 		var found bool
 		//#nosec G701 -- source coordinates and digest are bound parameters
 		if err := tx.QueryRowContext(ctx, query, libraryID, calibreID, bookID, hash).Scan(&found); err != nil {

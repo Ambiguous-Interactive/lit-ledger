@@ -64,6 +64,8 @@ type CalibreBookPresence struct {
 	BookID        *int64   `json:"bookId,omitempty"`
 	FileHash      *string  `json:"fileHash,omitempty"`
 	ObservedAt    UnixTime `json:"observedAt"`
+	// AdditionalFileHashes accompanies new observations without changing the representative file hash.
+	AdditionalFileHashes []string `json:"-"`
 }
 
 // CalibreBookTombstone records that a Calibre book vanished from a library.

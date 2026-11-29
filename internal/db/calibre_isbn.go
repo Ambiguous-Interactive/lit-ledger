@@ -57,7 +57,7 @@ func (r *CalibreRepository) FillMappedISBN(ctx context.Context, mappingID int64,
 func (r *CalibreRepository) fillMappedISBN(ctx context.Context, tx *sql.Tx, mappingID int64, observation CalibreISBNObservation, newMapping bool) (bool, error) {
 	var fileWorkKey sql.NullString
 	if observation.FileHash != nil {
-		fileWorkKey = sql.NullString{String: "calibre-file:" + *observation.FileHash, Valid: true}
+		fileWorkKey = sql.NullString{String: CalibreFileWorkKey(*observation.FileHash), Valid: true}
 	}
 	query := r.rewrite(`SELECT b.id, m.library_id, m.calibre_book_id,
 		EXISTS (SELECT 1 FROM calibre_source_keys k

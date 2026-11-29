@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -56,7 +57,7 @@ func (r pausedCalibreReader) ListBooksForSync(ctx context.Context, includeFormat
 }
 
 func (r pausedCalibreReader) GetBookForSync(ctx context.Context, id int64) (*calibre.CalibreBook, error) {
-	r.wait("ISBN recheck")
+	r.wait(fmt.Sprintf("file recheck %d", id))
 	return r.Reader.GetBookForSync(ctx, id)
 }
 
