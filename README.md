@@ -27,7 +27,8 @@ existing imports. ISBNs already in the catalog are kept.
 Start syncs for either or both Calibre libraries in the same Lit Ledger
 library. Copies with verified matching files can share one catalog book
 and keep both download locations, even when the Calibre libraries store
-different formats. Imports use file evidence from completed syncs.
+different formats. Imports use file evidence from completed syncs. An
+upgrade preserves older verified matches before the first sync starts.
 Conflicting publication years or matches that identify different catalog
 books keep the imports separate.
 

@@ -197,10 +197,11 @@ unscoped assets require a uniquely attributable source mapping. Older
 representatives without corroboration remain available in version history.
 An exact source-key retry restores its mapping and any formats whose bytes
 can be independently verified. The recovered download checks the digest.
-ISBN fill also needs corroboration. Older scoped hashes can temporarily
-become ineligible while a newer run is in progress. A successful verified
-sync publishes explicit matching digests for future runs. Already coalesced
-records need librarian review. [Legacy provenance follow-up](https://github.com/Ambiguous-Interactive/lit-ledger/issues/276)
+ISBN fill also needs corroboration. The upgrade records a representative
+digest as explicit matching evidence when a current UUID-scoped file
+corroborates the latest completed attempt. The saved digest can match
+during later syncs. Already coalesced records need librarian review.
+[Upgrade follow-up](https://github.com/Ambiguous-Interactive/lit-ledger/issues/278)
 
 Existing mappings still use the refresh path. A catalog book with several
 Calibre mappings may represent legitimate copies or linked works that need

@@ -369,6 +369,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Calibre upgrades keep verified file matches for older UUID-backed imports. Syncing another registration during the first sync after the upgrade can still link an exact copy to the existing catalog book.
+
 - Calibre sync keeps a reused UUID-less row’s replacement bytes in version history and requires verified file evidence before using them to match a copy from another registration. Exact-source retries can recover the existing catalog mapping.
 
 - Simultaneous Calibre imports into one library use completed file evidence to group matching copies and retain both download paths. Canceled syncs record their outcomes. Removing or repointing a registration releases other imports while the old reader closes.
