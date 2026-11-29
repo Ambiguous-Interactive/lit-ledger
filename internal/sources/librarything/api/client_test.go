@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"testing"
@@ -13,6 +14,44 @@ import (
 )
 
 const testAPIKey = "test-api-key-do-not-log"
+
+func newFixtureClient(srv *httptest.Server, opts ...ClientOption) *Client {
+	fixtureOptions := []ClientOption{
+		WithHTTPClient(srv.Client()),
+		WithRestBase(srv.URL),
+		WithRssBase(srv.URL),
+	}
+	return NewClient(testAPIKey, append(fixtureOptions, opts...)...)
+}
+
+func TestFixtureClientDuringPeerShutdown(t *testing.T) {
+	t.Parallel()
+	peer := httptest.NewServer(http.NotFoundHandler())
+	defer peer.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+
+	client := newFixtureClient(srv)
+	if _, err := client.GetAuthor(t.Context(), "lewis,c_s"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("GetAuthor warmup: got %v, want ErrUnauthorized", err)
+	}
+
+	reused := false
+	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
+		// Close the peer after the request starts, before the transport
+		// takes an idle connection from its pool.
+		GetConn: func(_ string) { peer.Close() },
+		GotConn: func(info httptrace.GotConnInfo) { reused = info.Reused },
+	})
+	if _, err := client.GetAuthor(ctx, "lewis,c_s"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("GetAuthor during peer shutdown: got %v, want ErrUnauthorized", err)
+	}
+	if !reused {
+		t.Error("peer fixture shutdown closed the warm connection")
+	}
+}
 
 func TestGetAuthor_Happy(t *testing.T) {
 	t.Parallel()
@@ -27,7 +66,7 @@ func TestGetAuthor_Happy(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(testAPIKey, WithRestBase(srv.URL))
+	c := newFixtureClient(srv)
 	resp, err := c.GetAuthor(context.Background(), "lewis,c_s")
 	if err != nil {
 		t.Fatalf("GetAuthor: %v", err)
@@ -59,7 +98,7 @@ func TestGetAuthor_Unauthorized(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(testAPIKey, WithRestBase(srv.URL))
+	c := newFixtureClient(srv)
 	_, err := c.GetAuthor(context.Background(), "lewis,c_s")
 	if !errors.Is(err, ErrUnauthorized) {
 		t.Errorf("expected ErrUnauthorized, got %v", err)
@@ -80,7 +119,7 @@ func TestGetAuthor_RateLimited(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			c := NewClient(testAPIKey, WithRestBase(srv.URL))
+			c := newFixtureClient(srv)
 			_, err := c.GetAuthor(context.Background(), "lewis,c_s")
 			if !errors.Is(err, ErrRateLimited) {
 				t.Errorf("expected ErrRateLimited, got %v", err)
@@ -96,7 +135,7 @@ func TestGetAuthor_InvalidJSON(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(testAPIKey, WithRestBase(srv.URL))
+	c := newFixtureClient(srv)
 	_, err := c.GetAuthor(context.Background(), "lewis,c_s")
 	if err == nil {
 		t.Fatal("expected JSON decode error")
@@ -113,7 +152,7 @@ func TestGetAuthor_500(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(testAPIKey, WithRestBase(srv.URL))
+	c := newFixtureClient(srv)
 	_, err := c.GetAuthor(context.Background(), "lewis,c_s")
 	if err == nil {
 		t.Fatal("expected error")
@@ -133,7 +172,7 @@ func TestGetAuthor_ContextCancel(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(testAPIKey, WithRestBase(srv.URL))
+	c := newFixtureClient(srv)
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	_, err := c.GetAuthor(ctx, "lewis,c_s")
@@ -175,7 +214,7 @@ func TestFetchUserRSS_Happy(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(testAPIKey, WithRssBase(srv.URL))
+	c := newFixtureClient(srv)
 	items, err := c.FetchUserRSS(context.Background(), "username")
 	if err != nil {
 		t.Fatalf("FetchUserRSS: %v", err)
@@ -216,7 +255,7 @@ func TestFetchUserRSS_NotFound(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(testAPIKey, WithRssBase(srv.URL))
+	c := newFixtureClient(srv)
 	_, err := c.FetchUserRSS(context.Background(), "nobody")
 	if err == nil {
 		t.Fatal("expected 404 error")
@@ -233,7 +272,7 @@ func TestFetchUserRSS_RateLimited(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(testAPIKey, WithRssBase(srv.URL))
+	c := newFixtureClient(srv)
 	_, err := c.FetchUserRSS(context.Background(), "user")
 	if !errors.Is(err, ErrRateLimited) {
 		t.Errorf("expected ErrRateLimited, got %v", err)
@@ -247,7 +286,7 @@ func TestFetchUserRSS_MalformedXML(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(testAPIKey, WithRssBase(srv.URL))
+	c := newFixtureClient(srv)
 	_, err := c.FetchUserRSS(context.Background(), "user")
 	if err == nil {
 		t.Fatal("expected parse error")
@@ -263,7 +302,7 @@ func TestUserAgentContainsVersion(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(testAPIKey, WithRestBase(srv.URL))
+	c := newFixtureClient(srv)
 	if _, err := c.GetAuthor(context.Background(), "x,y"); err != nil {
 		t.Fatal(err)
 	}
@@ -328,7 +367,7 @@ func TestGetAuthor_TransportErrorPreservesContextCanceled(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(testAPIKey, WithRestBase(srv.URL))
+	c := newFixtureClient(srv)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err := c.GetAuthor(ctx, "lewis,c_s")
@@ -378,7 +417,7 @@ func TestFetchUserRSS_NoAPIKeyInURLOrHeaders(t *testing.T) {
 		_, _ = w.Write([]byte(sampleRSS))
 	}))
 	defer srv.Close()
-	c := NewClient(testAPIKey, WithRssBase(srv.URL))
+	c := newFixtureClient(srv)
 	if _, err := c.FetchUserRSS(context.Background(), "u"); err != nil {
 		t.Fatalf("FetchUserRSS: %v", err)
 	}
@@ -401,7 +440,7 @@ func TestDoJSON_UnexpectedContentType(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(testAPIKey, WithRestBase(srv.URL))
+	c := newFixtureClient(srv)
 	_, err := c.GetAuthor(context.Background(), "lewis,c_s")
 	if err == nil {
 		t.Fatal("expected content-type error")
@@ -430,7 +469,7 @@ func TestDoJSON_BodyTooLarge(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(testAPIKey, WithRestBase(srv.URL))
+	c := newFixtureClient(srv)
 	_, err := c.GetAuthor(context.Background(), "lewis,c_s")
 	if err == nil {
 		t.Fatal("expected body-size error")
@@ -453,7 +492,7 @@ func TestDoRSS_BodyTooLarge(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(testAPIKey, WithRssBase(srv.URL))
+	c := newFixtureClient(srv)
 	_, err := c.FetchUserRSS(context.Background(), "u")
 	if err == nil {
 		t.Fatal("expected body-size error")
@@ -474,7 +513,7 @@ func TestTLS_Smoke(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(testAPIKey, WithRestBase(srv.URL), WithHTTPClient(srv.Client()))
+	c := newFixtureClient(srv)
 	if _, err := c.GetAuthor(context.Background(), "lewis,c_s"); err != nil {
 		t.Fatalf("TLS GetAuthor: %v", err)
 	}
@@ -489,7 +528,7 @@ func TestWithUserAgent_Override(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(testAPIKey, WithRestBase(srv.URL), WithUserAgent("custom/1.0"))
+	c := newFixtureClient(srv, WithUserAgent("custom/1.0"))
 	if _, err := c.GetAuthor(context.Background(), "x,y"); err != nil {
 		t.Fatal(err)
 	}
