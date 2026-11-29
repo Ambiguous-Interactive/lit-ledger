@@ -33,8 +33,6 @@ func TestCalibreConcurrentFirstImportServiceDBContract(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			services.RunServiceDBContractForTest(t, "calibre-concurrent-import", func(t *testing.T, database *db.DB) {
-				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-				defer cancel()
 				firstService, secondService := newSyncService(t, database), newSyncService(t, database)
 				repo := db.NewCalibreRepository(database)
 				const shared = "shared EPUB bytes"
@@ -48,7 +46,7 @@ func TestCalibreConcurrentFirstImportServiceDBContract(t *testing.T) {
 				var ownerID int64
 				if tc.otherOwner {
 					var err error
-					ownerID, err = db.NewLibraryRepository(database).Create(ctx, &models.Library{Name: "Other owner"})
+					ownerID, err = db.NewLibraryRepository(database).Create(t.Context(), &models.Library{Name: "Other owner"})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -66,6 +64,10 @@ func TestCalibreConcurrentFirstImportServiceDBContract(t *testing.T) {
 				}
 				first, firstPath := seedCalibreSharedFormatLibrary(t, repo, "first", "1985-01-01", shared, firstAZW3, 0)
 				second, secondPath := seedCalibreSharedFormatLibrary(t, repo, "second", tc.secondYear, shared, secondAZW3, ownerID)
+
+				// Fixture setup uses the Go test timeout. Keep a fresh budget for synchronization.
+				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+				defer cancel()
 				beginFirst := func(runCtx context.Context) (<-chan error, func()) {
 					t.Helper()
 					atPublication, publish := pauseCalibreReader(t, firstService, first.LibraryPath, "close")
@@ -74,7 +76,9 @@ func TestCalibreConcurrentFirstImportServiceDBContract(t *testing.T) {
 						_, err := firstService.Sync(runCtx, first.ID)
 						done <- err
 					}()
-					waitForCalibreRead(t, ctx, atPublication)
+					if err := awaitCalibreSyncPause(runCtx, atPublication, done, "first sync publication"); err != nil {
+						t.Fatal(err)
+					}
 					return done, publish
 				}
 				wait := func(done <-chan error, wantErr error) {
@@ -134,7 +138,9 @@ func TestCalibreConcurrentFirstImportServiceDBContract(t *testing.T) {
 						_, err := secondService.Sync(ctx, second.ID)
 						secondDone <- err
 					}()
-					waitForCalibreRead(t, ctx, secondAtMatching)
+					if err := awaitCalibreSyncPause(ctx, secondAtMatching, secondDone, "second sync matching"); err != nil {
+						t.Fatal(err)
+					}
 					resumeSecond()
 				}
 				if tc.cancelFirst {
@@ -183,6 +189,73 @@ func TestCalibreConcurrentFirstImportServiceDBContract(t *testing.T) {
 					t.Fatalf("EPUB download locations = %+v, managed %t, %v, want both original paths", locations, managed, err)
 				}
 			})
+		})
+	}
+}
+
+func awaitCalibreSyncPause(ctx context.Context, entered <-chan struct{}, done <-chan error, stage string) error {
+	select {
+	case <-entered:
+		return nil
+	case err := <-done:
+		if err == nil {
+			return fmt.Errorf("%s completed before reaching the Calibre reader pause", stage)
+		}
+		return fmt.Errorf("%s returned before reaching the Calibre reader pause: %w", stage, err)
+	case <-ctx.Done():
+		return fmt.Errorf("waiting for the Calibre reader pause at %s: %w", stage, ctx.Err())
+	}
+}
+
+func TestAwaitCalibreSyncPause(t *testing.T) {
+	t.Parallel()
+
+	syncErr := errors.New("reader open failed")
+	for _, tc := range []struct {
+		name    string
+		entered bool
+		done    bool
+		syncErr error
+		wantErr error
+		wantMsg string
+	}{
+		{name: "reader paused", entered: true},
+		{
+			name: "sync returned an error", done: true, syncErr: syncErr, wantErr: syncErr,
+			wantMsg: "first sync publication returned before reaching the Calibre reader pause: reader open failed",
+		},
+		{
+			name: "sync completed early", done: true,
+			wantMsg: "first sync publication completed before reaching the Calibre reader pause",
+		},
+		{
+			name: "reader wait timed out", wantErr: context.DeadlineExceeded,
+			wantMsg: "waiting for the Calibre reader pause at first sync publication: context deadline exceeded",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entered := make(chan struct{})
+			done := make(chan error, 1)
+			ctx := t.Context()
+			if tc.entered {
+				close(entered)
+			}
+			if tc.done {
+				done <- tc.syncErr
+			}
+			if errors.Is(tc.wantErr, context.DeadlineExceeded) {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithDeadline(ctx, time.Time{})
+				defer cancel()
+			}
+			err := awaitCalibreSyncPause(ctx, entered, done, "first sync publication")
+			if tc.wantMsg == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || err.Error() != tc.wantMsg || (tc.wantErr != nil && !errors.Is(err, tc.wantErr)) {
+				t.Fatalf("awaitCalibreSyncPause() = %v, want %q wrapping %v", err, tc.wantMsg, tc.wantErr)
+			}
 		})
 	}
 }
