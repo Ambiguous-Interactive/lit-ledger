@@ -336,6 +336,14 @@ export const handlers = [
   ),
   http.get("/api/books/:id/loans", () => HttpResponse.json(emptyList())),
   http.get("/api/book-epub-assets", () => HttpResponse.json(emptyList())),
+  http.get("/api/calibre/copy-repair", ({ request }) =>
+    HttpResponse.json(
+      item({
+        bookId: Number(new URL(request.url).searchParams.get("bookId")),
+        copies: [],
+      }),
+    ),
+  ),
   http.get("/api/books/:id/metadata-sources", () =>
     HttpResponse.json(emptyList()),
   ),

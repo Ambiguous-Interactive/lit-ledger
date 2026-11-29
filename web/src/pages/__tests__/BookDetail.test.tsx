@@ -1194,9 +1194,28 @@ describe("BookDetail", () => {
     expect(loansRequests).toBeGreaterThanOrEqual(2);
   });
 
-  it("opens the Calibre history dialog when the trigger is clicked on a Calibre-sourced book", async () => {
+  it.each([
+    { name: "a Calibre-sourced book", overrides: {} },
+    {
+      name: "a LibraryThing book with a Calibre edition",
+      overrides: {
+        source: "librarything",
+        editions: [
+          {
+            id: 24,
+            bookId: 1,
+            sourceId: "calibre",
+            isPhysical: false,
+            format: "epub",
+          },
+        ],
+      },
+    },
+  ])("opens the Calibre history dialog for $name", async ({ overrides }) => {
     server.use(
-      http.get("/api/books/:id", () => HttpResponse.json(bookResponse({}))),
+      http.get("/api/books/:id", () =>
+        HttpResponse.json(bookResponse(overrides)),
+      ),
       http.get("/api/calibre/books/:bookId/presence", () =>
         HttpResponse.json({
           data: { bookId: 1, observations: [], tombstones: [] },

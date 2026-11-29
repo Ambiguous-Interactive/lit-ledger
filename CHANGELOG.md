@@ -10,6 +10,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Administrators of a book's library can compare its linked Calibre copies in Book Detail. The Calibre history dialog shows source IDs, UUIDs, publication dates, ISBNs, and available formats. It flags missing or ambiguous evidence.
+
 - Readers can browse curated collections in KOReader and search for published EPUBs within a collection.
 
 - Readers can sort a KOReader library or title search by recently published EPUB copies.

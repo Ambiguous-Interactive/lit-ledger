@@ -1654,8 +1654,94 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SystemStatusResponse"
+  /api/calibre/copy-repair:
+    get:
+      operationId: inspectCalibreCopyRepair
+      summary: Inspect Calibre source evidence for one catalog book.
+      tags:
+        - calibre
+      parameters:
+        - name: bookId
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: Current source rows and edition evidence for a catalog book.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CalibreCopyRepairResponse"
+        "401":
+          description: Authentication required.
+        "403":
+          description: The caller does not administer the book's library.
+        "404":
+          description: The book is absent or outside the caller's visible libraries.
 components:
   schemas:
+    CalibreCopyRepairResponse:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: object
+          additionalProperties: false
+          required: [bookId, copies]
+          properties:
+            bookId:
+              type: integer
+            copies:
+              type: array
+              items:
+                $ref: "#/components/schemas/CalibreCopyEvidence"
+    CalibreCopyEvidence:
+      type: object
+      additionalProperties: false
+      required:
+        - mappingId
+        - calibreLibraryId
+        - calibreBookId
+        - libraryName
+        - sourceUuid
+        - title
+        - publicationDate
+        - isbns
+        - formats
+        - evidenceStatus
+        - editionEvidence
+      properties:
+        mappingId:
+          type: integer
+        calibreLibraryId:
+          type: integer
+        calibreBookId:
+          type: integer
+        libraryName:
+          type: string
+        sourceUuid:
+          type: string
+        title:
+          type: string
+        publicationDate:
+          type: string
+        isbns:
+          type: array
+          items:
+            type: string
+        formats:
+          type: array
+          items:
+            type: string
+        evidenceStatus:
+          type: string
+          enum: [verified, missing, changed]
+        editionEvidence:
+          type: string
+          enum: [single, ambiguous, distinct, sameEdition]
     BootstrapAdminRequest:
       type: object
       additionalProperties: false

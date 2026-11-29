@@ -607,6 +607,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.GET("/api/calibre/overlap", overlapHandler.ListOverlap)
 	e.GET("/api/calibre/books/:bookId/presence", overlapHandler.GetBookPresence)
 	e.GET("/api/calibre/books/:bookId/versions", overlapHandler.GetBookVersions)
+	e.GET("/api/calibre/copy-repair", calibreHandler.InspectCopyRepair)
 
 	if scheduler != nil {
 		scheduleHandler := NewCalibreScheduleHandler(scheduler, calibreRepo)

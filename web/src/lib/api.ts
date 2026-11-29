@@ -82,9 +82,11 @@ import type {
 import {
   type ApiClientOptions,
   getHealth as getContractHealth,
+  inspectCalibreCopyRepair as inspectContractCalibreCopyRepair,
   getSystemStatus as getContractSystemStatus,
 } from "@lit-ledger/api-client";
 import type {
+  CalibreCopyRepairResponse,
   LibraryMembershipCandidatePayload,
   LibraryMembershipWithUserPayload,
   LibraryEPUBAssetsResponse,
@@ -924,6 +926,16 @@ export async function listCalibreOverlap(): Promise<CalibreOverlapRow[]> {
   const res =
     await fetchApi<ListResponse<CalibreOverlapRow>>("/calibre/overlap");
   return res.data;
+}
+
+export function inspectCalibreCopyRepair(
+  bookId: number,
+  signal: AbortSignal,
+): Promise<CalibreCopyRepairResponse> {
+  return inspectContractCalibreCopyRepair(
+    { bookId },
+    sessionAPIOptions(signal),
+  );
 }
 
 export async function getCalibreBookPresence(

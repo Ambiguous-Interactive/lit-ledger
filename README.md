@@ -32,6 +32,12 @@ upgrade preserves older verified matches before the first sync starts.
 Conflicting publication years or matches that identify different catalog
 books keep the imports separate.
 
+To compare copies that share a catalog book, open **Calibre history** in
+Book Detail. Library administrators can see each registered copy's source
+ID, UUID, publication date, ISBNs, and available formats. When the
+source is missing, its identity changed, or the edition evidence is
+ambiguous, the dialog marks the copy for manual review.
+
 For a legacy book whose cover moved before Lit Ledger began tracking the source, see [recover a moved Calibre cover](docs/recover-calibre-cover.md).
 
 To transfer your reading history, open **Import / Export** and select

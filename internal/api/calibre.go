@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/models"
@@ -153,4 +154,22 @@ func (h *CalibreHandler) GetSyncHistory(c *echo.Context) error {
 			Offset: offset,
 		},
 	})
+}
+
+// InspectCopyRepair returns current Calibre source evidence for the catalog book.
+func (h *CalibreHandler) InspectCopyRepair(c *echo.Context) error {
+	bookID, err := strconv.ParseInt(c.QueryParam("bookId"), 10, 64)
+	if err != nil || bookID <= 0 {
+		return handleError(c, &services.ValidationError{Field: "bookId", Message: "must be a positive integer"})
+	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	preview, err := h.svc.GetCopyRepairPreviewForPrincipal(c.Request().Context(), principal, bookID)
+	if err != nil {
+		return handleError(c, err)
+	}
+	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
+	return c.JSON(http.StatusOK, ItemResponse[services.CalibreCopyRepairPreview]{Data: preview})
 }

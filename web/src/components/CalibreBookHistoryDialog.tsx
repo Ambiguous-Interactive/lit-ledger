@@ -18,6 +18,8 @@ import { cn } from "@/lib/utils";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useAuth } from "@/lib/auth-context";
+import CalibreCopyEvidenceCard from "@/components/CalibreCopyEvidenceCard";
 import DataErrorState from "@/components/DataErrorState";
 import {
   Table,
@@ -84,6 +86,7 @@ export function CalibreBookHistoryDialog({
   onOpenChange,
 }: CalibreBookHistoryDialogProps) {
   const enabled = open && Number.isFinite(bookId);
+  const { principal, authorizationScope } = useAuth();
 
   const bookQuery = useQuery({
     queryKey: ["book", bookId],
@@ -110,6 +113,12 @@ export function CalibreBookHistoryDialog({
   });
 
   const book = bookQuery.data?.data;
+  const canReviewCopies =
+    book &&
+    authorizationScope &&
+    !authorizationScope.signal.aborted &&
+    (principal?.instanceAdmin ||
+      principal?.libraryRoles[String(book.libraryId)] === "library_admin");
   const observations = presenceQuery.data?.observations ?? [];
   const tombstones = presenceQuery.data?.tombstones ?? [];
   const versions = versionsQuery.data ?? [];
@@ -163,6 +172,14 @@ export function CalibreBookHistoryDialog({
                 </p>
               </CardContent>
             </Card>
+
+            {enabled && canReviewCopies && (
+              <CalibreCopyEvidenceCard
+                bookId={bookId}
+                scopeId={authorizationScope.id}
+                authorizationSignal={authorizationScope.signal}
+              />
+            )}
 
             <Card>
               <CardHeader>

@@ -479,7 +479,10 @@ function BookDetail() {
               }}
             />
           )}
-          {book.source === "calibre" && (
+          {(book.source === "calibre" ||
+            book.editions?.some(
+              (edition) => edition.sourceId === "calibre",
+            )) && (
             <Button
               variant="outline"
               onClick={() => setHistoryOpen(true)}

@@ -6,6 +6,7 @@ import type {
   AuthStatusResponse,
   BootstrapAdminRequest,
   BootstrapAdminResponse,
+  CalibreCopyRepairResponse,
   CollectionBookResponse,
   CollectionResponse,
   CreateCollectionRequest,
@@ -88,6 +89,7 @@ export const apiPaths = [
   "/api/auth/status",
   "/api/book-epub-asset-download",
   "/api/book-epub-assets",
+  "/api/calibre/copy-repair",
   "/api/collection-books",
   "/api/collections",
   "/api/collections/detail",
@@ -319,6 +321,17 @@ export function listBookEPUBAssets(
   return requestJson<LibraryEPUBAssetsResponse>(
     "GET",
     withQuery("/api/book-epub-assets", { bookId: query.bookId }),
+    options,
+  );
+}
+
+export function inspectCalibreCopyRepair(
+  query: { bookId: number },
+  options: ApiClientOptions = {},
+): Promise<CalibreCopyRepairResponse> {
+  return requestJson<CalibreCopyRepairResponse>(
+    "GET",
+    withQuery("/api/calibre/copy-repair", { bookId: query.bookId }),
     options,
   );
 }

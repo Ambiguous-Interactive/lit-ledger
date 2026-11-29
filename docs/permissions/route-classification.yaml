@@ -922,6 +922,12 @@ classifications:
       Per-book Calibre version history. Caller must already see the
       book via library membership.
 
+  - method: GET
+    path: /api/calibre/copy-repair
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Inspect Calibre source evidence for a book in the caller's administered library.
+
   # ---------------------------------------------------------------
   # Calibre schedules (conditional on scheduler being wired)
   # ---------------------------------------------------------------

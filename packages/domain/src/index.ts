@@ -420,6 +420,27 @@ export interface LibraryEPUBAsset {
 
 export type LibraryEPUBAssetResponse = ItemResponse<LibraryEPUBAsset>;
 
+export interface CalibreCopyEvidence {
+  mappingId: number;
+  calibreLibraryId: number;
+  calibreBookId: number;
+  libraryName: string;
+  sourceUuid: string;
+  title: string;
+  publicationDate: string;
+  isbns: string[];
+  formats: string[];
+  evidenceStatus: "verified" | "missing" | "changed";
+  editionEvidence: "single" | "ambiguous" | "distinct" | "sameEdition";
+}
+
+export interface CalibreCopyRepairResponse {
+  data: {
+    bookId: number;
+    copies: CalibreCopyEvidence[];
+  };
+}
+
 export interface LibraryEPUBAssetsResponse {
   data: LibraryEPUBAsset[];
   meta: ListMeta;
