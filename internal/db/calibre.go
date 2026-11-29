@@ -515,13 +515,26 @@ func (r *CalibreRepository) CreateBookMapping(ctx context.Context, mapping *mode
 	if mapping.LastSyncAt.Time.IsZero() {
 		mapping.LastSyncAt = models.Now()
 	}
+	id, err := r.insertBookMapping(ctx, r.db.Writer(), mapping)
+	if err != nil {
+		return 0, err
+	}
+	mapping.ID = id
+	return id, nil
+}
 
+type calibreMappingWriter interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func (r *CalibreRepository) insertBookMapping(ctx context.Context, writer calibreMappingWriter, mapping *models.CalibreBookMapping) (int64, error) {
 	query := r.rewrite(
 		`INSERT INTO calibre_book_mappings (library_id, calibre_book_id, book_id, last_sync_at, source_title_baseline, source_book_uuid)
 		VALUES (?, ?, ?, ?, ?, ?)
 		RETURNING id`)
+	var id int64
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; mapping fields are still bound as parameters
-	err := r.db.Writer().QueryRowContext(ctx,
+	err := writer.QueryRowContext(ctx,
 		query,
 		mapping.LibraryID,
 		mapping.CalibreBookID,
@@ -529,12 +542,11 @@ func (r *CalibreRepository) CreateBookMapping(ctx context.Context, mapping *mode
 		mapping.LastSyncAt,
 		mapping.SourceTitleBaseline,
 		mapping.SourceBookUUID,
-	).Scan(&mapping.ID)
+	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("inserting calibre book mapping: %w", err)
 	}
-
-	return mapping.ID, nil
+	return id, nil
 }
 
 // GetBookMappingByCalibreID retrieves a book mapping by library ID and Calibre book ID.

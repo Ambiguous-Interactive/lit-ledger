@@ -1490,11 +1490,14 @@ func TestSyncIdempotencePresenceSnapshotsMatch(t *testing.T) {
 	}
 }
 
-// panickingReader is a test stub for calibreReader that panics on ListBooks.
+// panickingReader is a test stub for calibreReader that panics on ListBooksForSync.
 type panickingReader struct{}
 
-func (panickingReader) ListBooks(ctx context.Context) ([]calibre.CalibreBook, error) {
+func (panickingReader) ListBooksForSync(ctx context.Context, includeFormats func(*calibre.CalibreBook) bool, observe func(*calibre.CalibreBook)) ([]calibre.CalibreBook, error) {
 	panic("simulated reader panic")
+}
+func (panickingReader) GetBookForSync(context.Context, int64) (*calibre.CalibreBook, error) {
+	return nil, nil
 }
 func (panickingReader) GetBookAuthors(ctx context.Context, bookID int64) ([]calibre.CalibreAuthor, error) {
 	return nil, nil
@@ -1512,9 +1515,6 @@ func (panickingReader) GetBookLanguage(ctx context.Context, bookID int64) (strin
 	return "", nil
 }
 func (panickingReader) GetBookRating(ctx context.Context, bookID int64) (*float64, error) {
-	return nil, nil
-}
-func (panickingReader) GetBookIdentifiers(ctx context.Context, bookID int64) ([]calibre.CalibreIdentifier, error) {
 	return nil, nil
 }
 func (panickingReader) GetBookFormats(ctx context.Context, bookID int64) ([]calibre.CalibreFormat, error) {
@@ -1565,8 +1565,11 @@ type erroringReader struct {
 	listErr error
 }
 
-func (r erroringReader) ListBooks(ctx context.Context) ([]calibre.CalibreBook, error) {
+func (r erroringReader) ListBooksForSync(ctx context.Context, includeFormats func(*calibre.CalibreBook) bool, observe func(*calibre.CalibreBook)) ([]calibre.CalibreBook, error) {
 	return nil, r.listErr
+}
+func (erroringReader) GetBookForSync(context.Context, int64) (*calibre.CalibreBook, error) {
+	return nil, nil
 }
 func (erroringReader) GetBookAuthors(ctx context.Context, bookID int64) ([]calibre.CalibreAuthor, error) {
 	return nil, nil
@@ -1589,13 +1592,10 @@ func (erroringReader) GetBookLanguage(ctx context.Context, bookID int64) (string
 func (erroringReader) GetBookRating(ctx context.Context, bookID int64) (*float64, error) {
 	return nil, nil
 }
-func (erroringReader) GetBookIdentifiers(ctx context.Context, bookID int64) ([]calibre.CalibreIdentifier, error) {
-	return nil, nil
-}
 func (erroringReader) Close() error { return nil }
 
 // TestSyncErrorWrapDoesNotDoubleAndIncludesLibraryLabel verifies that the
-// outer wrap around reader.ListBooks no longer collides with the reader's
+// outer wrap around reader.ListBooksForSync no longer collides with the reader's
 // own "listing calibre books" prefix, and that the returned error names the
 // library so operators know which one failed.
 func TestSyncErrorWrapDoesNotDoubleAndIncludesLibraryLabel(t *testing.T) {

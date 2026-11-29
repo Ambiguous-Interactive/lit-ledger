@@ -59,7 +59,8 @@ var ErrSyncAlreadyRunning = errors.New("sync already running for this library")
 // pass a stub (for example to force a panic mid-iteration) without spinning
 // up a real SQLite file.
 type calibreReader interface {
-	ListBooks(ctx context.Context) ([]calibre.CalibreBook, error)
+	ListBooksForSync(ctx context.Context, includeFormats func(*calibre.CalibreBook) bool, observe func(*calibre.CalibreBook)) ([]calibre.CalibreBook, error)
+	GetBookForSync(ctx context.Context, bookID int64) (*calibre.CalibreBook, error)
 	GetBookAuthors(ctx context.Context, bookID int64) ([]calibre.CalibreAuthor, error)
 	GetBookFormats(ctx context.Context, bookID int64) ([]calibre.CalibreFormat, error)
 	GetBookTags(ctx context.Context, bookID int64) ([]string, error)
@@ -67,7 +68,6 @@ type calibreReader interface {
 	GetBookPublisher(ctx context.Context, bookID int64) (string, error)
 	GetBookLanguage(ctx context.Context, bookID int64) (string, error)
 	GetBookRating(ctx context.Context, bookID int64) (*float64, error)
-	GetBookIdentifiers(ctx context.Context, bookID int64) ([]calibre.CalibreIdentifier, error)
 	Close() error
 }
 
@@ -100,7 +100,8 @@ func (s *CalibreSyncService) SetReaderOpenerForTest(opener func(libraryPath stri
 // can build stubs without poking into unexported names. It is exported for
 // test use only.
 type CalibreReaderForTest interface {
-	ListBooks(ctx context.Context) ([]calibre.CalibreBook, error)
+	ListBooksForSync(ctx context.Context, includeFormats func(*calibre.CalibreBook) bool, observe func(*calibre.CalibreBook)) ([]calibre.CalibreBook, error)
+	GetBookForSync(ctx context.Context, bookID int64) (*calibre.CalibreBook, error)
 	GetBookAuthors(ctx context.Context, bookID int64) ([]calibre.CalibreAuthor, error)
 	GetBookFormats(ctx context.Context, bookID int64) ([]calibre.CalibreFormat, error)
 	GetBookTags(ctx context.Context, bookID int64) ([]string, error)
@@ -108,7 +109,6 @@ type CalibreReaderForTest interface {
 	GetBookPublisher(ctx context.Context, bookID int64) (string, error)
 	GetBookLanguage(ctx context.Context, bookID int64) (string, error)
 	GetBookRating(ctx context.Context, bookID int64) (*float64, error)
-	GetBookIdentifiers(ctx context.Context, bookID int64) ([]calibre.CalibreIdentifier, error)
 	Close() error
 }
 
@@ -567,9 +567,43 @@ func (s *CalibreSyncService) doSync(ctx context.Context, run *calibreSyncRun) (*
 	}
 	defer reader.Close()
 
-	calibreBooks, err := reader.ListBooks(ctx)
+	root, err := os.OpenRoot(lib.LibraryPath)
 	if err != nil {
-		return nil, fmt.Errorf("reading calibre library %q: %w", lib.Name, err)
+		return nil, fmt.Errorf("opening Calibre asset root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	var stored []models.CalibreBookMapping
+	if err := run.publish(ctx, func() error {
+		var err error
+		stored, err = s.calibreRepo.ListBookMappings(ctx, lib.ID)
+		if err != nil {
+			return fmt.Errorf("reading mappings for Calibre library %d: %w", lib.ID, err)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	mappings := make(map[int64]*models.CalibreBookMapping, len(stored))
+	for i := range stored {
+		mappings[stored[i].CalibreBookID] = &stored[i]
+	}
+
+	isbnFiles := make(map[int64]map[string]os.FileInfo)
+	calibreBooks, err := reader.ListBooksForSync(ctx, func(book *calibre.CalibreBook) bool {
+		if !canObserveCalibreFormats(mappings[book.ID], book.UUID) {
+			return false
+		}
+		isbn, _ := calibreImportISBNs(book.ISBNs)
+		return isbn != ""
+	}, func(book *calibre.CalibreBook) {
+		isbnFiles[book.ID] = sampleCalibreFormatFiles(root, book)
+	})
+	if err != nil {
+		err = fmt.Errorf("reading calibre library %q: %w", lib.Name, err)
+		if calibreBooks == nil {
+			return nil, err
+		}
 	}
 
 	currentCalibreIDs := make(map[int64]struct{}, len(calibreBooks))
@@ -578,16 +612,9 @@ func (s *CalibreSyncService) doSync(ctx context.Context, run *calibreSyncRun) (*
 		currentCalibreIDs[book.ID] = struct{}{}
 		observedUUIDs[book.ID] = book.UUID
 	}
-	var mappings map[int64]*models.CalibreBookMapping
 	if err := run.publish(ctx, func() error {
-		stored, err := s.calibreRepo.ListBookMappings(ctx, lib.ID)
-		if err != nil {
-			return fmt.Errorf("reading mappings for Calibre library %d: %w", lib.ID, err)
-		}
-		mappings = make(map[int64]*models.CalibreBookMapping, len(stored))
 		for i := range stored {
 			mapping := &stored[i]
-			mappings[mapping.CalibreBookID] = mapping
 			if observed, present := observedUUIDs[mapping.CalibreBookID]; (present && observed != mapping.SourceBookUUID) || (!present && mapping.SourceBookUUID != "") {
 				// Withdraw unsafe coordinates even if a later per-book write fails.
 				if err := s.calibreRepo.WithdrawMappedAssets(ctx, mapping.ID, lib.LibraryPath); err != nil {
@@ -599,11 +626,9 @@ func (s *CalibreSyncService) doSync(ctx context.Context, run *calibreSyncRun) (*
 	}); err != nil {
 		return nil, err
 	}
-	root, err := os.OpenRoot(lib.LibraryPath)
 	if err != nil {
-		return nil, fmt.Errorf("opening Calibre asset root: %w", err)
+		return nil, err
 	}
-	defer func() { _ = root.Close() }()
 	sourceRoot, err := db.NormalizeCalibreSourceRoot(lib.LibraryPath)
 	if err != nil {
 		return nil, err
@@ -625,13 +650,21 @@ func (s *CalibreSyncService) doSync(ctx context.Context, run *calibreSyncRun) (*
 		cb := &calibreBooks[i]
 
 		mapping := mappings[cb.ID]
+		var formats []calibre.CalibreFormat
 		var formatHashes map[string]calibreFormatRecord
 		var cover string
 		var assets []db.CalibreFormatAsset
-		// A matching integer ID provides no permission to read a replacement's files.
-		if mapping == nil || mapping.SourceBookUUID == "" || mapping.SourceBookUUID == cb.UUID {
+		canObserveFormats := canObserveCalibreFormats(mapping, cb.UUID)
+		if canObserveFormats {
+			formats = cb.Formats
 			var err error
-			formatHashes, err = s.hashFormatsForBook(ctx, root, cb, reader)
+			if _, sampled := isbnFiles[cb.ID]; !sampled {
+				formats, err = reader.GetBookFormats(ctx, cb.ID)
+				if err != nil {
+					return nil, fmt.Errorf("listing formats for Calibre book %d: %w", cb.ID, err)
+				}
+			}
+			formatHashes, err = s.hashFormatsForBook(ctx, root, cb, formats)
 			if err != nil {
 				return nil, fmt.Errorf("hashing formats for Calibre book %d: %w", cb.ID, err)
 			}
@@ -642,8 +675,45 @@ func (s *CalibreSyncService) doSync(ctx context.Context, run *calibreSyncRun) (*
 
 		var observation calibreImportObservation
 		var importErr error
+		var isbn, sourceKey string
 		if mapping == nil {
-			observation, importErr = s.observeCalibreImport(ctx, cb, reader)
+			observation, importErr = s.observeCalibreImport(ctx, cb, reader, formats)
+			isbn = observation.isbn
+			sourceKey = calibreSourceWorkKey(sourceRoot, cb, observation.authors, cb.PubDate.Format(time.DateOnly))
+		} else if canObserveFormats {
+			isbn, _ = calibreImportISBNs(cb.ISBNs)
+			if isbn != "" {
+				if cb.UUID != "" {
+					sourceKey = db.CalibreSourceKey(sourceRoot, cb.ID, cb.UUID)
+				} else if authors, err := reader.GetBookAuthors(ctx, cb.ID); err == nil {
+					sourceKey = calibreSourceWorkKey(sourceRoot, cb, authors, cb.PubDate.Format(time.DateOnly))
+				}
+			}
+		}
+		if isbn != "" {
+			current, err := reader.GetBookForSync(ctx, cb.ID)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if err != nil || current == nil || !sameCalibreISBNObservation(cb, current) ||
+				!slices.Equal(formats, current.Formats) || !calibreFormatFilesUnchanged(root, isbnFiles[cb.ID], formatHashes) {
+				// Preserve the listed row in presence history without publishing
+				// a potentially mixed file hash or catalog association.
+				presence := &models.CalibreBookPresence{
+					SyncLogID: syncLog.ID, LibraryID: lib.ID, CalibreBookID: cb.ID, ObservedAt: models.Now(),
+				}
+				if err == nil && current != nil && mapping != nil && current.UUID != "" && current.UUID == mapping.SourceBookUUID {
+					presence.BookID = &mapping.BookID
+				}
+				presenceBatch = append(presenceBatch, presence)
+				s.logger.Warn("calibre sync: skipping unverified ISBN observation", "calibreBookID", cb.ID, "error", err)
+				continue
+			}
+		}
+		canonicalHash := pickCanonicalFormatHash(formatHashes)
+		if isbn != "" && len(formatHashes) != len(formats) {
+			// A partial format set can change which digest would identify this copy.
+			canonicalHash = nil
 		}
 		sameBook := true
 		if err := run.publish(ctx, func() error {
@@ -659,17 +729,34 @@ func (s *CalibreSyncService) doSync(ctx context.Context, run *calibreSyncRun) (*
 				})
 			}
 			if mapping != nil {
-				var err error
-				sameBook, err = s.refreshMappedBook(ctx, mapping, root.Name(), cb, cover, assets, syncLog)
+				title, assetsUpdated, err := s.refreshMappedBook(ctx, mapping, root.Name(), cb, cover, assets)
 				if err != nil {
 					return fmt.Errorf("refreshing mapped Calibre book %d: %w", cb.ID, err)
 				}
-				return nil
+				if title.Conflict != nil {
+					syncLog.TitleConflicts = append(syncLog.TitleConflicts, *title.Conflict)
+				}
+				sameBook = title.Conflict == nil || !title.Conflict.SourceIdentityChanged
+				var isbnAdded bool
+				if sameBook && isbn != "" {
+					var isbnObservation db.CalibreISBNObservation
+					isbnObservation, err = s.calibreISBNObservation(ctx, mapping.BookID, root.Name(), cb, isbn, sourceKey, canonicalHash)
+					if err == nil && isbnObservation.ISBN13 != "" {
+						isbnAdded, err = s.calibreRepo.FillMappedISBN(ctx, mapping.ID, isbnObservation)
+					}
+				}
+				switch {
+				case title.Updated || (sameBook && assetsUpdated) || isbnAdded:
+					syncLog.BooksUpdated++
+				case title.Conflict == nil && err == nil:
+					syncLog.BooksSkipped++
+				}
+				return err
 			}
 			if importErr != nil {
 				return nil
 			}
-			mapping, importErr = s.importBook(ctx, lib, sourceRoot, cb, observation, formatHashes)
+			mapping, importErr = s.importBook(ctx, lib, root.Name(), sourceKey, cb, observation, formatHashes, canonicalHash)
 			if importErr != nil {
 				return nil
 			}
@@ -700,7 +787,6 @@ func (s *CalibreSyncService) doSync(ctx context.Context, run *calibreSyncRun) (*
 			bookID = &id
 		}
 
-		canonicalHash := pickCanonicalFormatHash(formatHashes)
 		presenceBatch = append(presenceBatch, &models.CalibreBookPresence{
 			SyncLogID:     syncLog.ID,
 			LibraryID:     lib.ID,
@@ -718,30 +804,15 @@ func (s *CalibreSyncService) doSync(ctx context.Context, run *calibreSyncRun) (*
 	return snapshot, nil
 }
 
-func (s *CalibreSyncService) refreshMappedBook(ctx context.Context, mapping *models.CalibreBookMapping, root string, source *calibre.CalibreBook, cover string, assets []db.CalibreFormatAsset, syncLog *models.CalibreSyncLog) (bool, error) {
-	var title db.CalibreTitleRefresh
-	var assetsUpdated bool
-	var err error
-	if mapping.SourceBookUUID == "" && source.UUID == "" {
-		if mapping.SourceTitleBaseline == nil || *mapping.SourceTitleBaseline != source.Title {
-			title, err = s.calibreRepo.RefreshMappedTitle(ctx, mapping.ID, source.Title, source.UUID)
-		}
-	} else {
-		title, assetsUpdated, err = s.calibreRepo.RefreshMappedBook(ctx, mapping.ID, root, source.Title, source.UUID, cover, assets)
+func (s *CalibreSyncService) refreshMappedBook(ctx context.Context, mapping *models.CalibreBookMapping, root string, source *calibre.CalibreBook, cover string, assets []db.CalibreFormatAsset) (db.CalibreTitleRefresh, bool, error) {
+	if mapping.SourceBookUUID != "" || source.UUID != "" {
+		return s.calibreRepo.RefreshMappedBook(ctx, mapping.ID, root, source.Title, source.UUID, cover, assets)
 	}
-	if err != nil {
-		return false, err
+	if mapping.SourceTitleBaseline != nil && *mapping.SourceTitleBaseline == source.Title {
+		return db.CalibreTitleRefresh{}, false, nil
 	}
-	if title.Conflict != nil {
-		syncLog.TitleConflicts = append(syncLog.TitleConflicts, *title.Conflict)
-	}
-	switch {
-	case title.Updated || (assetsUpdated && (title.Conflict == nil || !title.Conflict.SourceIdentityChanged)):
-		syncLog.BooksUpdated++
-	case title.Conflict == nil:
-		syncLog.BooksSkipped++
-	}
-	return title.Conflict == nil || !title.Conflict.SourceIdentityChanged, nil
+	title, err := s.calibreRepo.RefreshMappedTitle(ctx, mapping.ID, source.Title, source.UUID)
+	return title, false, err
 }
 
 func mappedAssetPaths(root *os.Root, source *calibre.CalibreBook, formats map[string]calibreFormatRecord) (string, []db.CalibreFormatAsset) {
@@ -763,11 +834,67 @@ func mappedAssetPaths(root *os.Root, source *calibre.CalibreBook, formats map[st
 	return cover, assets
 }
 
-// calibreFormatRecord captures a verified relative path and its observed hash.
+// A matching integer ID provides no permission to read a replacement's files.
+func canObserveCalibreFormats(mapping *models.CalibreBookMapping, uuid string) bool {
+	return mapping == nil || mapping.SourceBookUUID == "" || mapping.SourceBookUUID == uuid
+}
+
+// calibreFormatRecord ties a digest to the opened file and Calibre's metadata.
 type calibreFormatRecord struct {
 	Path string
 	Hash string
 	Size int64
+	Info os.FileInfo
+}
+
+func sampleCalibreFormatFiles(root *os.Root, book *calibre.CalibreBook) map[string]os.FileInfo {
+	dir, ok := calibre.SafeRelativeLibraryPath(book.Path)
+	if !ok {
+		return nil
+	}
+	files := make(map[string]os.FileInfo, len(book.Formats))
+	for i := range book.Formats {
+		_, path, err := calibreFormatPath(dir, &book.Formats[i])
+		if err == nil && path != "" {
+			// Record a missing file too, so a later appearance is detected.
+			files[path], _ = calibre.StatLibraryFile(root, path)
+		}
+	}
+	return files
+}
+
+func calibreFormatFilesUnchanged(root *os.Root, initial map[string]os.FileInfo, hashed map[string]calibreFormatRecord) bool {
+	for _, format := range hashed {
+		if !sameCalibreFile(initial[format.Path], format.Info) {
+			return false
+		}
+	}
+	for path, previous := range initial {
+		current, _ := calibre.StatLibraryFile(root, path)
+		if !sameCalibreFile(previous, current) {
+			return false
+		}
+	}
+	return true
+}
+
+func sameCalibreFile(a, b os.FileInfo) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
+func calibreFormatPath(dir string, format *calibre.CalibreFormat) (extension, path string, err error) {
+	extension = calibre.MapCalibreFormat(format)
+	if extension == "" || format.Name == "" {
+		return extension, "", nil
+	}
+	// Validate the source filename before joining it to the book directory.
+	if err := calibre.SafeFilenameSegment(format.Name); err != nil {
+		return extension, "", err
+	}
+	return extension, filepath.Join(dir, format.Name+"."+extension), nil
 }
 
 // pickCanonicalFormatHash deterministically selects one hash from the map of
@@ -799,15 +926,8 @@ func (s *CalibreSyncService) hashFormatsForBook(
 	ctx context.Context,
 	libraryRoot *os.Root,
 	cb *calibre.CalibreBook,
-	reader calibreReader,
+	formats []calibre.CalibreFormat,
 ) (map[string]calibreFormatRecord, error) {
-	if cb == nil {
-		return nil, nil
-	}
-	formats, err := reader.GetBookFormats(ctx, cb.ID)
-	if err != nil {
-		return nil, fmt.Errorf("listing formats: %w", err)
-	}
 	if len(formats) == 0 {
 		return nil, nil
 	}
@@ -821,25 +941,16 @@ func (s *CalibreSyncService) hashFormatsForBook(
 	out := make(map[string]calibreFormatRecord, len(formats))
 	for i := range formats {
 		f := &formats[i]
-		lowerFmt := calibre.MapCalibreFormat(f)
-		if lowerFmt == "" || f.Name == "" {
-			continue
-		}
-		// CRITICAL-2 (PR-C2): Calibre's data.name column is untrusted —
-		// a poisoned metadata.db can carry "../etc/passwd" or a Windows
-		// reserved device name. Validate it as a single path segment
-		// BEFORE filepath.Join so the on-disk hash + the digital_files
-		// rel-path written downstream cannot escape bookDir / libraryRoot.
-		// Skip with a Warn (the surrounding loop logs and continues for
-		// per-format failures; surfacing an error here would abort the
-		// whole sync over one bad row).
-		if err := calibre.SafeFilenameSegment(f.Name); err != nil {
+		lowerFmt, relPath, err := calibreFormatPath(relBookPath, f)
+		if err != nil {
 			s.logger.Warn("calibre sync: rejecting unsafe format filename segment",
 				"path", cb.Path, "calibreBookID", cb.ID, "format", lowerFmt, "name", f.Name, "error", err)
 			continue
 		}
-		relPath := filepath.Join(relBookPath, f.Name+"."+lowerFmt)
-		hash, err := s.hasher.HashLibraryFile(ctx, libraryRoot, relPath)
+		if relPath == "" {
+			continue
+		}
+		hash, info, err := s.hasher.HashLibraryFileWithInfo(ctx, libraryRoot, relPath)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -848,7 +959,7 @@ func (s *CalibreSyncService) hashFormatsForBook(
 				"path", relPath, "calibreBookID", cb.ID, "format", lowerFmt, "error", err)
 			continue
 		}
-		out[lowerFmt] = calibreFormatRecord{Path: relPath, Hash: hash, Size: f.UncompressedSize}
+		out[lowerFmt] = calibreFormatRecord{Path: relPath, Hash: hash, Size: f.UncompressedSize, Info: info}
 	}
 	return out, nil
 }
@@ -933,13 +1044,21 @@ type calibreImportLookup struct {
 	fileHash string
 }
 
-func calibreImportISBNs(identifiers []calibre.CalibreIdentifier) (string, []string) {
+func sameCalibreISBNObservation(observed, current *calibre.CalibreBook) bool {
+	if observed.UUID != current.UUID || observed.Path != current.Path || observed.Title != current.Title ||
+		observed.AuthorSort != current.AuthorSort || !observed.PubDate.Equal(current.PubDate) ||
+		!observed.LastModified.Equal(current.LastModified) || !observed.Timestamp.Equal(current.Timestamp) {
+		return false
+	}
+	slices.Sort(observed.ISBNs)
+	slices.Sort(current.ISBNs)
+	return slices.Equal(observed.ISBNs, current.ISBNs)
+}
+
+func calibreImportISBNs(values []string) (string, []string) {
 	var canonical, original10 string
-	for _, identifier := range identifiers {
-		if !strings.EqualFold(strings.TrimSpace(identifier.Type), "isbn") {
-			continue
-		}
-		original := strings.TrimSpace(identifier.Value)
+	for _, value := range values {
+		original := strings.TrimSpace(value)
 		isbn := metadata.CanonicalISBN13(original)
 		if isbn == "" {
 			continue
@@ -1130,17 +1249,38 @@ func (s *CalibreSyncService) calibreImportLinks(ctx context.Context, authors []c
 	return authorIDs, tagIDs, nil
 }
 
+func (s *CalibreSyncService) calibreISBNObservation(ctx context.Context, bookID int64, root string, source *calibre.CalibreBook, isbn, sourceKey string, fileHash *string) (db.CalibreISBNObservation, error) {
+	if isbn == "" {
+		return db.CalibreISBNObservation{}, nil
+	}
+	book, err := s.bookRepo.GetByID(ctx, bookID)
+	if err != nil {
+		return db.CalibreISBNObservation{}, fmt.Errorf("reading catalog book for Calibre ISBN: %w", err)
+	}
+	catalogYear := calibreImportPublicationYear(book.PublicationDate)
+	sourceYear := calibreImportPublicationYear(source.PubDate.Format(time.DateOnly))
+	if catalogYear > 0 && sourceYear > 0 && catalogYear != sourceYear {
+		return db.CalibreISBNObservation{}, nil
+	}
+	return db.CalibreISBNObservation{
+		Root: root, UUID: source.UUID, SourceKey: sourceKey, SourceTitle: source.Title,
+		CatalogDate: book.PublicationDate, ISBN13: isbn, FileHash: fileHash,
+		SameKnownYear: catalogYear > 0 && catalogYear == sourceYear,
+	}, nil
+}
+
 type calibreImportObservation struct {
-	identifiers []calibre.CalibreIdentifier
-	authors     []calibre.CalibreAuthor
-	formats     []models.BookFormat
-	tags        []string
-	tagErr      error
+	isbn      string
+	isbnForms []string
+	authors   []calibre.CalibreAuthor
+	formats   []models.BookFormat
+	tags      []string
+	tagErr    error
 }
 
 // Collect source metadata ahead of the catalog write so a registration edit
 // can proceed even if the Calibre reader stalls on a sidecar query.
-func (s *CalibreSyncService) observeCalibreImport(ctx context.Context, cb *calibre.CalibreBook, reader calibreReader) (calibreImportObservation, error) {
+func (s *CalibreSyncService) observeCalibreImport(ctx context.Context, cb *calibre.CalibreBook, reader calibreReader, formats []calibre.CalibreFormat) (calibreImportObservation, error) {
 	// Enrich cb with sidecar fields the mapper needs. Errors here are fatal
 	// for the book — a partial enrichment would silently drop fields the
 	// book-detail page is supposed to render.
@@ -1173,35 +1313,19 @@ func (s *CalibreSyncService) observeCalibreImport(ctx context.Context, cb *calib
 		cb.Series = series
 	}
 
-	calibreIdentifiers, err := reader.GetBookIdentifiers(ctx, cb.ID)
-	if err != nil {
-		// The source binding remains stable when ISBNs become readable again.
-		s.logger.Warn("calibre sync: reading identifiers", "calibreBookID", cb.ID, "error", err)
-		calibreIdentifiers = nil
-	}
+	isbn, isbnForms := calibreImportISBNs(cb.ISBNs)
 	calibreAuthors, err := reader.GetBookAuthors(ctx, cb.ID)
 	if err != nil {
 		return calibreImportObservation{}, fmt.Errorf("getting calibre authors: %w", err)
 	}
 
-	// Pre-compute the per-book format set so we can stamp `media_type`
-	// onto the Book before Create rather than PATCHing it in afterwards.
-	// A failure here is non-fatal (mirrors the post-Create fallback below):
-	// we log and let media_type default to unknown, and the format set
-	// is also not written. The next sync gets another chance to fix it.
 	var preBookFormats []models.BookFormat
 	if s.bookFormatRepo != nil {
-		var bfErr error
-		preBookFormats, bfErr = s.buildBookFormatRows(ctx, 0, cb, reader)
-		if bfErr != nil {
-			s.logger.Warn("calibre sync: building book_formats",
-				"calibreBookID", cb.ID, "error", bfErr)
-			preBookFormats = nil
-		}
+		preBookFormats = s.buildBookFormatRows(cb, formats)
 	}
 	tags, tagErr := reader.GetBookTags(ctx, cb.ID)
 	return calibreImportObservation{
-		identifiers: calibreIdentifiers, authors: calibreAuthors, formats: preBookFormats,
+		isbn: isbn, isbnForms: isbnForms, authors: calibreAuthors, formats: preBookFormats,
 		tags: tags, tagErr: tagErr,
 	}, nil
 }
@@ -1210,10 +1334,11 @@ func (s *CalibreSyncService) observeCalibreImport(ctx context.Context, cb *calib
 func (s *CalibreSyncService) importBook(
 	ctx context.Context,
 	library *models.CalibreLibrary,
-	sourceRoot string,
+	root, sourceKey string,
 	cb *calibre.CalibreBook,
 	observation calibreImportObservation,
 	formatHashes map[string]calibreFormatRecord,
+	canonicalHash *string,
 ) (*models.CalibreBookMapping, error) {
 	book := calibre.MapBook(cb)
 	book.LibraryID = library.OwnerLibraryID
@@ -1251,13 +1376,12 @@ func (s *CalibreSyncService) importBook(
 	// Titles and author credits alone cannot identify a Calibre work.
 	// Source coordinates let a retry find its own book without folding
 	// unrelated rows or depending on a reusable registration ID.
-	sourceKey := calibreSourceWorkKey(sourceRoot, cb, observation.authors, book.PublicationDate)
 	lookups := make([]calibreImportLookup, 0, 2)
-	if isbn, forms := calibreImportISBNs(observation.identifiers); isbn != "" {
-		lookups = append(lookups, calibreImportLookup{workKey: "isbn:" + isbn, isbns: forms})
+	if observation.isbn != "" {
+		lookups = append(lookups, calibreImportLookup{workKey: "isbn:" + observation.isbn, isbns: observation.isbnForms})
 	}
-	if hash := pickCanonicalFormatHash(formatHashes); hash != nil {
-		lookups = append(lookups, calibreImportLookup{workKey: "calibre-file:" + *hash, fileHash: *hash})
+	if canonicalHash != nil {
+		lookups = append(lookups, calibreImportLookup{workKey: "calibre-file:" + *canonicalHash, fileHash: *canonicalHash})
 	}
 
 	stored, shouldMerge, err := s.findOrCreateCalibreImportBook(ctx, book, sourceKey, lookups, func() ([]int64, []int64, error) {
@@ -1276,14 +1400,8 @@ func (s *CalibreSyncService) importBook(
 		}
 	}
 
-	// Persist the book_formats set so the book-detail page can render the
-	// "Editions & Copies" list without round-tripping Calibre. Reuse the
-	// preBookFormats slice computed above for the media_type derivation —
-	// it was produced from the exact same `reader.GetBookFormats` call,
-	// so re-fetching here would be a wasted round-trip. Stamp BookID on
-	// each row now that we have the real id. Failures are logged but not
-	// fatal for the same reason as digital_files: the book mapping is
-	// still useful and the next sync replaces the set.
+	// Book Detail uses these format rows without querying Calibre. A write
+	// failure still leaves a usable book mapping, and the next sync can retry.
 	if s.bookFormatRepo != nil && len(preBookFormats) > 0 {
 		for i := range preBookFormats {
 			preBookFormats[i].BookID = bookID
@@ -1346,12 +1464,9 @@ func (s *CalibreSyncService) importBook(
 		// digital edition so the book still carries a source=calibre
 		// row and the merged media_type reflects its digital nature.
 		//
-		// Contract: formatHashes may still be non-empty in this branch
-		// (hashFormatsForBook reads from Calibre's data table directly,
-		// bypassing buildBookFormatRows). If it is, every format key
-		// must still resolve to an edition id so writeDigitalFilesForFormats
-		// can attach the digital_files rows. We point every hash's key
-		// at the one catch-all edition — the digital_files table allows
+		// The hash set can still be populated when book_formats storage is
+		// unwired. Point those hashes at the catch-all edition, since
+		// the digital_files table allows
 		// multiple files per edition_id (no UNIQUE on that column), so
 		// several Calibre formats fanning into a single 'other' edition
 		// is safe.
@@ -1397,7 +1512,11 @@ func (s *CalibreSyncService) importBook(
 		SourceTitleBaseline: &cb.Title,
 		SourceBookUUID:      cb.UUID,
 	}
-	if _, err := s.calibreRepo.CreateBookMapping(ctx, mapping); err != nil {
+	isbnObservation, err := s.calibreISBNObservation(ctx, bookID, root, cb, observation.isbn, sourceKey, canonicalHash)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.calibreRepo.CreateBookMappingWithISBN(ctx, mapping, isbnObservation); err != nil {
 		return nil, fmt.Errorf("creating book mapping: %w", err)
 	}
 
@@ -1488,8 +1607,7 @@ func (s *CalibreSyncService) writeDigitalFilesForFormats(
 	return nil
 }
 
-// buildBookFormatRows reads the full Calibre format set for cb and maps each
-// row into a models.BookFormat suitable for BookFormatRepository.Replace.
+// buildBookFormatRows maps the observed Calibre format set into catalog rows.
 // Every Calibre format surfaces regardless of whether the underlying file
 // was successfully hashed — the UI cares about the format being present,
 // not whether a hash exists. The relative_path uses the same safe-join
@@ -1497,18 +1615,9 @@ func (s *CalibreSyncService) writeDigitalFilesForFormats(
 // land in book_formats. Duplicate formats (same lowercase extension) are
 // collapsed; Calibre's schema permits only one data row per (book, format)
 // in practice but the map dedupe keeps the Replace call safe.
-func (s *CalibreSyncService) buildBookFormatRows(
-	ctx context.Context,
-	bookID int64,
-	cb *calibre.CalibreBook,
-	reader calibreReader,
-) ([]models.BookFormat, error) {
-	formats, err := reader.GetBookFormats(ctx, cb.ID)
-	if err != nil {
-		return nil, fmt.Errorf("listing formats: %w", err)
-	}
+func (s *CalibreSyncService) buildBookFormatRows(cb *calibre.CalibreBook, formats []calibre.CalibreFormat) []models.BookFormat {
 	if len(formats) == 0 {
-		return nil, nil
+		return nil
 	}
 
 	relBookPath, ok := calibre.SafeRelativeLibraryPath(cb.Path)
@@ -1547,13 +1656,12 @@ func (s *CalibreSyncService) buildBookFormatRows(
 			}
 		}
 		out = append(out, models.BookFormat{
-			BookID:       bookID,
 			Format:       lowerFmt,
 			RelativePath: relPath,
 			SizeBytes:    f.UncompressedSize,
 		})
 	}
-	return out, nil
+	return out
 }
 
 // findOrCreateAuthor looks up an author by name; if not found, creates a new one.

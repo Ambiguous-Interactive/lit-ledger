@@ -20,6 +20,10 @@ new sync or backup schedules for it. Their run history starts with their
 first scheduled run. If a schedule disappears or is replaced while an edit
 is being saved, refresh the list before choosing which schedule to edit.
 
+If a Calibre book has a single valid ISBN, sync its library before choosing
+**Enrich**. A verified source can fill a missing catalog ISBN, including on
+existing imports. ISBNs already in the catalog are kept.
+
 For a legacy book whose cover moved before Lit Ledger began tracking the source, see [recover a moved Calibre cover](docs/recover-calibre-cover.md).
 
 To transfer your reading history, open **Import / Export** and select

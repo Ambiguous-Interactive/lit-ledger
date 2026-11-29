@@ -49,10 +49,15 @@ func (r pausedCalibreReader) wait(stage string) {
 	}
 }
 
-func (r pausedCalibreReader) ListBooks(ctx context.Context) ([]calibre.CalibreBook, error) {
-	books, err := r.Reader.ListBooks(ctx)
+func (r pausedCalibreReader) ListBooksForSync(ctx context.Context, includeFormats func(*calibre.CalibreBook) bool, observe func(*calibre.CalibreBook)) ([]calibre.CalibreBook, error) {
+	books, err := r.Reader.ListBooksForSync(ctx, includeFormats, observe)
 	r.wait("list")
 	return books, err
+}
+
+func (r pausedCalibreReader) GetBookForSync(ctx context.Context, id int64) (*calibre.CalibreBook, error) {
+	r.wait("ISBN recheck")
+	return r.Reader.GetBookForSync(ctx, id)
 }
 
 func (r pausedCalibreReader) GetBookTags(ctx context.Context, id int64) ([]string, error) {

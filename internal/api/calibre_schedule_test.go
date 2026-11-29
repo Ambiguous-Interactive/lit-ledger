@@ -82,7 +82,7 @@ type blockingCalibreReader struct {
 	release chan struct{}
 }
 
-func (r blockingCalibreReader) ListBooks(ctx context.Context) ([]calibre.CalibreBook, error) {
+func (r blockingCalibreReader) ListBooksForSync(ctx context.Context, includeFormats func(*calibre.CalibreBook) bool, observe func(*calibre.CalibreBook)) ([]calibre.CalibreBook, error) {
 	close(r.started)
 	select {
 	case <-r.release:

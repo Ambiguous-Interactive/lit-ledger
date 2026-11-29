@@ -114,9 +114,24 @@ func (h *Hasher) hashReadCloser(ctx context.Context, rc io.ReadCloser) (string, 
 
 // HashLibraryFile hashes a regular file confined to the configured library.
 func (h *Hasher) HashLibraryFile(ctx context.Context, root *os.Root, path string) (string, error) {
+	hash, _, err := h.HashLibraryFileWithInfo(ctx, root, path)
+	return hash, err
+}
+
+// HashLibraryFileWithInfo also records the identity of the opened file
+// before reading it, so callers can check that the hash still applies.
+func (h *Hasher) HashLibraryFileWithInfo(ctx context.Context, root *os.Root, path string) (string, os.FileInfo, error) {
 	f, err := OpenLibraryFile(root, path)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return h.hashReadCloser(ctx, f)
+	info, err := f.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = fmt.Errorf("calibre file %q is not a regular file", path)
+	}
+	if err != nil {
+		return "", nil, errors.Join(err, f.Close())
+	}
+	hash, err := h.hashReadCloser(ctx, f)
+	return hash, info, err
 }

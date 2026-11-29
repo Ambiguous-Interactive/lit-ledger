@@ -37,24 +37,39 @@ func ResolveLibraryFile(root, path string) (relative string, target string, err 
 // OpenLibraryFile opens a regular file under the pinned library root. A
 // contained absolute symlink is opened through its resolved relative target.
 func OpenLibraryFile(root *os.Root, path string) (*os.File, error) {
+	relative, _, err := statLibraryFile(root, path)
+	if err != nil {
+		return nil, err
+	}
+	return root.Open(relative)
+}
+
+// StatLibraryFile returns information about a regular file confined to the
+// library root, following the same path rules as OpenLibraryFile.
+func StatLibraryFile(root *os.Root, path string) (os.FileInfo, error) {
+	_, info, err := statLibraryFile(root, path)
+	return info, err
+}
+
+func statLibraryFile(root *os.Root, path string) (string, os.FileInfo, error) {
 	relative, ok := SafeRelativeLibraryPath(path)
 	if !ok {
-		return nil, fmt.Errorf("unsafe Calibre file path %q", path)
+		return "", nil, fmt.Errorf("unsafe Calibre file path %q", path)
 	}
 	info, err := root.Stat(relative)
 	if err != nil {
 		resolved, _, resolveErr := ResolveLibraryFile(root.Name(), relative)
 		if resolveErr != nil {
-			return nil, err
+			return "", nil, err
 		}
 		relative = resolved
 		info, err = root.Stat(relative)
 		if err != nil {
-			return nil, err
+			return "", nil, err
 		}
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("calibre file %q is not a regular file", path)
+		return "", nil, fmt.Errorf("calibre file %q is not a regular file", path)
 	}
-	return root.Open(relative)
+	return relative, info, nil
 }

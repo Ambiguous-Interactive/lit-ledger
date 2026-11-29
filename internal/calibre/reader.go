@@ -4,8 +4,10 @@ package calibre
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	dbpkg "github.com/wallstop/lit-ledger/internal/db"
@@ -28,10 +30,8 @@ var calibreTimeFormats = []string{
 
 // CalibreBook represents a book record from the Calibre metadata.db.
 //
-// Note: Calibre's real schema does not have `books.isbn` or `books.lccn`
-// columns — ISBN and LCCN values live in the `identifiers` table
-// (type='isbn' / type='lccn') and are retrieved via GetBookIdentifiers +
-// MapIdentifiers. This struct intentionally omits ISBN/LCCN fields.
+// Identifiers live in Calibre's identifiers table. ListBooksForSync reads
+// ISBNs from that table in the same snapshot as the book rows.
 //
 // Sidecar enrichment fields (Language, Publisher, Series, Rating) live on
 // this struct but are not populated by scanBook — they require separate
@@ -51,6 +51,8 @@ type CalibreBook struct {
 	PubDate      time.Time
 	LastModified time.Time
 	Description  string
+	ISBNs        []string
+	Formats      []CalibreFormat
 
 	// Language is the ISO 639 code or human name from Calibre's languages
 	// table. Empty if the book has no language set.
@@ -242,13 +244,108 @@ const bookColumns = `b.id, b.title, b.sort, b.timestamp, b.pubdate, b.series_ind
 
 // ListBooks returns all books in the Calibre library with their descriptions.
 func (r *Reader) ListBooks(ctx context.Context) ([]CalibreBook, error) {
+	return r.listBooks(ctx, r.db)
+}
+
+// ListBooksForSync reads books and ISBNs from one source snapshot. A non-nil
+// includeFormats selects which ISBN-bearing books also need formats. Observe
+// runs for those selected books while the read transaction is open. Keep both
+// callbacks to quick metadata reads so Calibre can resume writes promptly.
+// After a sidecar read error, the returned headers still identify removed or
+// replaced sources whose old asset coordinates must be withdrawn.
+func (r *Reader) ListBooksForSync(ctx context.Context, includeFormats func(*CalibreBook) bool, observe func(*CalibreBook)) ([]CalibreBook, error) {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("opening Calibre book snapshot: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	books, err := r.listBooks(ctx, tx)
+	if err != nil || len(books) == 0 {
+		return books, err
+	}
+	isbns, err := readSyncISBNs(ctx, tx, nil)
+	if err != nil {
+		return books, err
+	}
+	isbnBookIDs := make([]int64, 0, len(isbns))
+	isbnBooks := make([]*CalibreBook, 0, len(isbns))
+	for i := range books {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		book := &books[i]
+		book.ISBNs = isbns[book.ID]
+		if len(book.ISBNs) == 0 || (includeFormats != nil && !includeFormats(book)) {
+			continue
+		}
+		isbnBookIDs = append(isbnBookIDs, book.ID)
+		isbnBooks = append(isbnBooks, book)
+	}
+	if len(isbnBookIDs) == 0 {
+		return books, nil
+	}
+	formats, err := readBookFormats(ctx, tx, isbnBookIDs)
+	if err != nil {
+		return books, err
+	}
+	isbnFormats := make(map[int64][]CalibreFormat, len(isbnBookIDs))
+	for _, format := range formats {
+		isbnFormats[format.BookID] = append(isbnFormats[format.BookID], format)
+	}
+	for _, book := range isbnBooks {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		book.Formats = isbnFormats[book.ID]
+		if observe != nil {
+			observe(book)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return books, nil
+}
+
+// GetBookForSync reads the current header, ISBNs, and formats for one observed book.
+func (r *Reader) GetBookForSync(ctx context.Context, id int64) (*CalibreBook, error) {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("opening Calibre book snapshot: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	book, err := r.getBook(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	isbns, err := readSyncISBNs(ctx, tx, &id)
+	if err != nil {
+		return nil, err
+	}
+	book.ISBNs = isbns[id]
+	book.Formats, err = readBookFormats(ctx, tx, []int64{id})
+	if err != nil {
+		return nil, err
+	}
+	return book, nil
+}
+
+type calibreBookQueryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func (r *Reader) listBooks(ctx context.Context, reader calibreBookQueryer) ([]CalibreBook, error) {
 	//#nosec G202 -- uuidColumn is one of two repository-owned SQL literals selected at open
 	query := `SELECT ` + bookColumns + ", " + r.uuidColumn + `
 		FROM books b
 		LEFT JOIN comments c ON c.book = b.id
 		ORDER BY b.id`
 
-	rows, err := r.db.QueryContext(ctx, query)
+	//#nosec G701 -- query fragments are repository-owned and never include input
+	rows, err := reader.QueryContext(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("listing calibre books: %w", err)
 	}
@@ -268,15 +365,70 @@ func (r *Reader) ListBooks(ctx context.Context) ([]CalibreBook, error) {
 	return books, nil
 }
 
+// readSyncISBNs omits unreadable ISBNs without stopping the catalog import.
+func readSyncISBNs(ctx context.Context, tx *sql.Tx, bookID *int64) (map[int64][]string, error) {
+	var hasISBNColumns bool
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) = 3 FROM pragma_table_info('identifiers')
+		WHERE lower(name) IN ('book', 'type', 'val')`).Scan(&hasISBNColumns); err != nil {
+		return nil, fmt.Errorf("checking Calibre identifier columns: %w", err)
+	}
+	if !hasISBNColumns {
+		return nil, nil
+	}
+
+	query := `SELECT book, type, val FROM identifiers`
+	var args []any
+	if bookID != nil {
+		query += ` WHERE book = ?`
+		args = append(args, *bookID)
+	}
+	//#nosec G701 -- query fragments are repository-owned and book ID is bound
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("listing Calibre ISBNs: %w", err)
+	}
+	defer rows.Close()
+
+	isbns := make(map[int64][]string)
+	unreadable := make(map[int64]bool)
+	for rows.Next() {
+		var id sql.NullInt64
+		var kind, value sql.NullString
+		if err := rows.Scan(&id, &kind, &value); err != nil || !id.Valid {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(kind.String), "isbn") {
+			continue
+		}
+		if !value.Valid {
+			unreadable[id.Int64] = true
+			delete(isbns, id.Int64)
+			continue
+		}
+		if !unreadable[id.Int64] {
+			isbns[id.Int64] = append(isbns[id.Int64], value.String)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating Calibre ISBNs: %w", err)
+	}
+	return isbns, nil
+}
+
 // GetBook returns a single book by its Calibre ID.
 func (r *Reader) GetBook(ctx context.Context, id int64) (*CalibreBook, error) {
+	return r.getBook(ctx, r.db, id)
+}
+
+func (r *Reader) getBook(ctx context.Context, reader calibreBookQueryer, id int64) (*CalibreBook, error) {
 	//#nosec G202 -- uuidColumn is one of two repository-owned SQL literals and the ID is bound
 	query := `SELECT ` + bookColumns + ", " + r.uuidColumn + `
 		FROM books b
 		LEFT JOIN comments c ON c.book = b.id
 		WHERE b.id = ?`
 
-	row := r.db.QueryRowContext(ctx, query, id)
+	//#nosec G701 -- query fragments are repository-owned and book ID is bound
+	row := reader.QueryRowContext(ctx, query, id)
 	b, err := scanBook(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("calibre book %d: %w", id, ErrBookNotFound)
@@ -373,12 +525,19 @@ func (r *Reader) GetBookSeries(ctx context.Context, bookID int64) (*CalibreSerie
 
 // GetBookFormats returns the available file formats for a Calibre book.
 func (r *Reader) GetBookFormats(ctx context.Context, bookID int64) ([]CalibreFormat, error) {
-	query := `SELECT id, book, format, name, uncompressed_size
-		FROM data
-		WHERE book = ?
-		ORDER BY format`
+	return readBookFormats(ctx, r.db, []int64{bookID})
+}
 
-	rows, err := r.db.QueryContext(ctx, query, bookID)
+func readBookFormats(ctx context.Context, reader calibreBookQueryer, bookIDs []int64) ([]CalibreFormat, error) {
+	ids, err := json.Marshal(bookIDs)
+	if err != nil {
+		return nil, fmt.Errorf("encoding Calibre format book IDs: %w", err)
+	}
+	// Bind the IDs as one value so large libraries stay below SQLite's parameter limit.
+	query := `SELECT id, book, format, name, uncompressed_size FROM data
+		WHERE book IN (SELECT value FROM json_each(?))
+		ORDER BY book, format, id`
+	rows, err := reader.QueryContext(ctx, query, string(ids))
 	if err != nil {
 		return nil, fmt.Errorf("listing calibre book formats: %w", err)
 	}
