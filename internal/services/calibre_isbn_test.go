@@ -233,6 +233,46 @@ func TestCalibreSyncPreservesISBNForEnrichmentServiceDBContract(t *testing.T) {
 	}
 }
 
+func TestCalibreMappedISBNRequiresVerifiedOriginalFileServiceDBContract(t *testing.T) {
+	services.RunServiceDBContractForTest(t, "calibre-isbn-original-file", func(t *testing.T, database *db.DB) {
+		ctx := t.Context()
+		repo := db.NewCalibreRepository(database)
+		library := &models.CalibreLibrary{Name: "Legacy Calibre", LibraryPath: t.TempDir(), IsActive: true}
+		if _, err := repo.CreateLibrary(ctx, library); err != nil {
+			t.Fatal(err)
+		}
+		const title, date = "Same title", "1985-01-15"
+		bookID, err := db.NewBookRepository(database).Create(ctx, &models.Book{
+			LibraryID: library.OwnerLibraryID, Title: title, PublicationDate: date,
+			Source: "calibre", MediaType: models.MediaTypeDigital,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mapping := &models.CalibreBookMapping{LibraryID: library.ID, CalibreBookID: 1, BookID: bookID}
+		if _, err := repo.CreateBookMapping(ctx, mapping); err != nil {
+			t.Fatal(err)
+		}
+		logID, err := repo.CreateSyncLog(ctx, &models.CalibreSyncLog{LibraryID: library.ID, Status: "completed"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hash := strings.Repeat("1", 64)
+		if err := repo.CreateBookPresence(ctx, &models.CalibreBookPresence{
+			SyncLogID: logID, LibraryID: library.ID, CalibreBookID: mapping.CalibreBookID, BookID: &bookID, FileHash: &hash,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		added, err := repo.FillMappedISBN(ctx, mapping.ID, db.CalibreISBNObservation{
+			Root: library.LibraryPath, SourceTitle: title, CatalogDate: date, SameKnownYear: true,
+			ISBN13: "9780312932084", FileHash: &hash,
+		})
+		if err != nil || added {
+			t.Fatalf("ISBN fill from unverified original observation = %t, %v, want no catalog update", added, err)
+		}
+	})
+}
+
 func seedCalibreISBNWorks(t *testing.T, ctx context.Context, withUUID bool) (string, *sql.DB) {
 	t.Helper()
 	root := t.TempDir()

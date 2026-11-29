@@ -67,7 +67,7 @@ func testCalibreFileKeyCompletion(t *testing.T, database *DB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := func() *models.CalibreSyncLog {
+	start := func(matchingHashes []string) *models.CalibreSyncLog {
 		t.Helper()
 		log := &models.CalibreSyncLog{LibraryID: library.ID}
 		if _, err := repo.CreateSyncLog(ctx, log); err != nil {
@@ -75,7 +75,7 @@ func testCalibreFileKeyCompletion(t *testing.T, database *DB) {
 		}
 		if err := repo.CreateBookPresence(ctx, &models.CalibreBookPresence{
 			SyncLogID: log.ID, LibraryID: library.ID, CalibreBookID: 1,
-			BookID: &book.ID, FileHash: &hash,
+			BookID: &book.ID, FileHash: &hash, MatchingFileHashes: matchingHashes,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -89,14 +89,24 @@ func testCalibreFileKeyCompletion(t *testing.T, database *DB) {
 		}
 	}
 
-	first := start()
+	first := start([]string{hash})
 	assertMatch(0)
 	if updated, err := repo.FailRunningSyncLog(ctx, first); err != nil || !updated {
 		t.Fatalf("FailRunningSyncLog(running) = %t, %v", updated, err)
 	}
 	assertMatch(0)
 
-	retry := start()
+	unverified := start(nil)
+	unverified.Status = "completed"
+	if err := repo.UpdateSyncLog(ctx, unverified); err != nil {
+		t.Fatal(err)
+	}
+	assertMatch(0)
+	if pending, err := books.FindByWorkKeyInLibrary(ctx, library.OwnerLibraryID, PendingCalibreFileWorkKey(hash, sourceKey)); err != nil || pending.ID != book.ID {
+		t.Fatalf("unverified observation changed the original reservation: book %+v, %v", pending, err)
+	}
+
+	retry := start([]string{hash})
 	retry.Status = "completed"
 	if err := repo.UpdateSyncLog(ctx, retry); err != nil {
 		t.Fatal(err)

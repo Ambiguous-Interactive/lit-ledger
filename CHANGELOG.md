@@ -369,6 +369,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Calibre sync keeps a reused UUID-less row’s replacement bytes in version history and requires verified file evidence before using them to match a copy from another registration. Exact-source retries can recover the existing catalog mapping.
+
 - Simultaneous Calibre imports into one library use completed file evidence to group matching copies and retain both download paths. Canceled syncs record their outcomes. Removing or repointing a registration releases other imports while the old reader closes.
 
 - Calibre sync can group new copies that share a verified file within the same Lit Ledger library, even when the Calibre libraries store different sets of formats. Source-specific downloads are retained. Conflicting publication years, ambiguous file matches, and ISBN and file matches that identify different books keep the copies separate.

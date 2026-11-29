@@ -17,9 +17,8 @@ func combineCalibreFileMatches(first, second int64) int64 {
 	}
 }
 
-func (m calibreSyncFileMatches) record(bookID int64, representative string, additional []string) {
-	m[representative] = combineCalibreFileMatches(m[representative], bookID)
-	for _, hash := range additional {
+func (m calibreSyncFileMatches) record(bookID int64, hashes []string) {
+	for _, hash := range hashes {
 		m[hash] = combineCalibreFileMatches(m[hash], bookID)
 	}
 }

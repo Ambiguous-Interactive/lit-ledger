@@ -2,9 +2,12 @@ package services_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -315,6 +318,254 @@ func TestCalibreSyncIgnoresReplacementBytesFromMappedLegacyRowServiceDBContract(
 		}
 		if incoming.BookID == original.BookID {
 			t.Fatalf("replacement bytes from a legacy row attached a new row to catalog book %d", original.BookID)
+		}
+	})
+}
+
+func TestCalibreCompletedLegacyFileMatchingServiceDBContract(t *testing.T) {
+	const originalPDF = "original PDF"
+	for _, tc := range []struct {
+		name                                              string
+		replace, uuid, reconnect, move, pending, wantSame bool
+		changePDF, missingPDF, ambiguousLegacyFiles       bool
+	}{
+		{name: "unchanged legacy source", wantSame: true},
+		{name: "reused legacy ID", replace: true},
+		{name: "re-register unchanged legacy root", reconnect: true, wantSame: true},
+		{name: "re-register equivalent bytes at a new path", reconnect: true, move: true, wantSame: true},
+		{name: "re-register moved EPUB with duplicate unscoped paths", reconnect: true, move: true, ambiguousLegacyFiles: true, wantSame: true},
+		{name: "re-register moved copy with changed secondary format", reconnect: true, move: true, changePDF: true, wantSame: true},
+		{name: "re-register moved ISBN copy with missing secondary format", reconnect: true, move: true, missingPDF: true},
+		{name: "retry pending legacy import before asset writes", pending: true, wantSame: true},
+		{name: "re-register reused legacy ID", reconnect: true, replace: true},
+		{name: "UUID-backed format change", replace: true, uuid: true, wantSame: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			services.RunServiceDBContractForTest(t, "calibre-completed-legacy-file", func(t *testing.T, database *db.DB) {
+				ctx := t.Context()
+				repo := db.NewCalibreRepository(database)
+				formats := []seedFormat{{format: "epub", name: "book", content: "original"}}
+				if tc.move {
+					formats = append(formats, seedFormat{format: "pdf", name: "book", content: originalPDF})
+				}
+				root := createTestCalibreDBWithFormats(t, t.TempDir(), []seedBookWithFormats{{
+					id: 1, title: "Same title", relPath: "original",
+					formats: formats,
+				}})
+				service := newSyncService(t, database)
+				registration, err := service.AddLibrary(ctx, "Legacy", root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				source := openCalibreSharedFormatSource(t, root)
+				if tc.uuid {
+					if _, err := source.ExecContext(ctx, "ALTER TABLE books ADD COLUMN uuid TEXT; UPDATE books SET uuid = 'original-uuid' WHERE id = 1"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.missingPDF {
+					if _, err := source.ExecContext(ctx, "INSERT INTO identifiers (book, type, val) VALUES (1, 'isbn', '9780312932084')"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var original *models.CalibreBookMapping
+				if tc.pending {
+					normalizedRoot, err := db.NormalizeCalibreSourceRoot(root)
+					if err != nil {
+						t.Fatal(err)
+					}
+					sourceKey := db.CalibreSourceKey(normalizedRoot, 1, "", "same title", "2020-01-01")
+					digest := fmt.Sprintf("%x", sha256.Sum256([]byte("original")))
+					book, err := db.NewBookRepository(database).CreateCalibreImport(ctx, &models.Book{
+						LibraryID: registration.OwnerLibraryID, Title: "Same title", PublicationDate: "2020-01-01",
+						Source: "calibre", MediaType: models.MediaTypeDigital,
+					}, db.PendingCalibreFileWorkKey(digest, sourceKey), sourceKey, nil, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					original = &models.CalibreBookMapping{BookID: book.ID}
+				} else {
+					original = syncCalibreSharedFormatLibrary(t, service, repo, registration)
+				}
+				if tc.ambiguousLegacyFiles {
+					edition, err := db.NewEditionsRepository(database).UpsertByBookSourceFormat(ctx, &models.Edition{
+						BookID: original.BookID, SourceID: "calibre", Format: "epub",
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					hash := fmt.Sprintf("%x", sha256.Sum256([]byte("earlier recorded bytes")))
+					if _, err := repo.InsertDigitalFileForEdition(ctx, edition, "legacy/earlier.epub", hash, 1); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.reconnect {
+					if err := service.DeleteLibrary(ctx, registration.ID); err != nil {
+						t.Fatal(err)
+					}
+					if mapping, err := repo.GetBookMappingByCalibreID(ctx, registration.ID, 1); !errors.Is(err, db.ErrNotFound) {
+						t.Fatalf("deleted registration mapping = %+v, %v, want missing", mapping, err)
+					}
+				}
+				content := "original"
+				if tc.replace {
+					content = "replaced"
+					if _, err := source.ExecContext(ctx, "UPDATE books SET path = 'replacement' WHERE id = 1"); err != nil {
+						t.Fatal(err)
+					}
+					dir := filepath.Join(root, "replacement")
+					if err := os.Mkdir(dir, 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(dir, "book.epub"), []byte(content), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.move {
+					if err := os.Rename(filepath.Join(root, "original"), filepath.Join(root, "moved")); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := source.ExecContext(ctx, "UPDATE books SET path = 'moved' WHERE id = 1"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.changePDF {
+					if err := os.WriteFile(filepath.Join(root, "moved", "book.pdf"), []byte("replaced PDF"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.missingPDF {
+					if err := os.Remove(filepath.Join(root, "moved", "book.pdf")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.reconnect {
+					registration, err = service.AddLibrary(ctx, "Legacy re-registered", root)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				repeat := syncCalibreSharedFormatLibrary(t, service, repo, registration)
+				if repeat.BookID != original.BookID || repeat.SourceBookUUID != original.SourceBookUUID || (!tc.reconnect && !tc.pending && repeat.ID != original.ID) {
+					t.Fatalf("source retry changed original mapping %+v to %+v", original, repeat)
+				}
+				if tc.reconnect || tc.pending {
+					format, err := db.NewBookFormatRepository(database).GetByBookAndFormat(ctx, original.BookID, "epub")
+					wantPath, wantHash := filepath.Join("original", "book.epub"), fmt.Sprintf("%x", sha256.Sum256([]byte("original")))
+					if tc.move {
+						wantPath = filepath.Join("moved", "book.epub")
+					}
+					if err != nil || filepath.FromSlash(format.RelativePath) != wantPath {
+						t.Fatalf("re-registered download format = %+v, %v, want %q", format, err, wantPath)
+					}
+					locations, managed, err := repo.ListMediaLocations(ctx, original.BookID, "epub", "", format.RelativePath, format.SizeBytes)
+					if err != nil || !managed || len(locations) != 1 || locations[0].Root != root || filepath.FromSlash(locations[0].Path) != wantPath || locations[0].ExpectedHash != wantHash {
+						t.Fatalf("download = %+v, managed %t, %v, want path %q, hash %q", locations, managed, err, wantPath, wantHash)
+					}
+					bytes, err := os.ReadFile(filepath.Join(locations[0].Root, locations[0].Path))
+					if err != nil || string(bytes) != "original" {
+						t.Fatalf("saved download = %q, %v, want original bytes", bytes, err)
+					}
+				}
+				if tc.move {
+					format, err := db.NewBookFormatRepository(database).GetByBookAndFormat(ctx, original.BookID, "pdf")
+					if err != nil {
+						t.Fatal(err)
+					}
+					locations, managed, err := repo.ListMediaLocations(ctx, original.BookID, "pdf", "", format.RelativePath, format.SizeBytes)
+					if err != nil || !managed {
+						t.Fatalf("PDF download locations = %+v, managed %t, %v", locations, managed, err)
+					}
+					movedPath := filepath.Join("moved", "book.pdf")
+					wantHash := fmt.Sprintf("%x", sha256.Sum256([]byte(originalPDF)))
+					if tc.changePDF || tc.missingPDF {
+						for _, location := range locations {
+							if filepath.FromSlash(location.Path) == movedPath || location.ExpectedHash != wantHash {
+								t.Fatalf("changed PDF leaked into catalog downloads: %+v", locations)
+							}
+						}
+					} else {
+						if len(locations) != 1 || locations[0].Root != root || filepath.FromSlash(locations[0].Path) != movedPath || locations[0].ExpectedHash != wantHash {
+							t.Fatalf("PDF download = %+v, want relocated path %q, hash %q", locations, movedPath, wantHash)
+						}
+						bytes, err := os.ReadFile(filepath.Join(locations[0].Root, locations[0].Path))
+						if err != nil || string(bytes) != originalPDF {
+							t.Fatalf("saved PDF download = %q, %v, want original bytes", bytes, err)
+						}
+					}
+
+				}
+				versions, err := repo.ListVersionsForBook(ctx, original.BookID)
+				wantVersions := []string{fmt.Sprintf("%x", sha256.Sum256([]byte("original")))}
+				if tc.missingPDF {
+					wantVersions = nil
+				} else if tc.reconnect {
+					wantVersions[0] = fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
+				} else if tc.replace {
+					wantVersions = append(wantVersions, fmt.Sprintf("%x", sha256.Sum256([]byte(content))))
+				}
+				gotVersions := make([]string, 0, len(versions))
+				for _, version := range versions {
+					gotVersions = append(gotVersions, version.Hash)
+				}
+				slices.Sort(wantVersions)
+				slices.Sort(gotVersions)
+				if err != nil || !slices.Equal(gotVersions, wantVersions) {
+					t.Fatalf("observed versions = %v, %v, want %v", gotVersions, err, wantVersions)
+				}
+
+				peer, peerPath := seedCalibreSharedFormatLibrary(t, repo, "Peer", "2020-01-01", content, "", registration.OwnerLibraryID)
+				copy := syncCalibreSharedFormatLibrary(t, service, repo, peer)
+				if same := copy.BookID == original.BookID; same != tc.wantSame {
+					t.Fatalf("peer book = %d, original = %d, want same = %t", copy.BookID, original.BookID, tc.wantSame)
+				}
+				locations, _, err := repo.ListMediaLocations(ctx, copy.BookID, "epub", "", "", 0)
+				if err != nil || !slices.ContainsFunc(locations, func(location db.CalibreMediaLocation) bool {
+					return location.Root == peer.LibraryPath && filepath.FromSlash(location.Path) == peerPath
+				}) {
+					t.Fatalf("peer download locations = %+v, %v, want path %q", locations, err, peerPath)
+				}
+				if tc.uuid && !slices.ContainsFunc(locations, func(location db.CalibreMediaLocation) bool {
+					return location.Root == root && filepath.FromSlash(location.Path) == filepath.Join("replacement", "book.epub")
+				}) {
+					t.Fatalf("download locations lost the changed UUID-backed EPUB: %+v", locations)
+				}
+			})
+		})
+	}
+}
+
+func TestCalibreLegacyDownloadUsesVerifiedOlderCatalogPathServiceDBContract(t *testing.T) {
+	services.RunServiceDBContractForTest(t, "calibre-legacy-moved-summary", func(t *testing.T, database *db.DB) {
+		ctx := t.Context()
+		repo := db.NewCalibreRepository(database)
+		service := newSyncService(t, database)
+		root := createTestCalibreDBWithFormats(t, t.TempDir(), []seedBookWithFormats{{
+			id: 1, title: "Legacy title", relPath: "old",
+			formats: []seedFormat{{format: "epub", name: "book", content: "original"}},
+		}})
+		library, err := service.AddLibrary(ctx, "Legacy", root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mapping := syncCalibreSharedFormatLibrary(t, service, repo, library)
+		if err := os.Rename(filepath.Join(root, "old"), filepath.Join(root, "moved")); err != nil {
+			t.Fatal(err)
+		}
+		// An older retry replaced the catalog format before the unique file
+		// hash stopped it from inserting the new digital_files path.
+		moved := filepath.Join("moved", "book.epub")
+		if err := db.NewBookFormatRepository(database).Replace(ctx, mapping.BookID, []models.BookFormat{
+			{Format: "epub", RelativePath: moved, SizeBytes: 8},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		locations, managed, err := repo.ListMediaLocations(ctx, mapping.BookID, "epub", "", moved, 8)
+		wantHash := fmt.Sprintf("%x", sha256.Sum256([]byte("original")))
+		if err != nil || !managed || !slices.ContainsFunc(locations, func(location db.CalibreMediaLocation) bool {
+			return location.Root == root && filepath.FromSlash(location.Path) == moved && location.ExpectedHash == wantHash && location.Size == 8
+		}) {
+			t.Fatalf("download locations = %+v, managed %t, %v, want moved path with original digest", locations, managed, err)
 		}
 	})
 }

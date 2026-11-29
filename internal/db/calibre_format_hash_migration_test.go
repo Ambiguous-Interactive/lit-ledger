@@ -104,7 +104,7 @@ func testCalibreFormatHashUpgrade(t *testing.T, dialectName string) {
 	want := before("safe", representative, validHash, false, false)
 	before("failed", representative, laterFailed, true, false)
 	before("withdrawn", representative, withdrawn, false, true)
-	before("empty", representative, emptyCalibreFileHash, false, false)
+	before("empty", strings.Repeat("6", 64), emptyCalibreFileHash, false, false)
 	before("empty anchor", emptyCalibreFileHash, emptyAnchor, false, false)
 	for range 2 {
 		if err := RunMigrationsWithDialect(ctx, database.Writer(), d); err != nil {
@@ -126,7 +126,11 @@ func testCalibreFormatHashUpgrade(t *testing.T, dialectName string) {
 			t.Fatalf("%s match = %d, ambiguous %t, %v, want %d", tc.name, id, ambiguous, err, tc.want)
 		}
 	}
-	id, ambiguous, err := repo.FindCalibreFileMatch(ctx, owner.ID, validHash, []string{emptyCalibreFileHash})
+	id, ambiguous, err := repo.FindCalibreFileMatch(ctx, owner.ID, representative, nil)
+	if id != want || ambiguous || err != nil {
+		t.Fatalf("old corroborated representative = %d, ambiguous %t, %v, want %d", id, ambiguous, err, want)
+	}
+	id, ambiguous, err = repo.FindCalibreFileMatch(ctx, owner.ID, validHash, []string{emptyCalibreFileHash})
 	if id != want || ambiguous || err != nil {
 		t.Fatalf("match with empty additional hash = %d, ambiguous %t, %v, want %d", id, ambiguous, err, want)
 	}

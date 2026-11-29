@@ -456,6 +456,7 @@ func (r *CalibreRepository) completeCalibreFileKeys(ctx context.Context, tx *sql
 	query := r.rewrite(`WITH reservations AS (
 		SELECT MIN(b.id) AS book_id, b.library_id, ? || p.file_hash AS verified_key
 		FROM calibre_book_presence p
+		JOIN calibre_book_presence_formats f ON f.presence_id = p.id AND f.file_hash = p.file_hash
 		JOIN calibre_sync_log s ON s.id = p.sync_log_id AND s.library_id = p.library_id
 		JOIN calibre_libraries l ON l.id = p.library_id
 		JOIN books b ON b.id = p.book_id AND b.library_id = l.owner_library_id
@@ -812,8 +813,8 @@ func (r *CalibreRepository) BulkCreateBookPresence(ctx context.Context, presence
 		if p.FileHash != nil && !IsCanonicalSHA256Hex(*p.FileHash) {
 			return fmt.Errorf("calibre repo: bulk create presence: entry %d file_hash must be 64 lowercase hex characters", i)
 		}
-		if len(p.AdditionalFileHashes) > 0 && (p.BookID == nil || p.FileHash == nil) {
-			return fmt.Errorf("calibre repo: bulk create presence: entry %d format hashes require a book and representative hash", i)
+		if len(p.MatchingFileHashes) > 0 && (p.BookID == nil || p.FileHash == nil) {
+			return fmt.Errorf("calibre repo: bulk create presence: entry %d matching hashes require a book and representative hash", i)
 		}
 	}
 
@@ -851,7 +852,7 @@ func (r *CalibreRepository) BulkCreateBookPresence(ctx context.Context, presence
 		if err != nil {
 			return fmt.Errorf("bulk presence insert entry %d: %w", i, err)
 		}
-		for _, hash := range p.AdditionalFileHashes {
+		for _, hash := range p.MatchingFileHashes {
 			//#nosec G701 -- presence ID and hash are bound parameters
 			if _, err := tx.ExecContext(ctx, insertFormat, p.ID, hash); err != nil {
 				return fmt.Errorf("recording format hash for presence entry %d: %w", i, err)
@@ -1287,8 +1288,9 @@ func (r *CalibreRepository) ListTombstonesForBook(ctx context.Context, bookID in
 }
 
 // FindCalibreFileMatch returns the single catalog book identified by the exact
-// files in this owner library. Completed observations cover all verified
-// formats. A verified representative key also survives registration removal.
+// files in this owner library. Completed observations contribute verified
+// format hashes or representative hashes corroborated by a source file.
+// A verified representative key survives registration removal.
 // A miss returns a zero ID. Evidence pointing to different books is ambiguous.
 func (r *CalibreRepository) FindCalibreFileMatch(ctx context.Context, ownerLibraryID int64, representative string, additional []string) (int64, bool, error) {
 	if err := requirePositiveLibraryID("Calibre file hash lookup", ownerLibraryID); err != nil {
@@ -1312,7 +1314,9 @@ func (r *CalibreRepository) FindCalibreFileMatch(ctx context.Context, ownerLibra
 		hashArgument = string(encoded)
 	}
 	query := r.rewrite(`WITH observations AS (
-		SELECT id FROM calibre_book_presence WHERE file_hash ` + hashMatch + `
+		SELECT p.id FROM calibre_book_presence p
+		JOIN calibre_libraries l ON l.id = p.library_id
+		WHERE p.file_hash ` + hashMatch + ` AND ` + corroboratedCalibrePresenceHashSQL + `
 		UNION ALL
 		SELECT presence_id FROM calibre_book_presence_formats WHERE file_hash ` + hashMatch + `
 	)

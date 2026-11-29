@@ -165,7 +165,7 @@ Removing a Calibre registration retains bindings for UUIDs previously
 verified at their recorded asset roots. Reconnecting the same source
 can therefore reuse its catalog book even after the file changes.
 
-An unambiguous digest from completed sync history can identify earlier
+An unambiguous verified digest from completed sync history can identify earlier
 imports across different sets of formats. The server holds an owner-scoped
 lock from the first eligible file observation through the sync outcome,
 including when a retry already has a source mapping. Manual and scheduled
@@ -185,6 +185,22 @@ verified hash from a new mapping, a matching source UUID, or an existing
 legacy reservation for the observed source and bytes. If completion fails,
 sync records a failed status only while the log still shows the run as active.
 [Concurrent publication evidence](../../progress/session-264-calibre-concurrent-import.md)
+
+A reused UUID-less row may retain its catalog mapping and contribute a raw
+digest to version history. The per-observation format table carries the
+digests authorized for matching, including the representative. The same
+list drives matching within a running sync and publication on completion.
+For older data, the representative can participate when an independently
+stored file corroborates it. Scoped assets must belong to the latest
+completed attempt with no intervening failed or running sync. Legacy
+unscoped assets require a uniquely attributable source mapping. Older
+representatives without corroboration remain available in version history.
+An exact source-key retry restores its mapping and any formats whose bytes
+can be independently verified. The recovered download checks the digest.
+ISBN fill also needs corroboration. Older scoped hashes can temporarily
+become ineligible while a newer run is in progress. A successful verified
+sync publishes explicit matching digests for future runs. Already coalesced
+records need librarian review. [Legacy provenance follow-up](https://github.com/Ambiguous-Interactive/lit-ledger/issues/276)
 
 Existing mappings still use the refresh path. A catalog book with several
 Calibre mappings may represent legitimate copies or linked works that need

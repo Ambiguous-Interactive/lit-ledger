@@ -20,20 +20,40 @@ type CalibreISBNObservation struct {
 // CreateBookMappingWithISBN commits a new Calibre mapping and any eligible
 // catalog ISBN together so retries can safely finish publishing the mapping.
 func (r *CalibreRepository) CreateBookMappingWithISBN(ctx context.Context, mapping *models.CalibreBookMapping, observation CalibreISBNObservation) error {
-	if observation.ISBN13 == "" {
+	return r.createBookMappingWithEvidence(ctx, mapping, observation, "", nil)
+}
+
+// CreateRecoveredLegacyBookMapping restores only independently verified files
+// from a retained legacy source. The mapping and those files commit together.
+func (r *CalibreRepository) CreateRecoveredLegacyBookMapping(ctx context.Context, mapping *models.CalibreBookMapping, observation CalibreISBNObservation, root string, formats []CalibreFormatAsset) error {
+	return r.createBookMappingWithEvidence(ctx, mapping, observation, root, formats)
+}
+
+func (r *CalibreRepository) createBookMappingWithEvidence(ctx context.Context, mapping *models.CalibreBookMapping, observation CalibreISBNObservation, root string, formats []CalibreFormatAsset) error {
+	if observation.ISBN13 == "" && len(formats) == 0 {
 		_, err := r.CreateBookMapping(ctx, mapping)
 		return err
 	}
 	if mapping.LastSyncAt.Time.IsZero() {
 		mapping.LastSyncAt = models.Now()
 	}
-	id, err := withSerializableTx(ctx, r.db.Writer(), "Calibre mapping with ISBN", func(tx *sql.Tx) (int64, error) {
+	id, err := withSerializableTx(ctx, r.db.Writer(), "Calibre mapping with source evidence", func(tx *sql.Tx) (int64, error) {
 		id, err := r.insertBookMapping(ctx, tx, mapping)
 		if err != nil {
 			return 0, err
 		}
-		_, err = r.fillMappedISBN(ctx, tx, id, observation, true)
-		return id, err
+		if observation.ISBN13 != "" {
+			if _, err := r.fillMappedISBN(ctx, tx, id, observation, true); err != nil {
+				return 0, err
+			}
+		}
+		if len(formats) > 0 {
+			state := calibreMappedBook{calibreMappedTitle: calibreMappedTitle{bookID: mapping.BookID, calibreID: mapping.CalibreBookID}}
+			if _, err := r.refreshMappedAssets(ctx, tx, id, root, state, "", formats); err != nil {
+				return 0, err
+			}
+		}
+		return id, nil
 	})
 	if err != nil {
 		return err
@@ -114,12 +134,14 @@ func (r *CalibreRepository) fillMappedISBN(ctx context.Context, tx *sql.Tx, mapp
 }
 
 func (r *CalibreRepository) matchesOriginalCalibreISBNFile(ctx context.Context, tx *sql.Tx, libraryID, calibreBookID, bookID int64, observed *string) (bool, error) {
-	if observed == nil {
+	if observed == nil || *observed == emptyCalibreFileHash {
 		return false, nil
 	}
 	// Later snapshots can include a replacement with the same UUID-less ID.
-	query := r.rewrite(`SELECT p.file_hash FROM calibre_book_presence p
+	query := r.rewrite(`SELECT CASE WHEN ` + verifiedCalibreRepresentativeSQL + ` THEN p.file_hash END
+		FROM calibre_book_presence p
 		JOIN calibre_sync_log s ON s.id = p.sync_log_id AND s.library_id = p.library_id
+		JOIN calibre_libraries l ON l.id = p.library_id
 		WHERE p.library_id = ? AND p.calibre_book_id = ? AND p.book_id = ? AND s.status = 'completed'
 		ORDER BY p.sync_log_id, p.id LIMIT 1`)
 	var original sql.NullString
