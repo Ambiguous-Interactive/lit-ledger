@@ -457,6 +457,7 @@ func (s *CalibreSyncService) runCalibreSync(ctx context.Context, run *calibreSyn
 		}
 		registration.mu.Lock()
 		defer registration.mu.Unlock()
+		defer run.stopFileMatchingLocked()
 		defer func() {
 			if registration.run == run {
 				registration.run = nil
@@ -479,6 +480,9 @@ func (s *CalibreSyncService) finishCalibreSync(ctx context.Context, run *calibre
 			syncErr = err
 		}
 	}
+	if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(syncErr, ctxErr) {
+		syncErr = errors.Join(syncErr, ctxErr)
+	}
 
 	now := models.Now()
 	log.CompletedAt = &now
@@ -492,16 +496,40 @@ func (s *CalibreSyncService) finishCalibreSync(ctx context.Context, run *calibre
 		return syncErr
 	}
 
-	if err := s.calibreRepo.UpdateSyncLog(ctx, log); err != nil {
-		return fmt.Errorf("updating sync log: %w", errors.Join(syncErr, err))
+	logCtx := ctx
+	if syncErr != nil {
+		// A failed sync still needs a terminal status after cancellation.
+		var cancel context.CancelFunc
+		logCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+	}
+	if err := s.calibreRepo.UpdateSyncLog(logCtx, log); err != nil {
+		syncErr = fmt.Errorf("updating sync log: %w", errors.Join(syncErr, err))
+		if log.Status == "failed" {
+			return syncErr
+		}
+		recoveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		failed := *log
+		failed.Status = "failed"
+		failed.ErrorMessage = syncErr.Error()
+		updated, recoveryErr := s.calibreRepo.FailRunningSyncLog(recoveryCtx, &failed)
+		if recoveryErr != nil || !updated {
+			return errors.Join(syncErr, recoveryErr)
+		}
+		*log = failed
+		logCtx = recoveryCtx
 	}
 	if syncErr == nil {
-		if err := s.calibreRepo.UpdateLastSyncAt(ctx, log.LibraryID, now); err != nil {
+		// The completed result and its verified keys are committed at this point.
+		timestampCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := s.calibreRepo.UpdateLastSyncAt(timestampCtx, log.LibraryID, now); err != nil {
 			syncErr = fmt.Errorf("updating library last_sync_at: %w", err)
 		}
 	}
 
-	s.publishSyncEvent(ctx, eventbus.ActionStatus, log.LibraryID, log.ID, map[string]any{
+	s.publishSyncEvent(logCtx, eventbus.ActionStatus, log.LibraryID, log.ID, map[string]any{
 		"libraryId":    log.LibraryID,
 		"syncLogId":    log.ID,
 		"status":       log.Status,
@@ -650,6 +678,8 @@ func (s *CalibreSyncService) doSync(ctx context.Context, run *calibreSyncRun) (*
 		cb := &calibreBooks[i]
 
 		mapping := mappings[cb.ID]
+		newSource := mapping == nil
+		verifiedMappedSource := !newSource && cb.UUID != "" && mapping.SourceBookUUID == cb.UUID
 		var formats []calibre.CalibreFormat
 		var formatHashes map[string]calibreFormatRecord
 		var cover string
@@ -664,9 +694,7 @@ func (s *CalibreSyncService) doSync(ctx context.Context, run *calibreSyncRun) (*
 				if err != nil {
 					return nil, fmt.Errorf("listing formats for Calibre book %d: %w", cb.ID, err)
 				}
-				if cb.UUID != "" {
-					initialFiles = sampleCalibreFormatFiles(root, cb.Path, formats)
-				}
+				initialFiles = sampleCalibreFormatFiles(root, cb.Path, formats)
 			}
 			formatHashes, err = s.hashFormatsForBook(ctx, root, cb, formats)
 			if err != nil {
@@ -686,15 +714,42 @@ func (s *CalibreSyncService) doSync(ctx context.Context, run *calibreSyncRun) (*
 			sourceKey = calibreSourceWorkKey(sourceRoot, cb, observation.authors, cb.PubDate.Format(time.DateOnly))
 		} else if canObserveFormats {
 			isbn, _ = calibreImportISBNs(cb.ISBNs)
-			if isbn != "" {
-				if cb.UUID != "" {
-					sourceKey = db.CalibreSourceKey(sourceRoot, cb.ID, cb.UUID)
-				} else if authors, err := reader.GetBookAuthors(ctx, cb.ID); err == nil {
+			switch {
+			case cb.UUID != "" && isbn != "":
+				sourceKey = db.CalibreSourceKey(sourceRoot, cb.ID, cb.UUID)
+			case cb.UUID == "" && (isbn != "" || len(formatHashes) > 0):
+				if authors, err := reader.GetBookAuthors(ctx, cb.ID); err == nil {
 					sourceKey = calibreSourceWorkKey(sourceRoot, cb, authors, cb.PubDate.Format(time.DateOnly))
 				}
 			}
 		}
-		if isbn != "" || (cb.UUID != "" && len(formatHashes) > 0) {
+		canonicalHash, additional := calibreFileMatchHashes(formatHashes)
+		if isbn != "" && len(formatHashes) != len(formats) {
+			// A partial format set can change which digest would identify this copy.
+			canonicalHash = nil
+			additional = nil
+		}
+		if cb.UUID != "" {
+			observation.additionalFileHashes = additional
+		}
+		if !newSource && cb.UUID == "" && sourceKey != "" && mapping.BookID != 0 && canonicalHash != nil {
+			// A legacy row can contribute its original reserved bytes on a
+			// retry. A reused row or a different file has a different key.
+			reservation := db.PendingCalibreFileWorkKey(*canonicalHash, sourceKey)
+			reserved, err := s.bookRepo.FindByWorkKeyInLibrary(ctx, lib.OwnerLibraryID, reservation)
+			if err != nil && !errors.Is(err, db.ErrNotFound) {
+				return nil, fmt.Errorf("checking legacy Calibre file reservation: %w", err)
+			}
+			verifiedMappedSource = reserved != nil && reserved.ID == mapping.BookID
+		}
+		if importErr == nil && canonicalHash != nil && (newSource || verifiedMappedSource) {
+			// A peer may need evidence from a new source or a verified
+			// retry. Recheck the source below after any wait.
+			if err := run.acquireFileMatching(ctx, s.calibreRepo); err != nil {
+				return nil, err
+			}
+		}
+		if isbn != "" || canonicalHash != nil || (cb.UUID != "" && len(formatHashes) > 0) {
 			current, err := reader.GetBookForSync(ctx, cb.ID)
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -723,15 +778,6 @@ func (s *CalibreSyncService) doSync(ctx context.Context, run *calibreSyncRun) (*
 				s.logger.Warn("calibre sync: skipping unverified import observation", "calibreBookID", cb.ID, "error", err)
 				continue
 			}
-		}
-		canonicalHash, additional := calibreFileMatchHashes(formatHashes)
-		if isbn != "" && len(formatHashes) != len(formats) {
-			// A partial format set can change which digest would identify this copy.
-			canonicalHash = nil
-			additional = nil
-		}
-		if cb.UUID != "" {
-			observation.additionalFileHashes = additional
 		}
 		sameBook := true
 		if err := run.publish(ctx, func() error {
@@ -774,7 +820,7 @@ func (s *CalibreSyncService) doSync(ctx context.Context, run *calibreSyncRun) (*
 			if importErr != nil {
 				return nil
 			}
-			mapping, importErr = s.importBook(ctx, lib, root.Name(), sourceKey, cb, observation, formatHashes, canonicalHash)
+			mapping, importErr = s.importBook(ctx, run, root.Name(), sourceKey, cb, observation, formatHashes, canonicalHash)
 			if importErr != nil {
 				return nil
 			}
@@ -803,6 +849,13 @@ func (s *CalibreSyncService) doSync(ctx context.Context, run *calibreSyncRun) (*
 		if mapping != nil && mapping.BookID != 0 {
 			id := mapping.BookID
 			bookID = &id
+		}
+
+		if (newSource || verifiedMappedSource) && bookID != nil && canonicalHash != nil {
+			if run.fileMatches == nil {
+				run.fileMatches = make(calibreSyncFileMatches)
+			}
+			run.fileMatches.record(*bookID, *canonicalHash, observation.additionalFileHashes)
 		}
 
 		presenceBatch = append(presenceBatch, &models.CalibreBookPresence{
@@ -1059,6 +1112,7 @@ type calibreImportLookup struct {
 	isbns                []string
 	fileHash             string
 	additionalFileHashes []string
+	runFileMatch         int64
 }
 
 func sameCalibreImportMetadata(observed, current *calibre.CalibreBook) bool {
@@ -1142,8 +1196,14 @@ func calibreSourceWorkKey(root string, cb *calibre.CalibreBook, authors []calibr
 func (s *CalibreSyncService) lookupCalibreImportBook(ctx context.Context, ownerLibraryID int64, lookup calibreImportLookup) (*models.Book, bool, error) {
 	if lookup.fileHash != "" {
 		bookID, ambiguous, err := s.calibreRepo.FindCalibreFileMatch(ctx, ownerLibraryID, lookup.fileHash, lookup.additionalFileHashes)
-		if err != nil || bookID == 0 {
+		if err != nil || ambiguous {
 			return nil, ambiguous, err
+		}
+		switch bookID = combineCalibreFileMatches(bookID, lookup.runFileMatch); bookID {
+		case ambiguousCalibreFileMatch:
+			return nil, true, nil
+		case 0:
+			return nil, false, nil
 		}
 		existing, err := s.bookRepo.GetByID(ctx, bookID)
 		if errors.Is(err, db.ErrNotFound) || (err == nil && existing.LibraryID != ownerLibraryID) {
@@ -1357,13 +1417,14 @@ func (s *CalibreSyncService) observeCalibreImport(ctx context.Context, cb *calib
 // importBook publishes a catalog book, its editions and its source mapping.
 func (s *CalibreSyncService) importBook(
 	ctx context.Context,
-	library *models.CalibreLibrary,
+	run *calibreSyncRun,
 	root, sourceKey string,
 	cb *calibre.CalibreBook,
 	observation calibreImportObservation,
 	formatHashes map[string]calibreFormatRecord,
 	canonicalHash *string,
 ) (*models.CalibreBookMapping, error) {
+	library := run.library
 	book := calibre.MapBook(cb)
 	book.LibraryID = library.OwnerLibraryID
 	preBookFormats := observation.formats
@@ -1406,7 +1467,8 @@ func (s *CalibreSyncService) importBook(
 	}
 	if canonicalHash != nil {
 		lookups = append(lookups, calibreImportLookup{
-			workKey: db.CalibreFileWorkKey(*canonicalHash), fileHash: *canonicalHash, additionalFileHashes: observation.additionalFileHashes,
+			workKey: db.PendingCalibreFileWorkKey(*canonicalHash, sourceKey), fileHash: *canonicalHash, additionalFileHashes: observation.additionalFileHashes,
+			runFileMatch: run.fileMatches.match(*canonicalHash, observation.additionalFileHashes),
 		})
 	}
 

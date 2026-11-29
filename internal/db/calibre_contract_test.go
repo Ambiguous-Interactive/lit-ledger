@@ -26,6 +26,9 @@ func TestCalibreRepositoryContract(t *testing.T) {
 			cleanCalibreContractTables(t, database)
 		})
 		runCalibreRepositoryContract(t, database)
+		t.Run("file key completion", func(t *testing.T) {
+			testCalibreFileKeyCompletion(t, database)
+		})
 		t.Run("format hash upgrade", func(t *testing.T) {
 			testCalibreFormatHashUpgrade(t, database.Dialect().Name())
 		})

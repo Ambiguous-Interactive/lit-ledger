@@ -412,3 +412,62 @@ func waitForCalibreSyncEvent(t *testing.T, ctx context.Context, events <-chan ev
 		}
 	}
 }
+
+func TestCalibreRegistrationInvalidationReleasesFileMatchingServiceDBContract(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		remove     bool
+		wantReason string
+	}{
+		{name: "remove", remove: true, wantReason: "calibre registration removed during sync"},
+		{name: "repoint", wantReason: "calibre registration changed during sync"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			services.RunServiceDBContractForTest(t, "calibre-registration-file-matching", func(t *testing.T, database *db.DB) {
+				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+				defer cancel()
+				repo := db.NewCalibreRepository(database)
+				service := newSyncService(t, database)
+				const year = "1985-01-01"
+				original, _ := seedCalibreSharedFormatLibrary(t, repo, "original", year, "original copy", "", 0)
+				peer, _ := seedCalibreSharedFormatLibrary(t, repo, "peer", year, "another copy", "", 0)
+				atPublication, finishOriginal := pauseCalibreReader(t, service, original.LibraryPath, "close")
+				defer finishOriginal()
+				originalDone := make(chan error, 1)
+				go func() {
+					_, err := service.Sync(ctx, original.ID)
+					originalDone <- err
+				}()
+				waitForCalibreRead(t, ctx, atPublication)
+
+				if tc.remove {
+					if err := service.DeleteLibrary(ctx, original.ID); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					replacement := seedCalibreRegistrationRoot(t, ctx, "Another source")
+					if _, err := service.UpdateLibrarySettings(ctx, original.ID, original.Name, replacement, nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				peerCtx, cancelPeer := context.WithTimeout(ctx, 5*time.Second)
+				defer cancelPeer()
+				log, err := service.Sync(peerCtx, peer.ID)
+				if err != nil || log.Status != "completed" {
+					t.Fatalf("peer sync = %+v, %v while invalidated reader remains paused", log, err)
+				}
+
+				finishOriginal()
+				select {
+				case err := <-originalDone:
+					if err == nil || !strings.Contains(err.Error(), tc.wantReason) {
+						t.Fatalf("invalidated sync error = %v, want %q", err, tc.wantReason)
+					}
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+			})
+		})
+	}
+}

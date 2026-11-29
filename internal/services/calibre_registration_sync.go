@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services/eventbus"
 )
@@ -22,10 +23,13 @@ type calibreRegistration struct {
 }
 
 type calibreSyncRun struct {
-	registration *calibreRegistration
-	library      *models.CalibreLibrary
-	log          *models.CalibreSyncLog
-	invalidated  error // Protected by registration.mu.
+	registration        *calibreRegistration
+	library             *models.CalibreLibrary
+	log                 *models.CalibreSyncLog
+	invalidated         error              // Protected by registration.mu.
+	cancelFileMatching  context.CancelFunc // Protected by registration.mu.
+	releaseFileMatching func()             // Protected by registration.mu.
+	fileMatches         calibreSyncFileMatches
 }
 
 // retainCalibreRegistration keeps registration edits and publication ordered
@@ -90,6 +94,46 @@ func (run *calibreSyncRun) publish(ctx context.Context, write func() error) erro
 	return write()
 }
 
+func (run *calibreSyncRun) acquireFileMatching(ctx context.Context, repo *db.CalibreRepository) error {
+	mu := &run.registration.mu
+	mu.Lock()
+	if run.invalidated != nil || run.releaseFileMatching != nil {
+		err := run.invalidated
+		mu.Unlock()
+		return err
+	}
+	waitCtx, cancel := context.WithCancel(ctx)
+	run.cancelFileMatching = cancel
+	mu.Unlock()
+
+	release, err := repo.LockFileMatching(waitCtx, run.library.OwnerLibraryID)
+	cancel()
+
+	mu.Lock()
+	defer mu.Unlock()
+	run.cancelFileMatching = nil
+	if run.invalidated != nil {
+		if release != nil {
+			release()
+		}
+		return run.invalidated
+	}
+	run.releaseFileMatching = release
+	return err
+}
+
+// stopFileMatchingLocked is called with registration.mu held, after the run
+// can no longer publish. An invalidated reader may still be unwinding.
+func (run *calibreSyncRun) stopFileMatchingLocked() {
+	if run.cancelFileMatching != nil {
+		run.cancelFileMatching()
+	}
+	if run.releaseFileMatching != nil {
+		run.releaseFileMatching()
+		run.releaseFileMatching = nil
+	}
+}
+
 // updateCalibreRegistration edits a row while the caller holds registration.mu.
 func (s *CalibreSyncService) updateCalibreRegistration(ctx context.Context, registration *calibreRegistration, id int64, edit func(*models.CalibreLibrary) *models.CalibreLibrary) (*models.CalibreLibrary, error) {
 	current, err := s.calibreRepo.GetLibrary(ctx, id)
@@ -107,6 +151,7 @@ func (s *CalibreSyncService) updateCalibreRegistration(ctx context.Context, regi
 	if run := registration.run; run != nil &&
 		(library.LibraryPath != run.library.LibraryPath || library.OwnerLibraryID != run.library.OwnerLibraryID || library.IsActive != run.library.IsActive) {
 		run.invalidated = errCalibreRegistrationChanged
+		run.stopFileMatchingLocked()
 	}
 	return library, nil
 }
@@ -121,6 +166,7 @@ func (s *CalibreSyncService) removeCalibreRegistration(ctx context.Context, id i
 	}
 	if run := registration.run; run != nil {
 		run.invalidated = errCalibreRegistrationRemoved
+		run.stopFileMatchingLocked()
 		registration.run = nil
 		s.publishSyncEvent(ctx, eventbus.ActionDeleted, id, run.log.ID, nil)
 	}

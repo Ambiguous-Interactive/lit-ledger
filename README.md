@@ -24,13 +24,12 @@ If a Calibre book has a single valid ISBN, sync its library before choosing
 **Enrich**. A verified source can fill a missing catalog ISBN, including on
 existing imports. ISBNs already in the catalog are kept.
 
-If two Calibre libraries belong to the same Lit Ledger library, sync the
-first and then the second. A newly imported copy can join an existing
-catalog book when they share verified file bytes, even if one Calibre
-library has an extra format. Both source files remain available for
-downloads. Conflicting publication years or file matches that point to
-different catalog books keep the imports separate. The same applies when
-an ISBN match and a verified file match identify different books.
+Start syncs for either or both Calibre libraries in the same Lit Ledger
+library. Copies with verified matching files can share one catalog book
+and keep both download locations, even when the Calibre libraries store
+different formats. Imports use file evidence from completed syncs.
+Conflicting publication years or matches that identify different catalog
+books keep the imports separate.
 
 For a legacy book whose cover moved before Lit Ledger began tracking the source, see [recover a moved Calibre cover](docs/recover-calibre-cover.md).
 

@@ -12,9 +12,19 @@ import (
 	"github.com/wallstop/lit-ledger/internal/pathutil"
 )
 
-// CalibreFileWorkKey returns the work key reserved for exact Calibre file bytes.
+const (
+	calibreFileKeyPrefix        = "calibre-file:"
+	pendingCalibreFileKeyPrefix = "calibre-file-pending:"
+)
+
+// CalibreFileWorkKey returns the work key for completed exact-file evidence.
 func CalibreFileWorkKey(hash string) string {
-	return "calibre-file:" + hash
+	return calibreFileKeyPrefix + hash
+}
+
+// PendingCalibreFileWorkKey reserves a source-specific file key until a sync verifies it.
+func PendingCalibreFileWorkKey(hash, sourceKey string) string {
+	return pendingCalibreFileKeyPrefix + sourceKey + ":" + hash
 }
 
 // NormalizeCalibreSourceRoot puts stored and observed root paths into the

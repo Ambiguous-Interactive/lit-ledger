@@ -154,7 +154,7 @@ rationale.
 [Issue #257](https://github.com/Ambiguous-Interactive/lit-ledger/issues/257)
 reproduced short stories and their novel adaptations being merged by title
 and author. New Calibre mappings use a validated, unambiguous ISBN or
-a matching representative file digest within the owner library. A known
+a matching verified file digest within the owner library. A known
 publication-year conflict keeps the works separate. When neither match is
 safe, a source key hashes the normalized root, source row ID, and source
 UUID. For rows without a UUID, the key includes the observed title, author
@@ -166,8 +166,25 @@ verified at their recorded asset roots. Reconnecting the same source
 can therefore reuse its catalog book even after the file changes.
 
 An unambiguous digest from completed sync history can identify earlier
-imports. Matching across different format sets is tracked separately.
-[Format matching follow-up](https://github.com/Ambiguous-Interactive/lit-ledger/issues/261)
+imports across different sets of formats. The server holds an owner-scoped
+lock from the first eligible file observation through the sync outcome,
+including when a retry already has a source mapping. Manual and scheduled
+syncs share this lock through the database handle. Syncs can read their
+sources before acquiring the lock and recheck source metadata and file stamps
+after waiting. Only new sources and verified mapped sources acquire the lock.
+A registration edit that invalidates the run releases its slot and cancels
+any pending acquisition. The lock uses no database connection.
+
+A new file reservation is specific to its source. The completed-log
+transaction can publish a verified representative key, which preserves
+exact-file matching across removal of the original registration. A failed
+or canceled run leaves its reservation available to its original source and
+cannot publish a representative key. Matching still recognizes representative
+keys stored by older versions. Within a run, a later import can use a
+verified hash from a new mapping, a matching source UUID, or an existing
+legacy reservation for the observed source and bytes. If completion fails,
+sync records a failed status only while the log still shows the run as active.
+[Concurrent publication evidence](../../progress/session-264-calibre-concurrent-import.md)
 
 Existing mappings still use the refresh path. A catalog book with several
 Calibre mappings may represent legitimate copies or linked works that need

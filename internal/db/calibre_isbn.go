@@ -55,14 +55,15 @@ func (r *CalibreRepository) FillMappedISBN(ctx context.Context, mappingID int64,
 }
 
 func (r *CalibreRepository) fillMappedISBN(ctx context.Context, tx *sql.Tx, mappingID int64, observation CalibreISBNObservation, newMapping bool) (bool, error) {
-	var fileWorkKey sql.NullString
+	var fileWorkKey, pendingFileWorkKey sql.NullString
 	if observation.FileHash != nil {
 		fileWorkKey = sql.NullString{String: CalibreFileWorkKey(*observation.FileHash), Valid: true}
+		pendingFileWorkKey = sql.NullString{String: PendingCalibreFileWorkKey(*observation.FileHash, observation.SourceKey), Valid: true}
 	}
 	query := r.rewrite(`SELECT b.id, m.library_id, m.calibre_book_id,
 		EXISTS (SELECT 1 FROM calibre_source_keys k
 			WHERE k.library_id = b.library_id AND k.book_id = b.id AND k.source_key = ?),
-		b.title = ?, COALESCE(b.work_key = ? OR b.work_key = ?, FALSE)
+		b.title = ?, COALESCE(b.work_key IN (?, ?, ?), FALSE)
 		FROM calibre_book_mappings m
 		JOIN calibre_libraries l ON l.id = m.library_id
 		JOIN books b ON b.id = m.book_id AND b.library_id = l.owner_library_id
@@ -70,7 +71,7 @@ func (r *CalibreRepository) fillMappedISBN(ctx context.Context, tx *sql.Tx, mapp
 			AND COALESCE(b.publication_date, '') = ?
 			AND NOT EXISTS (SELECT 1 FROM identifiers i WHERE i.book_id = b.id
 				AND i.type IN ('isbn10', 'isbn13'))
-			AND (b.work_key = ? OR (
+			AND (b.work_key IN (?, ?) OR (
 				NOT EXISTS (SELECT 1 FROM calibre_book_mappings other
 					WHERE other.book_id = b.id AND other.id <> m.id)
 				AND NOT EXISTS (SELECT 1 FROM calibre_source_keys other
@@ -80,8 +81,8 @@ func (r *CalibreRepository) fillMappedISBN(ctx context.Context, tx *sql.Tx, mapp
 	isbnWorkKey := "isbn:" + observation.ISBN13
 	//#nosec G701 -- source coordinates and catalog evidence are bound parameters
 	err := tx.QueryRowContext(ctx, query, observation.SourceKey, observation.SourceTitle,
-		fileWorkKey, isbnWorkKey,
-		mappingID, observation.Root, observation.UUID, observation.CatalogDate, fileWorkKey, observation.SourceKey).
+		fileWorkKey, pendingFileWorkKey, isbnWorkKey,
+		mappingID, observation.Root, observation.UUID, observation.CatalogDate, fileWorkKey, pendingFileWorkKey, observation.SourceKey).
 		Scan(&bookID, &libraryID, &calibreBookID, &bound, &titleMatches, &workKeyMatches)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil

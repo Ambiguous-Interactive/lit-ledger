@@ -44,7 +44,7 @@ Two layered identities. Do not collapse them.
      the same version.
 2. **Book identity — validated ISBN, file digest, or source coordinates.**
    - Keep established mappings on repeat sync. For a new mapping, a validated
-     ISBN or a matching representative file digest can identify the catalog
+     ISBN or an unambiguous verified file digest can identify the catalog
      book within the owner library when known publication years are compatible.
      A first evidence match can fill missing author and tag links. An
      unreadable identifier lookup leaves file and source evidence available.
@@ -55,6 +55,11 @@ Two layered identities. Do not collapse them.
      a source restores its mapping and downloads while preserving catalog
      metadata and reader state. Digest keys group identical files across roots,
      and completed observations can identify copies imported under older keys.
+   - Keep the owner publication lock through the terminal sync-log write.
+     New file reservations become cross-registration evidence only with a
+     completed log. A retry must participate even when its source is mapped.
+     Within a run, an existing mapping can supply a digest when its source
+     UUID matches or its legacy source has a reservation for those bytes.
 3. **Never** store uppercase, `0x`-prefixed, or non-hex values in
    `file_hash`. Migration 013 enforces this; tests assert rejection.
 

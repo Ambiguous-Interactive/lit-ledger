@@ -369,6 +369,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Simultaneous Calibre imports into one library use completed file evidence to group matching copies and retain both download paths. Canceled syncs record their outcomes. Removing or repointing a registration releases other imports while the old reader closes.
+
 - Calibre sync can group new copies that share a verified file within the same Lit Ledger library, even when the Calibre libraries store different sets of formats. Source-specific downloads are retained. Conflicting publication years, ambiguous file matches, and ISBN and file matches that identify different books keep the copies separate.
 
 - Calibre sync records a verified ISBN for metadata enrichment when the catalog book has no ISBN. A repeat sync can fill the identifier for safely matched existing copies. If a source row or its format file changes between reading Calibre and publishing the match, the sync records the source presence and checks the ISBN again on the next sync. A partial set of readable formats cannot drive matching for an ISBN-bearing record.

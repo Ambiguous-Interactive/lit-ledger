@@ -378,10 +378,11 @@ func buildDSN(dbPath string, queryOnly bool) string {
 // DB holds separate connection pools for reading and writing, tagged with
 // the dialect under which they were opened.
 type DB struct {
-	writer  *sql.DB
-	reader  *sql.DB
-	logger  *slog.Logger
-	dialect dialect.Dialect
+	writer              *sql.DB
+	reader              *sql.DB
+	logger              *slog.Logger
+	dialect             dialect.Dialect
+	calibreFileMatching calibreFileMatching
 }
 
 // Dialect returns the dialect this DB was opened with. The return value is

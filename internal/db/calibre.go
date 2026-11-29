@@ -387,6 +387,34 @@ func (r *CalibreRepository) CreateSyncLog(ctx context.Context, log *models.Calib
 
 // UpdateSyncLog updates an existing sync log entry with results.
 func (r *CalibreRepository) UpdateSyncLog(ctx context.Context, log *models.CalibreSyncLog) error {
+	update := func(writer execer) error {
+		updated, err := r.updateSyncLog(ctx, writer, log, false)
+		if err == nil && !updated {
+			return fmt.Errorf("calibre sync log %d: %w", log.ID, ErrNotFound)
+		}
+		return err
+	}
+	if log.Status != "completed" {
+		return update(r.db.Writer())
+	}
+	_, err := withSerializableTx(ctx, r.db.Writer(), "Calibre sync completion", func(tx *sql.Tx) (struct{}, error) {
+		if err := update(tx); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, r.completeCalibreFileKeys(ctx, tx, log.ID)
+	})
+	return err
+}
+
+// FailRunningSyncLog records a failed completion only if the sync is still
+// running. The completion transaction may have committed before returning an error.
+func (r *CalibreRepository) FailRunningSyncLog(ctx context.Context, log *models.CalibreSyncLog) (bool, error) {
+	failed := *log
+	failed.Status = "failed"
+	return r.updateSyncLog(ctx, r.db.Writer(), &failed, true)
+}
+
+func (r *CalibreRepository) updateSyncLog(ctx context.Context, writer execer, log *models.CalibreSyncLog, onlyRunning bool) (bool, error) {
 	var completedAt sql.NullInt64
 	if log.CompletedAt != nil && !log.CompletedAt.Time.IsZero() {
 		completedAt = sql.NullInt64{Int64: log.CompletedAt.Time.UnixMilli(), Valid: true}
@@ -394,13 +422,13 @@ func (r *CalibreRepository) UpdateSyncLog(ctx context.Context, log *models.Calib
 
 	conflicts, err := json.Marshal(log.TitleConflicts)
 	if err != nil {
-		return fmt.Errorf("encoding Calibre title conflicts: %w", err)
+		return false, fmt.Errorf("encoding Calibre title conflicts: %w", err)
 	}
 	query := r.rewrite(
 		`UPDATE calibre_sync_log SET status = ?, books_added = ?, books_updated = ?, books_skipped = ?, error_message = ?, completed_at = ?, title_conflicts = ?
-		WHERE id = ?`)
+		WHERE id = ? AND (NOT ? OR status = 'running')`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; sync log fields are still bound as parameters
-	result, err := r.db.Writer().ExecContext(ctx, query,
+	result, err := writer.ExecContext(ctx, query,
 		log.Status,
 		log.BooksAdded,
 		log.BooksUpdated,
@@ -409,17 +437,40 @@ func (r *CalibreRepository) UpdateSyncLog(ctx context.Context, log *models.Calib
 		completedAt,
 		string(conflicts),
 		log.ID,
+		onlyRunning,
 	)
 	if err != nil {
-		return fmt.Errorf("updating calibre sync log: %w", err)
+		return false, fmt.Errorf("updating calibre sync log: %w", err)
 	}
 
 	affected, err := result.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("getting rows affected: %w", err)
+		return false, fmt.Errorf("getting rows affected: %w", err)
 	}
-	if affected == 0 {
-		return fmt.Errorf("calibre sync log %d: %w", log.ID, ErrNotFound)
+	return affected > 0, nil
+}
+
+// Verify reserved keys alongside the completed status. The verified key can
+// survive removal of the registration and its presence records.
+func (r *CalibreRepository) completeCalibreFileKeys(ctx context.Context, tx *sql.Tx, syncLogID int64) error {
+	query := r.rewrite(`WITH reservations AS (
+		SELECT MIN(b.id) AS book_id, b.library_id, ? || p.file_hash AS verified_key
+		FROM calibre_book_presence p
+		JOIN calibre_sync_log s ON s.id = p.sync_log_id AND s.library_id = p.library_id
+		JOIN calibre_libraries l ON l.id = p.library_id
+		JOIN books b ON b.id = p.book_id AND b.library_id = l.owner_library_id
+		JOIN calibre_source_keys k ON k.book_id = b.id AND k.library_id = b.library_id
+		WHERE p.sync_log_id = ? AND b.work_key = ? || k.source_key || ':' || p.file_hash
+		GROUP BY b.library_id, p.file_hash
+		HAVING MIN(b.id) = MAX(b.id)
+	)
+	UPDATE books AS candidate SET work_key = reservations.verified_key
+	FROM reservations WHERE candidate.id = reservations.book_id
+		AND NOT EXISTS (SELECT 1 FROM books b
+			WHERE b.library_id = reservations.library_id AND b.work_key = reservations.verified_key)`)
+	//#nosec G701 -- file-key prefixes and sync log ID are bound parameters
+	if _, err := tx.ExecContext(ctx, query, calibreFileKeyPrefix, syncLogID, pendingCalibreFileKeyPrefix); err != nil {
+		return fmt.Errorf("completing Calibre file reservations: %w", err)
 	}
 	return nil
 }
@@ -1236,8 +1287,9 @@ func (r *CalibreRepository) ListTombstonesForBook(ctx context.Context, bookID in
 }
 
 // FindCalibreFileMatch returns the single catalog book identified by the exact
-// files in this owner library. A miss returns a zero ID. Evidence pointing to
-// different books is reported separately so callers cannot reserve a file key.
+// files in this owner library. Completed observations cover all verified
+// formats. A verified representative key also survives registration removal.
+// A miss returns a zero ID. Evidence pointing to different books is ambiguous.
 func (r *CalibreRepository) FindCalibreFileMatch(ctx context.Context, ownerLibraryID int64, representative string, additional []string) (int64, bool, error) {
 	if err := requirePositiveLibraryID("Calibre file hash lookup", ownerLibraryID); err != nil {
 		return 0, false, err
