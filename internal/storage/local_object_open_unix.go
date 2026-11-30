@@ -8,7 +8,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func openLocalObject(root *os.Root, name string) (*os.File, error) {
-	// A FIFO must open before we can reject it by inspecting the opened handle.
+// OpenRootFileReadOnly opens name under root without waiting for a FIFO writer.
+// The caller checks the opened handle's file type and closes it.
+func OpenRootFileReadOnly(root *os.Root, name string) (*os.File, error) {
 	return root.OpenFile(name, os.O_RDONLY|unix.O_NONBLOCK, 0)
 }

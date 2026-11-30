@@ -375,6 +375,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Calibre backup failures appear in history and keep copied files available for offline recovery. Verification and restore detect incomplete file manifests from earlier backups. Retention keeps catalog snapshots when a later backup contains only book files and excludes snapshots with missing recovery paths.
+
 - Calibre upgrades keep verified file matches for older UUID-backed imports. Syncing another registration during the first sync after the upgrade can still link an exact copy to the existing catalog book.
 
 - Calibre sync keeps a reused UUID-less row’s replacement bytes in version history and requires verified file evidence before using them to match a copy from another registration. Exact-source retries can recover the existing catalog mapping.

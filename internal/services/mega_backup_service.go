@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services/eventbus"
+	"github.com/wallstop/lit-ledger/internal/storage"
 )
 
 // megaBackupConfigKey is the app_config key used to store mega backup settings.
@@ -162,101 +164,99 @@ func (s *MegaBackupService) runBackup(ctx context.Context, backupType string, ad
 		return nil, err
 	}
 
-	// Create timestamped snapshot directory using record ID for uniqueness.
+	if err := s.prepareSnapshot(ctx, record, cfg); err != nil {
+		return s.finishBackup(ctx, record, err)
+	}
+	return s.runPreparedSnapshot(ctx, record, cfg)
+}
+
+func (s *MegaBackupService) prepareSnapshot(ctx context.Context, record *models.MegaBackupRecord, cfg *models.MegaBackupConfig) error {
 	snapshotDir := filepath.Join(cfg.DestinationPath, fmt.Sprintf("%s-%d", time.Now().UTC().Format("2006-01-02T15-04-05"), record.ID))
 	if err := os.MkdirAll(snapshotDir, ownerOnlyDirPerm); err != nil {
-		return nil, fmt.Errorf("creating snapshot directory: %w", err)
+		return fmt.Errorf("creating snapshot directory: %w", err)
 	}
 	record.DestinationPath = snapshotDir
 	if err := s.repo.UpdateHistory(ctx, record); err != nil {
-		return nil, fmt.Errorf("updating backup record with snapshot path: %w", err)
+		return fmt.Errorf("updating backup record with snapshot path: %w", err)
 	}
+	return nil
+}
 
-	// Get previous manifest for incremental comparison.
+func (s *MegaBackupService) runPreparedSnapshot(ctx context.Context, record *models.MegaBackupRecord, cfg *models.MegaBackupConfig) (*models.MegaBackupRecord, error) {
 	previousManifest, err := s.repo.GetLatestManifest(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("getting latest manifest: %w", err)
+		return s.finishBackup(ctx, record, fmt.Errorf("getting latest manifest: %w", err))
+	}
+	return s.runSnapshot(ctx, record, cfg, previousManifest)
+}
+
+func (s *MegaBackupService) runSnapshot(ctx context.Context, record *models.MegaBackupRecord, cfg *models.MegaBackupConfig, previousManifest []models.MegaBackupManifestEntry) (*models.MegaBackupRecord, error) {
+	startedAt := time.Now()
+	result, err := s.engine.RunBackup(ctx, cfg.SourcePath, record.DestinationPath, previousManifest)
+	record.DurationMs = time.Since(startedAt).Milliseconds()
+	if err != nil {
+		return s.finishBackup(ctx, record, err)
+	}
+	record.TotalFiles = result.TotalFiles
+	record.TotalSize = result.TotalSize
+	record.FilesCopied = result.FilesCopied
+	record.BytesCopied = result.BytesCopied
+	record.FilesSkipped = result.FilesSkipped
+	record.MetadataDBBackedUp = result.MetadataDBBackedUp
+	if record.TotalFiles == 0 && !record.MetadataDBBackedUp {
+		return s.finishBackup(ctx, record, errors.New("backup contains neither metadata.db nor library files"))
+	}
+	if err := s.repo.CreateManifestEntries(ctx, record.ID, result.ManifestEntries); err != nil {
+		return s.finishBackup(ctx, record, fmt.Errorf("saving backup manifest: %w. Snapshot files were kept for offline recovery", err))
+	}
+	if cfg.VerifyAfterBackup {
+		verification, err := s.verifySnapshot(ctx, record, cfg)
+		if err != nil {
+			record.VerificationStatus = "error"
+			record.VerificationDetails = err.Error()
+		} else {
+			record.VerificationStatus = verification.Status
+			record.VerificationDetails = verification.Details
+		}
+	}
+	record, err = s.finishBackup(ctx, record, nil)
+	if err != nil {
+		return record, err
 	}
 
-	// Run the backup.
-	startTime := time.Now()
-	backupResult, backupErr := s.engine.RunBackup(ctx, cfg.SourcePath, snapshotDir, previousManifest)
-	durationMs := time.Since(startTime).Milliseconds()
+	if ctx.Err() == nil && record.VerificationStatus != "failed" && record.VerificationStatus != "error" && cfg.RetentionCount > 0 {
+		if err := s.applyRetention(ctx, cfg.RetentionCount); err != nil {
+			s.logger.Warn("mega backup: applying retention",
+				slog.Int64("backupID", record.ID),
+				slog.Int("retainCount", cfg.RetentionCount),
+				slog.Any("err", err),
+			)
+		}
+	}
+	return record, ctx.Err()
+}
 
+// finishBackup persists and publishes the terminal record even if the backup
+// context was cancelled.
+func (s *MegaBackupService) finishBackup(ctx context.Context, record *models.MegaBackupRecord, backupErr error) (*models.MegaBackupRecord, error) {
+	if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(backupErr, ctxErr) {
+		backupErr = errors.Join(backupErr, ctxErr)
+	}
+	completedAt := models.Now()
+	record.CompletedAt = &completedAt
+	record.Status = "completed"
 	if backupErr != nil {
-		completedAt := models.Now()
 		record.Status = "failed"
 		record.ErrorMessage = backupErr.Error()
-		record.CompletedAt = &completedAt
-		record.DurationMs = durationMs
-		if updateErr := s.repo.UpdateHistory(ctx, record); updateErr != nil {
-			return nil, fmt.Errorf("updating failed backup record: %w (backup error: %v)", updateErr, backupErr)
-		}
-		s.publishBackupEvent(ctx, eventbus.ActionStatus, record)
-		return record, nil
 	}
 
-	// Update record with results.
-	completedAt := models.Now()
-	record.Status = "completed"
-	record.TotalFiles = backupResult.TotalFiles
-	record.TotalSize = backupResult.TotalSize
-	record.FilesCopied = backupResult.FilesCopied
-	record.BytesCopied = backupResult.BytesCopied
-	record.FilesSkipped = backupResult.FilesSkipped
-	record.MetadataDBBackedUp = backupResult.MetadataDBBackedUp
-	record.CompletedAt = &completedAt
-	record.DurationMs = durationMs
-
-	// Save manifest entries.
-	if len(backupResult.ManifestEntries) > 0 {
-		for i := range backupResult.ManifestEntries {
-			backupResult.ManifestEntries[i].BackupID = record.ID
-		}
-		if err := s.repo.CreateManifestEntries(ctx, record.ID, backupResult.ManifestEntries); err != nil {
-			return nil, fmt.Errorf("saving manifest entries: %w", err)
-		}
+	finalCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := s.repo.UpdateHistory(finalCtx, record); err != nil {
+		return nil, fmt.Errorf("updating backup outcome: %w", errors.Join(err, backupErr))
 	}
-
-	// Run verification if configured.
-	if cfg.VerifyAfterBackup {
-		hashPct := 0
-		if cfg.VerifyFileHashes {
-			hashPct = cfg.HashSamplePercentage
-			if hashPct <= 0 {
-				hashPct = 10
-			}
-		}
-		manifest, manifestErr := s.repo.GetManifestEntries(ctx, record.ID)
-		if manifestErr != nil {
-			record.VerificationStatus = "error"
-			record.VerificationDetails = fmt.Sprintf("failed to load manifest: %v", manifestErr)
-		} else {
-			verifyResult, verifyErr := s.engine.Verify(ctx, snapshotDir, manifest, hashPct)
-			if verifyErr != nil {
-				record.VerificationStatus = "error"
-				record.VerificationDetails = verifyErr.Error()
-			} else {
-				record.VerificationStatus = verifyResult.Status
-				record.VerificationDetails = verifyResult.Details
-			}
-		}
-	}
-
-	if err := s.repo.UpdateHistory(ctx, record); err != nil {
-		return nil, fmt.Errorf("updating completed backup record: %w", err)
-	}
-
-	// Apply retention policy.
-	if cfg.RetentionCount > 0 {
-		if err := s.applyRetention(ctx, cfg.RetentionCount); err != nil {
-			// Log but don't fail the backup for retention errors.
-			record.VerificationDetails += fmt.Sprintf("; retention cleanup error: %v", err)
-		}
-	}
-
-	s.publishBackupEvent(ctx, eventbus.ActionStatus, record)
-	return record, nil
+	s.publishBackupEvent(finalCtx, eventbus.ActionStatus, record)
+	return record, backupErr
 }
 
 func (s *MegaBackupService) loadBackupConfig(ctx context.Context) (*models.MegaBackupConfig, error) {
@@ -311,159 +311,31 @@ func (s *MegaBackupService) StartBackup(ctx context.Context, backupType string) 
 		return nil, fmt.Errorf("creating backup history record: %w", err)
 	}
 	record.ID = id
+	ctx = WithActivity(ctx, megaBackupSubResource, strconv.FormatInt(id, 10))
 	s.publishBackupEvent(ctx, eventbus.ActionCreated, record)
-
-	// Create timestamped snapshot directory using record ID for uniqueness.
-	snapshotDir := filepath.Join(cfg.DestinationPath, fmt.Sprintf("%s-%d", time.Now().UTC().Format("2006-01-02T15-04-05"), id))
-	if err := os.MkdirAll(snapshotDir, ownerOnlyDirPerm); err != nil {
-		return nil, fmt.Errorf("creating snapshot directory: %w", err)
-	}
-	record.DestinationPath = snapshotDir
-	if err := s.repo.UpdateHistory(ctx, record); err != nil {
-		return nil, fmt.Errorf("updating backup record with snapshot path: %w", err)
+	if err := s.prepareSnapshot(ctx, record, cfg); err != nil {
+		_, finishErr := s.finishBackup(ctx, record, err)
+		return nil, finishErr
 	}
 
-	// Launch backup in background goroutine. The runBackupAsync entrypoint
-	// builds its own ctx via WithActivity(context.Background(), ...) — using
-	// the request ctx here would cancel the long-running backup the moment
-	// the HTTP handler returns 202.
-	//#nosec G118 -- fire-and-forget; runBackupAsync owns its activity-tagged context built via WithActivity(context.Background(), ...)
-	go s.runBackupAsync(id, cfg, snapshotDir)
-
+	// Pass a value copy so the background worker can update its record after
+	// the HTTP handler accepts the backup.
+	//#nosec G118 -- the background copy must outlive the initiating HTTP request
+	go s.runBackupAsync(context.WithoutCancel(ctx), *record, cfg)
 	return record, nil
 }
 
 // runBackupAsync performs the backup, verification, and retention in the background.
-func (s *MegaBackupService) runBackupAsync(id int64, cfg *models.MegaBackupConfig, snapshotDir string) {
+func (s *MegaBackupService) runBackupAsync(ctx context.Context, record models.MegaBackupRecord, cfg *models.MegaBackupConfig) {
 	defer func() {
 		if r := recover(); r != nil {
-			ctx := context.Background()
-			record, err := s.repo.GetHistory(ctx, id)
-			if err == nil {
-				completedAt := models.Now()
-				record.Status = "failed"
-				record.ErrorMessage = fmt.Sprintf("panic: %v", r)
-				record.CompletedAt = &completedAt
-				if updateErr := s.repo.UpdateHistory(ctx, record); updateErr != nil {
-					s.logger.Error("mega backup: persisting panic status to history",
-						slog.Int64("backupID", id),
-						slog.Any("err", updateErr),
-					)
-				}
-			}
+			_, err := s.finishBackup(ctx, &record, fmt.Errorf("backup panic: %v", r))
+			s.logger.ErrorContext(ctx, "mega backup: finishing backup", slog.Int64("backupID", record.ID), slog.Any("err", err))
 		}
 	}()
 
-	// Tag ctx with the activity correlation key so engine.RunBackup +
-	// downstream log/span emissions land on the Activity drill-down
-	// (`/activity/mega_backup/<recordID>`).
-	ctx := WithActivity(context.Background(), megaBackupSubResource, strconv.FormatInt(id, 10))
-
-	record, err := s.repo.GetHistory(ctx, id)
-	if err != nil {
-		return
-	}
-
-	// Get previous manifest for incremental comparison. If this fails, the
-	// backup proceeds as a full (non-incremental) backup.
-	previousManifest, manifestErr := s.repo.GetLatestManifest(ctx)
-	if manifestErr != nil {
-		s.logger.Warn("mega backup: could not load previous manifest, performing full backup",
-			slog.Any("err", manifestErr),
-		)
-		previousManifest = nil
-	}
-
-	startTime := time.Now()
-	backupResult, backupErr := s.engine.RunBackup(ctx, cfg.SourcePath, snapshotDir, previousManifest)
-	durationMs := time.Since(startTime).Milliseconds()
-
-	if backupErr != nil {
-		completedAt := models.Now()
-		record.Status = "failed"
-		record.ErrorMessage = backupErr.Error()
-		record.CompletedAt = &completedAt
-		record.DurationMs = durationMs
-		if updateErr := s.repo.UpdateHistory(ctx, record); updateErr != nil {
-			s.logger.Error("mega backup: persisting backup failure to history",
-				slog.Int64("backupID", id),
-				slog.Any("err", updateErr),
-			)
-		}
-		s.publishBackupEvent(ctx, eventbus.ActionStatus, record)
-		return
-	}
-
-	completedAt := models.Now()
-	record.Status = "completed"
-	record.TotalFiles = backupResult.TotalFiles
-	record.TotalSize = backupResult.TotalSize
-	record.FilesCopied = backupResult.FilesCopied
-	record.BytesCopied = backupResult.BytesCopied
-	record.FilesSkipped = backupResult.FilesSkipped
-	record.MetadataDBBackedUp = backupResult.MetadataDBBackedUp
-	record.CompletedAt = &completedAt
-	record.DurationMs = durationMs
-
-	if len(backupResult.ManifestEntries) > 0 {
-		for i := range backupResult.ManifestEntries {
-			backupResult.ManifestEntries[i].BackupID = id
-		}
-		if mErr := s.repo.CreateManifestEntries(ctx, id, backupResult.ManifestEntries); mErr != nil {
-			// Manifest persistence failure is non-fatal: the backup
-			// itself succeeded and is on disk. Log so operators can
-			// reconstruct the manifest from the snapshot if needed.
-			s.logger.Error("mega backup: persisting manifest entries",
-				slog.Int64("backupID", id),
-				slog.Int("entries", len(backupResult.ManifestEntries)),
-				slog.Any("err", mErr),
-			)
-		}
-	}
-
-	if cfg.VerifyAfterBackup {
-		hashPct := 0
-		if cfg.VerifyFileHashes {
-			hashPct = cfg.HashSamplePercentage
-			if hashPct <= 0 {
-				hashPct = 10
-			}
-		}
-		manifest, manifestErr := s.repo.GetManifestEntries(ctx, id)
-		if manifestErr != nil {
-			record.VerificationStatus = "error"
-			record.VerificationDetails = fmt.Sprintf("failed to load manifest: %v", manifestErr)
-		} else {
-			verifyResult, verifyErr := s.engine.Verify(ctx, snapshotDir, manifest, hashPct)
-			if verifyErr != nil {
-				record.VerificationStatus = "error"
-				record.VerificationDetails = verifyErr.Error()
-			} else {
-				record.VerificationStatus = verifyResult.Status
-				record.VerificationDetails = verifyResult.Details
-			}
-		}
-	}
-
-	if updateErr := s.repo.UpdateHistory(ctx, record); updateErr != nil {
-		s.logger.Error("mega backup: persisting completion to history",
-			slog.Int64("backupID", id),
-			slog.Any("err", updateErr),
-		)
-	}
-	s.publishBackupEvent(ctx, eventbus.ActionStatus, record)
-
-	if cfg.RetentionCount > 0 {
-		if rErr := s.applyRetention(ctx, cfg.RetentionCount); rErr != nil {
-			// Retention failure is non-fatal: the backup itself
-			// succeeded. Older backups stay on disk until the next
-			// retention pass cleans them up.
-			s.logger.Warn("mega backup: applying retention",
-				slog.Int64("backupID", id),
-				slog.Int("retainCount", cfg.RetentionCount),
-				slog.Any("err", rErr),
-			)
-		}
+	if _, err := s.runPreparedSnapshot(ctx, &record, cfg); err != nil {
+		s.logger.ErrorContext(ctx, "mega backup: finishing backup", slog.Int64("backupID", record.ID), slog.Any("err", err))
 	}
 }
 
@@ -588,27 +460,13 @@ func (s *MegaBackupService) Verify(ctx context.Context, id int64) (*models.MegaB
 		return nil, &ValidationError{Field: "status", Message: "can only verify completed backups"}
 	}
 
-	manifest, err := s.repo.GetManifestEntries(ctx, id)
-	if err != nil {
-		return nil, fmt.Errorf("getting manifest entries: %w", err)
-	}
-
 	cfg, err := s.GetConfig(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("loading config: %w", err)
 	}
-
-	hashPct := 0
-	if cfg.VerifyFileHashes {
-		hashPct = cfg.HashSamplePercentage
-		if hashPct <= 0 {
-			hashPct = 10
-		}
-	}
-
-	result, err := s.engine.Verify(ctx, record.DestinationPath, manifest, hashPct)
+	result, err := s.verifySnapshot(ctx, record, cfg)
 	if err != nil {
-		return nil, fmt.Errorf("verifying backup: %w", err)
+		return nil, err
 	}
 
 	// Update the record with verification results.
@@ -620,6 +478,49 @@ func (s *MegaBackupService) Verify(ctx context.Context, id int64) (*models.MegaB
 	s.publishBackupEvent(ctx, eventbus.ActionStatus, record)
 
 	return result, nil
+}
+
+func (s *MegaBackupService) verifySnapshot(ctx context.Context, record *models.MegaBackupRecord, cfg *models.MegaBackupConfig) (*models.MegaBackupVerifyResult, error) {
+	manifest, err := s.repo.GetManifestEntries(ctx, record.ID)
+	if err != nil {
+		return nil, fmt.Errorf("getting manifest entries: %w", err)
+	}
+	if problem := backupManifestProblem(record, manifest); problem != "" {
+		return &models.MegaBackupVerifyResult{Status: "failed", Details: problem + ". Snapshot file checks were skipped."}, nil
+	}
+
+	hashPct := 0
+	if cfg.VerifyFileHashes {
+		hashPct = cfg.HashSamplePercentage
+		if hashPct <= 0 {
+			hashPct = 10
+		}
+	}
+	result, err := s.engine.Verify(ctx, record.DestinationPath, manifest, hashPct)
+	if err != nil {
+		return nil, fmt.Errorf("verifying backup: %w", err)
+	}
+	if record.MetadataDBBackedUp && !result.MetadataDBOK {
+		result.Status = "failed"
+	}
+	return result, nil
+}
+
+func backupManifestProblem(record *models.MegaBackupRecord, manifest []models.MegaBackupManifestEntry) string {
+	if record.TotalFiles == 0 && !record.MetadataDBBackedUp {
+		return "backup contains neither metadata.db nor library files"
+	}
+	if int64(len(manifest)) != record.TotalFiles {
+		return fmt.Sprintf("backup manifest has %d files, expected %d", len(manifest), record.TotalFiles)
+	}
+	// The manifest is loaded in relative path order. Each path represents
+	// one file, including when earlier records had no uniqueness check.
+	for i := 1; i < len(manifest); i++ {
+		if manifest[i].RelativePath == manifest[i-1].RelativePath {
+			return fmt.Sprintf("backup manifest contains duplicate path %q", manifest[i].RelativePath)
+		}
+	}
+	return ""
 }
 
 // Restore performs a restore operation from a backup.
@@ -645,6 +546,13 @@ func (s *MegaBackupService) Restore(ctx context.Context, req *models.MegaBackupR
 		return nil, fmt.Errorf("getting manifest entries: %w", err)
 	}
 
+	if problem := backupManifestProblem(record, manifest); problem != "" {
+		return nil, &ValidationError{
+			Field: "backupId", Message: "backup manifest is incomplete. Recover available files from the snapshot directory.",
+			Detail: problem,
+		}
+	}
+
 	result, err := s.engine.Restore(ctx, record.DestinationPath, req.TargetPath, req.PathPattern, req.RestoreDB, manifest, req.DryRun)
 	if err != nil {
 		return nil, fmt.Errorf("restoring backup: %w", err)
@@ -653,34 +561,83 @@ func (s *MegaBackupService) Restore(ctx context.Context, req *models.MegaBackupR
 	return result, nil
 }
 
-// applyRetention deletes the oldest completed backups if the count exceeds maxCount.
+// applyRetention keeps separate quotas for available catalog-bearing and
+// files-only snapshots. It preserves unavailable snapshots for offline recovery.
 func (s *MegaBackupService) applyRetention(ctx context.Context, maxCount int) error {
-	records, total, err := s.repo.ListHistory(ctx, 1000, 0)
+	snapshots, err := s.repo.ListRetentionCandidates(ctx)
 	if err != nil {
-		return fmt.Errorf("listing backup history for retention: %w", err)
+		return fmt.Errorf("listing backups for retention: %w", err)
 	}
-
-	if total <= maxCount {
-		return nil
-	}
-
-	// Records are sorted newest first. Keep the first maxCount completed records.
-	completedCount := 0
-	for _, rec := range records {
-		if rec.Status != "completed" {
+	kept := make(map[bool]int, 2)
+	var failures []error
+	for _, snapshot := range snapshots {
+		if err := ctx.Err(); err != nil {
+			failures = append(failures, err)
+			break
+		}
+		if err := checkRetentionSnapshot(snapshot); err != nil {
+			failures = append(failures, fmt.Errorf("checking old backup %d: %w", snapshot.ID, err))
 			continue
 		}
-		completedCount++
-		if completedCount > maxCount {
-			// Remove backup files from disk.
-			if rec.DestinationPath != "" {
-				os.RemoveAll(rec.DestinationPath)
-			}
-			if err := s.repo.DeleteHistory(ctx, rec.ID); err != nil {
-				return fmt.Errorf("deleting old backup %d: %w", rec.ID, err)
-			}
+		if kept[snapshot.MetadataDBBackedUp] < maxCount {
+			kept[snapshot.MetadataDBBackedUp]++
+			continue
+		}
+		if err := os.RemoveAll(snapshot.DestinationPath); err != nil {
+			failures = append(failures, fmt.Errorf("removing old backup %d: %w", snapshot.ID, err))
+			continue
+		}
+		if err := s.repo.DeleteHistory(ctx, snapshot.ID); err != nil && !errors.Is(err, db.ErrNotFound) {
+			failures = append(failures, fmt.Errorf("deleting old backup %d: %w", snapshot.ID, err))
 		}
 	}
+	return errors.Join(failures...)
+}
 
+func checkRetentionSnapshot(snapshot db.MegaBackupSnapshot) error {
+	info, err := os.Lstat(snapshot.DestinationPath)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return errors.New("snapshot path is not a directory")
+	}
+	root, err := os.OpenRoot(snapshot.DestinationPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+
+	var expected []string
+	if snapshot.MetadataDBBackedUp {
+		expected = append(expected, "metadata.db")
+	}
+	if snapshot.TotalFiles > 0 {
+		sample := filepath.FromSlash(snapshot.FirstRelativePath)
+		if !filepath.IsLocal(sample) {
+			return fmt.Errorf("snapshot manifest sample %q is not local", snapshot.FirstRelativePath)
+		}
+		expected = append(expected, sample)
+	}
+	for _, name := range expected {
+		info, err := root.Lstat(name)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("snapshot file %q is not a regular file", name)
+		}
+		file, err := storage.OpenRootFileReadOnly(root, name)
+		if err != nil {
+			return fmt.Errorf("opening snapshot file %q: %w", name, err)
+		}
+		opened, statErr := file.Stat()
+		if err := errors.Join(statErr, file.Close()); err != nil {
+			return fmt.Errorf("checking opened snapshot file %q: %w", name, err)
+		}
+		if !opened.Mode().IsRegular() {
+			return fmt.Errorf("opened snapshot file %q is not a regular file", name)
+		}
+	}
 	return nil
 }

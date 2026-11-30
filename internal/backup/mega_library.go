@@ -46,6 +46,11 @@ func (e *MegaLibraryEngine) RunBackup(ctx context.Context, sourcePath, destPath 
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
+	sourcePath, err := filepath.EvalSymlinks(sourcePath)
+	if err != nil {
+		return nil, fmt.Errorf("resolving source directory: %w", err)
+	}
+
 	if err := os.MkdirAll(destPath, ownerOnlyDirPerm); err != nil {
 		return nil, fmt.Errorf("creating destination directory: %w", err)
 	}
@@ -69,10 +74,12 @@ func (e *MegaLibraryEngine) RunBackup(ctx context.Context, sourcePath, destPath 
 			return nil, fmt.Errorf("backing up metadata.db: %w", backupErr)
 		}
 		result.MetadataDBBackedUp = true
+	} else if err != nil && !os.IsNotExist(err) {
+		return nil, fmt.Errorf("checking source metadata.db: %w", err)
 	}
 
 	// Walk source directory and build file list.
-	err := filepath.WalkDir(sourcePath, func(path string, d fs.DirEntry, walkErr error) error {
+	err = filepath.WalkDir(sourcePath, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -184,6 +191,7 @@ func (e *MegaLibraryEngine) Verify(ctx context.Context, destPath string, manifes
 			details = append(details, "metadata.db integrity check passed")
 		}
 	} else {
+		result.MetadataDBOK = false
 		details = append(details, "metadata.db not found in backup")
 	}
 

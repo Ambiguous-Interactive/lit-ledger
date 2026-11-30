@@ -23,7 +23,11 @@ Back up each additional Calibre source directory at the filesystem level
 while Calibre is closed. Then use **Database Backups → Create Backup** and
 verify and download the archive. Save it alongside the Calibre and media
 copies outside the paths being backed up. A selected cover from an external
-URL still depends on its host.
+URL still depends on its host. Retention counts backups with `metadata.db`
+and files-only backups separately. A candidate needs its snapshot directory,
+a readable copy of its saved metadata database, if applicable, and one
+readable listed file when its manifest contains files. Use **Verify** to check the complete file list.
+Failed backups with copied files remain available for offline recovery.
 
 ## Restore the catalog and files
 
@@ -42,11 +46,11 @@ URL still depends on its host.
    for `metadata.db`. It should show **Yes**. Select **Run Actual Restore**,
    recheck the target, then select **Restore Now**. Check the actual result
    for the same file count, **Database Restored** set to **Yes**, and zero
-   errors. If history is unavailable or either result falls short, copy
-   the saved snapshot contents, including `metadata.db` and all book
-   subdirectories, into the empty directory at the registered path. Restore uploaded
-   EPUBs to the configured local media directory with their original
-   relative paths.
+   errors. If history is unavailable, an incomplete manifest is reported, or
+   either result falls short, copy the saved snapshot contents, including
+   `metadata.db` and all book subdirectories, into the empty directory at
+   the registered path. Restore uploaded EPUBs to the configured local
+   media directory with their original relative paths.
 3. Extract the database archive into a new, empty directory. On a shell with
    `tar` and `sqlite3`, set `archive` to the download's absolute path and
    `restore_dir` to a new directory whose parent already exists. Run the

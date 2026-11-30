@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/wallstop/lit-ledger/internal/models"
@@ -33,6 +34,9 @@ func TestMegaBackupRepositoryContract(t *testing.T) {
 			cleanMegaBackupContractTables(t, database)
 		})
 		runMegaBackupRepositoryContract(t, database)
+	})
+	t.Run("retention", func(t *testing.T) {
+		runRepositoryContract(t, "mega_backup_retention", runMegaBackupRetentionContract)
 	})
 }
 
@@ -969,5 +973,64 @@ func assertMegaBackupHistoryFields(t *testing.T, got, want *models.MegaBackupRec
 	}
 	if got.DurationMs != want.DurationMs {
 		t.Fatalf("mega backup.DurationMs = %d, want %d", got.DurationMs, want.DurationMs)
+	}
+}
+
+func runMegaBackupRetentionContract(t *testing.T, database *DB) {
+	t.Helper()
+	ctx := t.Context()
+	repo := NewMegaBackupRepository(database)
+	records := []struct {
+		name, status, verification string
+		total                      int64
+		paths                      []string
+		metadata                   bool
+	}{
+		{name: "old files-only", status: "completed", total: 1, paths: []string{"old.epub"}},
+		{name: "old with metadata", status: "completed", total: 1, paths: []string{"old.epub"}, metadata: true},
+		{name: "new metadata-only", status: "completed", verification: "passed", metadata: true},
+		{name: "new files-only", status: "completed", total: 1, paths: []string{"new.epub"}},
+		{name: "incomplete", status: "completed", verification: "passed", total: 2, paths: []string{"one.epub"}, metadata: true},
+		{name: "duplicate", status: "completed", total: 2, paths: []string{"one.epub", "one.epub"}, metadata: true},
+		{name: "failed verification", status: "completed", verification: "failed", metadata: true},
+		{name: "verification error", status: "completed", verification: "error", metadata: true},
+		{name: "running", status: "running", metadata: true},
+		{name: "failed", status: "failed", metadata: true},
+		{name: "empty without metadata", status: "completed"},
+	}
+
+	var recoverable []MegaBackupSnapshot
+	for i, item := range records {
+		record := &models.MegaBackupRecord{
+			SourcePath: megaBackupContractSourcePathPrefix + item.name, DestinationPath: item.name,
+			BackupType: "manual", Status: item.status, VerificationStatus: item.verification, TotalFiles: item.total,
+			MetadataDBBackedUp: item.metadata, StartedAt: models.FromUnixMilli(1_700_000_000_000 + int64(i)),
+		}
+		id, err := repo.CreateHistory(ctx, record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i < 4 {
+			candidate := MegaBackupSnapshot{
+				ID: id, DestinationPath: record.DestinationPath, MetadataDBBackedUp: item.metadata, TotalFiles: item.total,
+			}
+			if len(item.paths) > 0 {
+				candidate.FirstRelativePath = item.paths[0]
+			}
+			recoverable = append(recoverable, candidate)
+		}
+		var manifest []models.MegaBackupManifestEntry
+		for _, path := range item.paths {
+			manifest = append(manifest, models.MegaBackupManifestEntry{RelativePath: path, FilePath: path, ModTime: models.Now()})
+		}
+		if err := repo.CreateManifestEntries(ctx, id, manifest); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	slices.Reverse(recoverable)
+	got, err := repo.ListRetentionCandidates(ctx)
+	if err != nil || !slices.Equal(got, recoverable) {
+		t.Fatalf("retention candidates = %+v, %v, want %+v", got, err, recoverable)
 	}
 }

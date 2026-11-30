@@ -209,6 +209,53 @@ func (r *MegaBackupRepository) ListHistory(ctx context.Context, limit, offset in
 	return records, total, nil
 }
 
+// MegaBackupSnapshot describes the files expected on disk for a retention candidate.
+type MegaBackupSnapshot struct {
+	ID                 int64
+	DestinationPath    string
+	MetadataDBBackedUp bool
+	TotalFiles         int64
+	FirstRelativePath  string
+}
+
+// ListRetentionCandidates materializes eligible history rows newest first. The
+// caller checks their on-disk contents before counting them toward retention.
+func (r *MegaBackupRepository) ListRetentionCandidates(ctx context.Context) ([]MegaBackupSnapshot, error) {
+	query := `
+		WITH manifests AS (
+			SELECT backup_id, COUNT(id) AS file_count, COUNT(DISTINCT relative_path) AS path_count,
+				MIN(relative_path) AS first_relative_path
+			FROM mega_backup_manifest
+			GROUP BY backup_id
+		)
+		SELECT h.id, h.destination_path, h.metadata_db_backed_up <> 0, h.total_files,
+			COALESCE(m.first_relative_path, '')
+		FROM mega_backup_history h
+		LEFT JOIN manifests m ON m.backup_id = h.id
+		WHERE h.status = 'completed' AND h.verification_status NOT IN ('failed', 'error')
+		  AND (h.metadata_db_backed_up <> 0 OR h.total_files > 0)
+		  AND COALESCE(m.file_count, 0) = h.total_files
+		  AND COALESCE(m.path_count, 0) = h.total_files
+		ORDER BY h.started_at DESC, h.id DESC`
+
+	rows, err := r.db.Reader().QueryContext(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("listing mega backup retention candidates: %w", err)
+	}
+	defer rows.Close()
+
+	var snapshots []MegaBackupSnapshot
+	for rows.Next() {
+		var snapshot MegaBackupSnapshot
+		if err := rows.Scan(&snapshot.ID, &snapshot.DestinationPath, &snapshot.MetadataDBBackedUp,
+			&snapshot.TotalFiles, &snapshot.FirstRelativePath); err != nil {
+			return nil, fmt.Errorf("scanning mega backup retention candidate: %w", err)
+		}
+		snapshots = append(snapshots, snapshot)
+	}
+	return snapshots, rows.Err()
+}
+
 // DeleteHistory removes a mega backup history record by ID. Associated manifest entries
 // are deleted by ON DELETE CASCADE.
 func (r *MegaBackupRepository) DeleteHistory(ctx context.Context, id int64) error {
@@ -281,7 +328,7 @@ func (r *MegaBackupRepository) CreateManifestEntries(ctx context.Context, backup
 	defer stmt.Close()
 
 	for i := range entries {
-		_, err := stmt.ExecContext(ctx,
+		result, err := stmt.ExecContext(ctx,
 			backupID,
 			entries[i].FilePath,
 			entries[i].RelativePath,
@@ -291,6 +338,13 @@ func (r *MegaBackupRepository) CreateManifestEntries(ctx context.Context, backup
 		)
 		if err != nil {
 			return fmt.Errorf("inserting manifest entry %d: %w", i, err)
+		}
+		written, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("checking inserted manifest entry %d: %w", i, err)
+		}
+		if written != 1 {
+			return fmt.Errorf("inserting manifest entry %d: expected one inserted row, got %d", i, written)
 		}
 	}
 

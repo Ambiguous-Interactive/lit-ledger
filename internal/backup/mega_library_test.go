@@ -533,3 +533,26 @@ func TestVacuumIntoRejectsMissingSource(t *testing.T) {
 	// Source file must not be created as a side effect.
 	testutil.AssertPathDoesNotExist(t, missing, "vacuumInto must not create the source file on ENOENT")
 }
+
+func TestMegaLibraryEngineBacksUpLinkedSourceRoot(t *testing.T) {
+	t.Parallel()
+	source, destination := t.TempDir(), t.TempDir()
+	createTestMetadataDB(t, source)
+	createTestFiles(t, source, map[string]string{"Book/Book.epub": "exact EPUB bytes"})
+	rootLink := filepath.Join(t.TempDir(), "calibre-link")
+	testutil.RequireSymlink(t, source, rootLink)
+	testutil.RequireSymlink(t, filepath.Join(source, "Book"), filepath.Join(source, "descendant-link"))
+
+	result, err := NewMegaLibraryEngine().RunBackup(t.Context(), rootLink, destination, nil)
+	if err != nil || !result.MetadataDBBackedUp || result.TotalFiles != 1 || len(result.ManifestEntries) != 1 {
+		t.Fatalf("linked source backup = %+v, %v", result, err)
+	}
+	path := filepath.Join(destination, filepath.FromSlash(result.ManifestEntries[0].RelativePath))
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "exact EPUB bytes" {
+		t.Fatalf("backup EPUB = %q, %v", got, err)
+	}
+	if _, err := os.Lstat(filepath.Join(destination, "descendant-link")); !os.IsNotExist(err) {
+		t.Fatalf("linked descendant reached the backup: %v", err)
+	}
+}
