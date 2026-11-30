@@ -92,6 +92,10 @@ export FS_BROWSE_ROOTS="/Volumes/Archive:/Users/Shared/Library"
 
 Security note: any directory listed in `FS_BROWSE_ROOTS` is reachable through the file-picker UI for any authenticated operator. Only expose directories you are comfortable letting UI users enumerate.
 
+### Backup and recovery
+
+[Recover a library from backups](docs/restore-library.md) using the catalog archive, Calibre snapshots, and the uploaded media store.
+
 ### Media storage
 
 Uploaded library files are stored through a provider chosen at startup.
