@@ -10,6 +10,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Readers can opt into KOReader progress sync when they create a reading-device credential. Download the same published EPUB on two devices to resume at the saved position.
+
 - Library administrators can preview and split a verified Calibre copy from a shared book. The chosen download moves to its own catalog book. Reading history, curated metadata, and published uploads stay on the original. A later Calibre sync preserves the two source associations.
 
 - Administrators of a book's library can compare its linked Calibre copies in Book Detail. The Calibre history dialog shows source IDs, UUIDs, publication dates, ISBNs, and available formats. It flags missing or ambiguous evidence.

@@ -8,7 +8,13 @@ import (
 	"github.com/wallstop/lit-ledger/internal/models"
 )
 
-const epubAssetCleanupRequired = `(edition_id IS NULL OR library_id IS NULL)`
+const epubAssetCleanupRequired = `(edition_id IS NULL OR library_id IS NULL)
+	AND (published_at IS NULL OR library_id IS NULL OR ` + koReaderAssetIndexed + `)`
+
+const koReaderAssetIndexed = `EXISTS (SELECT 1 FROM koreader_documents d
+	WHERE d.asset_id = storage_assets.id AND d.library_id = storage_assets.library_id)`
+
+const unindexedPublishedEPUB = `published_at IS NOT NULL AND library_id IS NOT NULL AND NOT ` + koReaderAssetIndexed
 
 const publishedEPUBAttachment = `a.edition_id = e.id AND a.library_id = b.library_id
 	AND a.published_at IS NOT NULL AND a.scan_status = 'clean'`
@@ -74,11 +80,13 @@ func (r *UploadSessionRepository) ListPublishedEPUBs(ctx context.Context, bookID
 
 // PublishedEPUBMedia carries the storage and catalog fields needed for download.
 type PublishedEPUBMedia struct {
-	StorageKey string
-	SizeBytes  int64
-	BookID     int64
-	LibraryID  int64
-	Title      string
+	StorageKey      string
+	SHA256          string
+	SizeBytes       int64
+	BookID          int64
+	LibraryID       int64
+	Title           string
+	KOReaderIndexed bool
 }
 
 // GetPublishedEPUBMedia finds a clean attachment in the caller's current library scope.
@@ -106,8 +114,9 @@ func (r *UploadSessionRepository) getPublishedEPUBMedia(ctx context.Context, id 
 		return media, err
 	}
 	query := r.db.Dialect().RewritePlaceholders(`
-		SELECT a.storage_key, a.size_bytes, b.id, b.library_id, b.title
+		SELECT a.storage_key, a.sha256, a.size_bytes, b.id, b.library_id, b.title, d.asset_id IS NOT NULL
 		FROM storage_assets a
+		LEFT JOIN koreader_documents d ON d.asset_id = a.id AND d.library_id = a.library_id
 		JOIN editions e ON e.id = a.edition_id AND e.is_physical = 0 AND e.format = 'epub'
 		JOIN books b ON b.id = e.book_id
 		WHERE a.id = ? AND (CAST(? AS BIGINT) = 0 OR b.library_id = ?) AND ` + publishedEPUBAttachment + ` AND ` +
@@ -115,7 +124,7 @@ func (r *UploadSessionRepository) getPublishedEPUBMedia(ctx context.Context, id 
 	args := appendBookVisibleToUserArgs([]any{id, libraryID, libraryID, userID, userID}, userID)
 	//#nosec G701 -- fixed, dialect-rewritten SQL with bound asset and user IDs
 	err := r.db.Reader().QueryRowContext(ctx, query, args...).
-		Scan(&media.StorageKey, &media.SizeBytes, &media.BookID, &media.LibraryID, &media.Title)
+		Scan(&media.StorageKey, &media.SHA256, &media.SizeBytes, &media.BookID, &media.LibraryID, &media.Title, &media.KOReaderIndexed)
 	return media, uploadSessionError(err)
 }
 
@@ -159,11 +168,9 @@ func (r *UploadSessionRepository) RemovePublishedEPUB(ctx context.Context, id st
 	return err
 }
 
-// CleanupEPUBAssetIDs pages abandoned copies and deleted catalog attachments.
+// CleanupEPUBAssetIDs pages abandoned or detached copies safe to remove.
 func (r *UploadSessionRepository) CleanupEPUBAssetIDs(ctx context.Context, after string) ([]string, error) {
-	return r.storageKeyPage(ctx, after, `
-		SELECT id FROM storage_assets WHERE id > ? AND (edition_id IS NULL OR library_id IS NULL)
-		ORDER BY id LIMIT ?`)
+	return r.epubAssetIDPage(ctx, after, epubAssetCleanupRequired)
 }
 
 // GetCleanupEPUBAsset rechecks that the object has no active catalog attachment.
@@ -181,4 +188,40 @@ func (r *UploadSessionRepository) FinishCleanupEPUBAsset(ctx context.Context, id
 		return fmt.Errorf("forgetting removed EPUB asset: %w", err)
 	}
 	return nil
+}
+
+// UnindexedKOReaderEPUBIDs pages all published versions that still need an alias.
+func (r *UploadSessionRepository) UnindexedKOReaderEPUBIDs(ctx context.Context, after string) ([]string, error) {
+	return r.epubAssetIDPage(ctx, after, unindexedPublishedEPUB)
+}
+
+func (r *UploadSessionRepository) epubAssetIDPage(ctx context.Context, after, condition string) ([]string, error) {
+	return r.storageKeyPage(ctx, after, `
+		SELECT id FROM storage_assets WHERE id > ? AND `+condition+`
+		ORDER BY id LIMIT ?`)
+}
+
+// GetUnindexedKOReaderEPUB finds a missing alias's bytes, including detached copies.
+func (r *UploadSessionRepository) GetUnindexedKOReaderEPUB(ctx context.Context, id string) (PublishedEPUBMedia, error) {
+	var media PublishedEPUBMedia
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT storage_key, sha256, size_bytes, library_id FROM storage_assets WHERE id = ? AND ` + unindexedPublishedEPUB)
+	//#nosec G701 -- fixed SQL with a bound asset ID
+	err := r.db.Reader().QueryRowContext(ctx, query, id).Scan(&media.StorageKey, &media.SHA256, &media.SizeBytes, &media.LibraryID)
+	return media, uploadSessionError(err)
+}
+
+// IndexKOReaderEPUB records a sampled alias for the published bytes already observed.
+func (r *UploadSessionRepository) IndexKOReaderEPUB(ctx context.Context, id string, media PublishedEPUBMedia, document string) error {
+	query := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO koreader_documents (library_id, document, asset_id)
+		SELECT library_id, ?, id FROM storage_assets
+		WHERE id = ? AND library_id = ? AND storage_key = ? AND size_bytes = ? AND sha256 = ? AND published_at IS NOT NULL ` +
+		r.db.Dialect().OnConflictDoNothing(" (asset_id)"))
+	_, err := withDurablePublicationTx(ctx, r.db, "index legacy EPUB for KOReader", func(tx *sql.Tx) (int64, error) {
+		//#nosec G701 -- fixed SQL with bound asset identity and digest
+		_, err := tx.ExecContext(ctx, query, document, id, media.LibraryID, media.StorageKey, media.SizeBytes, media.SHA256)
+		return 0, err
+	})
+	return err
 }

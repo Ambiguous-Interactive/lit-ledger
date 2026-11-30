@@ -255,7 +255,7 @@ func (p *LocalProvider) OpenObject(ctx context.Context, key string) (*os.File, i
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
-	file, err := p.root.Open(name)
+	file, err := openLocalObject(p.root, name)
 	if err != nil {
 		return nil, 0, translateLocalError(key, err)
 	}

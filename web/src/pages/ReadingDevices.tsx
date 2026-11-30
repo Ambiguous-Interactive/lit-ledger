@@ -68,6 +68,7 @@ function ReadingDeviceManager({
   });
   const [libraryId, setLibraryId] = useState("");
   const [label, setLabel] = useState("");
+  const [progressSync, setProgressSync] = useState(false);
   const [issued, setIssued] = useState<IssuedOPDSCredential>();
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<{ text: string; error?: boolean }>();
@@ -156,12 +157,17 @@ function ReadingDeviceManager({
                     setIssued(undefined);
                     setOffset(0);
                     const { data } = await issueOPDSCredential(
-                      { libraryId: Number(libraryId), label: label.trim() },
+                      {
+                        libraryId: Number(libraryId),
+                        label: label.trim(),
+                        ...(progressSync ? { progressSync: true } : {}),
+                      },
                       sessionAPIOptions(signal),
                     );
                     signal.throwIfAborted();
                     setIssued(data);
                     setLabel("");
+                    setProgressSync(false);
                     setMessage({
                       text: "Credential created. Save the password now.",
                     });
@@ -196,6 +202,15 @@ function ReadingDeviceManager({
                   placeholder="KOReader"
                 />
               </FormField>
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={progressSync}
+                  onChange={(event) => setProgressSync(event.target.checked)}
+                  disabled={pending}
+                />
+                Sync reading positions in KOReader
+              </label>
               <Button
                 type="submit"
                 className="justify-self-start"
@@ -234,6 +249,21 @@ function ReadingDeviceManager({
               <FormField id="opds-password" label="OPDS password">
                 <Input value={issued.token} readOnly autoComplete="off" />
               </FormField>
+              {issued.progressSync && (
+                <>
+                  <FormField
+                    id="koreader-sync-url"
+                    label="Progress sync server"
+                  >
+                    <Input value={`${catalogUrl}/kosync`} readOnly />
+                  </FormField>
+                  <p className="text-sm">
+                    In KOReader’s Progress sync settings, use this custom server
+                    and log in with the username and password above. Choose
+                    Binary matching and download the same EPUB on both devices.
+                  </p>
+                </>
+              )}
               <Button
                 variant="outline"
                 onClick={() => {
@@ -285,6 +315,11 @@ function ReadingDeviceManager({
                     <p className="break-all text-sm text-muted-foreground">
                       Credential ID {credential.id}
                     </p>
+                    {credential.progressSync && (
+                      <p className="text-sm text-muted-foreground">
+                        KOReader progress sync
+                      </p>
+                    )}
                   </div>
                   <Button
                     size="sm"

@@ -2,6 +2,8 @@ package db
 
 import (
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,7 +30,11 @@ func TestOPDSRepositoryContract(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := credentials.Issue(ctx, item, owner, 0, hash); !errors.Is(err, ErrNotFound) {
+		koReaderHash, err := models.HashOPDSCredential("fixture-only-koreader-key")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := credentials.Issue(ctx, item, owner, 0, hash, koReaderHash); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("issuing outside the owner's scope returned %v, want not found", err)
 		}
 		membership := &models.LibraryMembership{LibraryID: libraryID, UserID: owner, Role: models.InvitationRoleReader}
@@ -36,7 +42,7 @@ func TestOPDSRepositoryContract(t *testing.T) {
 		if err := memberships.Upsert(ctx, membership); err != nil {
 			t.Fatal(err)
 		}
-		if err := credentials.Issue(ctx, item, owner, 0, hash); err != nil {
+		if err := credentials.Issue(ctx, item, owner, 0, hash, koReaderHash); err != nil {
 			t.Fatal(err)
 		}
 		access, err := credentials.Authenticate(ctx, hash)
@@ -53,6 +59,7 @@ func TestOPDSRepositoryContract(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		const assetSHA256 = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
 		for _, fixture := range []struct {
 			title       string
 			publishedAt int64
@@ -78,7 +85,7 @@ func TestOPDSRepositoryContract(t *testing.T) {
 				VALUES (?, ?, ?, ?, 'local', 'epub', 'application/epub+zip', 1, ?, '', 'clean', ?, ?)`)
 			//#nosec G701 -- fixed fixture SQL with bound asset, book scope, and timestamp values
 			if _, err := database.Writer().ExecContext(ctx, query, assetID, libraryID, editionID, assetID+".epub",
-				"2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881", now, models.FromUnixMilli(fixture.publishedAt)); err != nil {
+				assetSHA256, now, models.FromUnixMilli(fixture.publishedAt)); err != nil {
 				t.Fatal(err)
 			}
 			if title == "Guide to 100%_! Books" {
@@ -106,6 +113,77 @@ func TestOPDSRepositoryContract(t *testing.T) {
 			page.CollectionName != "OPDS shelf" || len(page.Entries) != 1 || page.Entries[0].AssetID != copies["Guide to 100%_! Books"] {
 			t.Fatalf("collection acquisition page returned %+v: %v", page, err)
 		}
+		const document = "0dc9e426fac6aba8c4606eb84a247311"
+		koReader, err := credentials.AuthenticateKOReader(ctx, koReaderHash)
+		if err != nil || koReader != access || !koReader.ProgressSync {
+			t.Fatalf("unexpected KOReader scope %+v: %v", koReader, err)
+		}
+		assetID := copies["Guide to 100%_! Books"]
+		uploads := NewUploadSessionRepository(database)
+		pending, err := uploads.UnindexedKOReaderEPUBIDs(ctx, "")
+		if err != nil || !slices.Contains(pending, assetID) {
+			t.Fatalf("legacy index queue omitted an unindexed copy: %v, %v", pending, err)
+		}
+		media, err := uploads.GetUnindexedKOReaderEPUB(ctx, assetID)
+		if err != nil || media.SHA256 != assetSHA256 || media.LibraryID != libraryID {
+			t.Fatalf("legacy index snapshot = %+v: %v", media, err)
+		}
+		changed := media
+		changed.SHA256 = strings.Repeat("f", 64)
+		if err := uploads.IndexKOReaderEPUB(ctx, assetID, changed, document); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := uploads.GetUnindexedKOReaderEPUB(ctx, assetID); err != nil {
+			t.Fatalf("an outdated hash claimed the published version: %v", err)
+		}
+		if err := uploads.IndexKOReaderEPUB(ctx, assetID, media, document); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := uploads.GetUnindexedKOReaderEPUB(ctx, assetID); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("verified published copy remains unindexed: %v", err)
+		}
+		if _, err := credentials.GetKOReaderPosition(ctx, koReader, document); !errors.Is(err, ErrKOReaderIndexPending) {
+			t.Fatalf("partially indexed library returned %v, want indexing pending", err)
+		}
+		for title, checksum := range map[string]string{
+			"Guide to 100%_! Books": document,
+			"Guide to 100 copies_!": "11111111111111111111111111111111",
+			"Guide to 100%x!":       "22222222222222222222222222222222",
+		} {
+			if err := credentials.RegisterKOReaderDocument(ctx, access, copies[title], assetSHA256, checksum); err != nil {
+				t.Fatal(err)
+			}
+		}
+		position := models.KOReaderPosition{Locator: "/body/DocFragment[1]/body/p[2].1", Percentage: 0.5, Device: "First", DeviceID: "first"}
+		initial, err := credentials.SaveKOReaderPosition(ctx, koReader, document, "first-update", "first-content", position)
+		if err != nil || initial.Time.IsZero() {
+			t.Fatalf("saving the initial position returned %v: %v", initial, err)
+		}
+		backward := models.KOReaderPosition{Locator: "/body/DocFragment[1]/body/p[1].0", Percentage: 0.2, Device: "Second", DeviceID: "second"}
+		if _, err := credentials.SaveKOReaderPosition(ctx, koReader, document, "second-update", "second-content", backward); err != nil {
+			t.Fatal(err)
+		}
+		replayed, err := credentials.SaveKOReaderPosition(ctx, koReader, document, "first-update", "first-content", position)
+		if err != nil || !replayed.Time.Equal(initial.Time) {
+			t.Fatalf("replay timestamp = %v, want %v: %v", replayed, initial, err)
+		}
+		if _, err := credentials.SaveKOReaderPosition(ctx, koReader, document, "first-update", "different-content", backward); !errors.Is(err, ErrKOReaderUpdateConflict) {
+			t.Fatalf("reused update key returned %v, want conflict", err)
+		}
+		if actual, err := credentials.GetKOReaderPosition(ctx, koReader, document); err != nil ||
+			actual.Locator != backward.Locator || actual.Percentage != backward.Percentage || actual.DeviceID != backward.DeviceID {
+			t.Fatalf("position after replay %+v, want %+v: %v", actual, backward, err)
+		}
+		testKOReaderReceiptBudget(t, database, koReader, document, assetID, backward)
+		readingStatus := NewReadingStatusRepository(database)
+		owned, err := readingStatus.ExportKOReaderPositions(ctx, owner)
+		if err != nil || len(owned) != 1 || owned[0].AssetID != assetID || owned[0].Locator != backward.Locator {
+			t.Fatalf("owner's progress export = %+v: %v", owned, err)
+		}
+		if other, err := readingStatus.ExportKOReaderPositions(ctx, peer); err != nil || len(other) != 0 {
+			t.Fatalf("peer's progress export = %+v: %v", other, err)
+		}
+
 		revoked := *membership
 		revoked.Role = models.InvitationRoleRevoked
 		if err := memberships.Upsert(ctx, &revoked); err != nil {
@@ -116,6 +194,9 @@ func TestOPDSRepositoryContract(t *testing.T) {
 		}
 		if rows, err := credentials.ListCollections(ctx, access, 51, 0); !errors.Is(err, ErrNotFound) || len(rows) != 0 {
 			t.Errorf("collections with a stale library grant returned %+v, %v, want not found", rows, err)
+		}
+		if _, err := credentials.GetKOReaderPosition(ctx, koReader, document); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("reading progress with a stale library grant returned %v, want not found", err)
 		}
 		if err := memberships.Upsert(ctx, membership); err != nil {
 			t.Fatal(err)
@@ -132,6 +213,9 @@ func TestOPDSRepositoryContract(t *testing.T) {
 		if _, err := credentials.Authenticate(ctx, hash); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("revoked credential remained active: %v", err)
 		}
+		if _, err := credentials.SaveKOReaderPosition(ctx, koReader, document, "stale-update", "stale-content", position); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("updating progress with a revoked credential returned %v, want not found", err)
+		}
 		if page, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{TitleQuery: titleQuery}, 51, 0); !errors.Is(err, ErrNotFound) || len(page.Entries) != 0 {
 			t.Errorf("catalog with a stale credential returned %v, %v, want not found", page.Entries, err)
 		}
@@ -139,13 +223,14 @@ func TestOPDSRepositoryContract(t *testing.T) {
 			events, total, err := NewAuditEventRepository(database).List(ctx, AuditEventListFilter{
 				EventType: eventType, ActorUserID: owner, LibraryID: libraryID,
 			})
-			if err != nil || total != 1 || len(events) != 1 || events[0].TargetID != item.ID || events[0].TargetType != models.AuditTargetOPDSCredential {
+			if err != nil || total != 1 || len(events) != 1 || events[0].TargetID != item.ID || events[0].TargetType != models.AuditTargetOPDSCredential ||
+				events[0].Metadata["progressSync"] != "true" {
 				t.Fatalf("unexpected %s audit result %+v, total %d: %v", eventType, events, total, err)
 			}
 		}
 
 		item.ID = "00000000-0000-4000-8000-000000000003"
-		if err := credentials.Issue(ctx, item, owner, 0, hash); err != nil {
+		if err := credentials.Issue(ctx, item, owner, 0, hash, ""); err != nil {
 			t.Fatal(err)
 		}
 		newerAt := models.UnixTime{Time: item.CreatedAt.Time.Add(time.Second)}
@@ -156,7 +241,7 @@ func TestOPDSRepositoryContract(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := credentials.Issue(ctx, duplicate, owner, 0, duplicateHash); err != nil {
+			if err := credentials.Issue(ctx, duplicate, owner, 0, duplicateHash, ""); err != nil {
 				t.Fatal(err)
 			}
 		}

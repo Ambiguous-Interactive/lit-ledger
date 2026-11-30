@@ -892,6 +892,112 @@ paths:
           description: Missing or invalid bearer session.
         "404":
           description: No owned credential with this ID was found.
+  /opds/kosync/users/auth:
+    get:
+      operationId: authorizeKOReader
+      summary: Verify a reading-device credential with the progress capability.
+      tags: [opds]
+      security:
+        - koReaderUser: []
+          koReaderKey: []
+      responses:
+        "200":
+          description: The supplied credential is authorized.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [authorized]
+                properties:
+                  authorized:
+                    const: OK
+        "401":
+          description: Missing, revoked, or ineligible reading-device credential.
+  /opds/kosync/syncs/progress/{document}:
+    get:
+      operationId: getKOReaderProgress
+      summary: Fetch the caller's exact EPUB position.
+      tags: [opds]
+      security:
+        - koReaderUser: []
+          koReaderKey: []
+      parameters:
+        - name: document
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[0-9a-fA-F]{32}$"
+      responses:
+        "200":
+          description: The exact position or an empty object when no position is available for the copy.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    maxProperties: 0
+                  - allOf:
+                      - $ref: "#/components/schemas/KOReaderPosition"
+                      - type: object
+                        required: [timestamp]
+                        properties:
+                          timestamp:
+                            type: integer
+                            description: Unix timestamp in seconds.
+        "400":
+          description: Malformed checksum.
+        "401":
+          description: Missing, revoked, or ineligible reading-device credential.
+        "503":
+          description: The library’s published EPUB checksums are still being indexed or progress storage is unavailable.
+  /opds/kosync/syncs/progress:
+    put:
+      operationId: putKOReaderProgress
+      summary: Store the caller's exact EPUB position.
+      tags: [opds]
+      security:
+        - koReaderUser: []
+          koReaderKey: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: An update identity to reuse on retries. Stock KOReader uses its exact request contents.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/KOReaderPosition"
+      responses:
+        "200":
+          description: The update or replay receipt.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [document, timestamp]
+                properties:
+                  document:
+                    type: string
+                  timestamp:
+                    type: integer
+                    description: Unix timestamp of the first acceptance in seconds.
+        "400":
+          description: Invalid request body or update key.
+        "401":
+          description: Missing, revoked, or ineligible reading-device credential.
+        "404":
+          description: No unique, published EPUB in this library matches the checksum.
+        "409":
+          description: The update key was already used with different contents.
+        "429":
+          description: The reader has reached the limit of 2,000 new updates in a rolling day.
+        "503":
+          description: The library’s published EPUB checksums are still being indexed or progress storage is unavailable.
   /api/book-epub-assets:
     get:
       operationId: listBookEPUBAssets
@@ -1729,6 +1835,17 @@ paths:
         "409":
           description: The proposal cannot be applied with the current source evidence.
 components:
+  securitySchemes:
+    koReaderUser:
+      type: apiKey
+      in: header
+      name: X-Auth-User
+      description: The username from the issued reading-device credential.
+    koReaderKey:
+      type: apiKey
+      in: header
+      name: X-Auth-Key
+      description: The password digest sent by KOReader's progress protocol.
   schemas:
     CalibreCopyRepairResponse:
       type: object
@@ -2562,6 +2679,10 @@ components:
           type: string
           minLength: 1
           maxLength: 120
+        progressSync:
+          type: boolean
+          default: false
+          description: Enable KOReader progress sync for this credential and its library.
     OPDSCredential:
       type: object
       required: [id, libraryId, label, createdAt]
@@ -2576,6 +2697,34 @@ components:
         createdAt:
           type: string
           format: date-time
+        progressSync:
+          type: boolean
+          description: Whether this credential permits KOReader progress sync.
+    KOReaderPosition:
+      type: object
+      required: [document, progress, percentage, device, device_id]
+      properties:
+        document:
+          type: string
+          pattern: "^[0-9a-fA-F]{32}$"
+          description: KOReader's sampled binary checksum of the published EPUB.
+        progress:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: KOReader's exact EPUB XPointer.
+        percentage:
+          type: number
+          minimum: 0
+          maximum: 1
+        device:
+          type: string
+          minLength: 1
+          maxLength: 255
+        device_id:
+          type: string
+          minLength: 1
+          maxLength: 255
     IssuedOPDSCredential:
       allOf:
         - $ref: "#/components/schemas/OPDSCredential"
@@ -3310,6 +3459,7 @@ components:
         - ratings
         - reviews
         - readingStatus
+        - koReaderPositions
         - uploadSessions
       properties:
         exportedAt:
@@ -3329,10 +3479,35 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ReadingStatusExport"
+        koReaderPositions:
+          type: array
+          items:
+            $ref: "#/components/schemas/KOReaderPositionExport"
         uploadSessions:
           type: array
           items:
             $ref: "#/components/schemas/UploadSessionPayload"
+    KOReaderPositionExport:
+      type: object
+      required:
+        [assetId, libraryId, locator, percentage, device, deviceId, updatedAt]
+      properties:
+        assetId:
+          type: string
+          format: uuid
+        libraryId:
+          type: integer
+        locator:
+          type: string
+        percentage:
+          type: number
+        device:
+          type: string
+        deviceId:
+          type: string
+        updatedAt:
+          type: string
+          format: date-time
     ProfileExportResponse:
       type: object
       additionalProperties: false

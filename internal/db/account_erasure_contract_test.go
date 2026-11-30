@@ -26,6 +26,8 @@ var erasureContractTables = []string{
 	"push_subscriptions",
 	"device_registrations",
 	"opds_credentials",
+	"koreader_positions",
+	"koreader_receipts",
 	"notification_read_state",
 	"recommendation_dismissals",
 	"user_preferences",
@@ -475,6 +477,7 @@ func seedAllErasureContractTables(t *testing.T, database *DB, userID int64) {
 	notificationID := seedErasureContractNotification(t, database, userID)
 	recommendationID := seedErasureContractRecommendation(t, database, bookID, userID)
 	libraryID := seedErasureContractLibrary(t, database, userID)
+	assetID := uuid.NewString()
 
 	now := models.Now()
 	credentialHash, err := models.HashOPDSCredential("fixture-credential-" + intToStr(userID))
@@ -497,6 +500,12 @@ func seedAllErasureContractTables(t *testing.T, database *DB, userID int64) {
 			[]any{"device-token-" + intToStr(userID), "ios", userID, now, now}},
 		{`INSERT INTO opds_credentials (id, user_id, library_id, token_hash, label, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
 			[]any{uuid.NewString(), userID, libraryID, credentialHash, "Fixture reader", now}},
+		{`INSERT INTO koreader_documents (library_id, document, asset_id) VALUES (?, ?, ?)`,
+			[]any{libraryID, "0123456789abcdef0123456789abcdef", assetID}},
+		{`INSERT INTO koreader_positions (user_id, asset_id, locator, percentage, device, device_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			[]any{userID, assetID, "/body/p[2].1", 0.25, "Fixture device", "fixture-device", now}},
+		{`INSERT INTO koreader_receipts (user_id, asset_id, update_key, payload_hash, updated_at) VALUES (?, ?, ?, ?, ?)`,
+			[]any{userID, assetID, "fixture-update", "fixture-hash", now}},
 		{`INSERT INTO notification_read_state (notification_id, user_id, read_at) VALUES (?, ?, ?)`,
 			[]any{notificationID, userID, now}},
 		{`INSERT INTO recommendation_dismissals (recommendation_id, user_id, dismissed_at) VALUES (?, ?, ?)`,

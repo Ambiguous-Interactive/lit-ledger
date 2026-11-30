@@ -33,22 +33,22 @@ const opdsLibraryGrant = `u.status = 'active' AND (
 	))`
 
 // Issue records the credential hash and its audit event in one transaction.
-func (r *OPDSRepository) Issue(ctx context.Context, credential models.OPDSCredential, userID, sessionID int64, hash string) error {
+func (r *OPDSRepository) Issue(ctx context.Context, credential models.OPDSCredential, userID, sessionID int64, hash, koReaderHash string) error {
 	if err := requirePositiveUserID("issue OPDS credential", userID); err != nil {
 		return err
 	}
 	_, err := withSerializableTx(ctx, r.db.Writer(), "issue OPDS credential", func(tx *sql.Tx) (string, error) {
 		query := r.db.Dialect().RewritePlaceholders(`
-			INSERT INTO opds_credentials (id, user_id, library_id, token_hash, label, created_at)
-			SELECT ?, u.id, l.id, ?, ?, ? FROM users u CROSS JOIN libraries l
+			INSERT INTO opds_credentials (id, user_id, library_id, token_hash, label, created_at, koreader_key_hash)
+			SELECT ?, u.id, l.id, ?, ?, ?, ? FROM users u CROSS JOIN libraries l
 			WHERE u.id = ? AND l.id = ? AND ` + opdsLibraryGrant + `
 			RETURNING id`)
 		var id string
 		//#nosec G701 -- fixed SQL with bound credential and scope data
-		if err := tx.QueryRowContext(ctx, query, credential.ID, hash, credential.Label, credential.CreatedAt, userID, credential.LibraryID).Scan(&id); err != nil {
+		if err := tx.QueryRowContext(ctx, query, credential.ID, hash, credential.Label, credential.CreatedAt, nullString(koReaderHash), userID, credential.LibraryID).Scan(&id); err != nil {
 			return "", opdsRowError("issuing OPDS credential", err)
 		}
-		return id, r.auditCredential(ctx, tx, credential.ID, models.AuditEventOPDSCredentialIssued, userID, sessionID, credential.LibraryID)
+		return id, r.auditCredential(ctx, tx, credential.ID, models.AuditEventOPDSCredentialIssued, userID, sessionID, credential.LibraryID, koReaderHash != "")
 	})
 	return err
 }
@@ -66,7 +66,7 @@ func (r *OPDSRepository) ListForUser(ctx context.Context, userID int64, limit, o
 		return nil, 0, fmt.Errorf("counting OPDS credentials: %w", err)
 	}
 	query := r.db.Dialect().RewritePlaceholders(`
-		SELECT id, library_id, label, created_at FROM opds_credentials
+		SELECT id, library_id, label, created_at, koreader_key_hash IS NOT NULL FROM opds_credentials
 		WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`)
 	//#nosec G701 -- fixed SQL with bound owner and pagination
 	rows, err := r.db.Reader().QueryContext(ctx, query, userID, limit, offset)
@@ -77,7 +77,7 @@ func (r *OPDSRepository) ListForUser(ctx context.Context, userID int64, limit, o
 	credentials := []models.OPDSCredential{}
 	for rows.Next() {
 		var item models.OPDSCredential
-		if err := rows.Scan(&item.ID, &item.LibraryID, &item.Label, &item.CreatedAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.LibraryID, &item.Label, &item.CreatedAt, &item.ProgressSync); err != nil {
 			return nil, 0, fmt.Errorf("scanning OPDS credential: %w", err)
 		}
 		credentials = append(credentials, item)
@@ -91,18 +91,19 @@ func (r *OPDSRepository) Revoke(ctx context.Context, id string, userID, sessionI
 		return err
 	}
 	_, err := withSerializableTx(ctx, r.db.Writer(), "revoke OPDS credential", func(tx *sql.Tx) (int64, error) {
-		query := r.db.Dialect().RewritePlaceholders(`DELETE FROM opds_credentials WHERE id = ? AND user_id = ? RETURNING library_id`)
+		query := r.db.Dialect().RewritePlaceholders(`DELETE FROM opds_credentials WHERE id = ? AND user_id = ? RETURNING library_id, koreader_key_hash IS NOT NULL`)
 		var libraryID int64
+		var progressSync bool
 		//#nosec G701 -- fixed SQL with bound credential and owner IDs
-		if err := tx.QueryRowContext(ctx, query, id, userID).Scan(&libraryID); err != nil {
+		if err := tx.QueryRowContext(ctx, query, id, userID).Scan(&libraryID, &progressSync); err != nil {
 			return 0, opdsRowError("revoking OPDS credential", err)
 		}
-		return libraryID, r.auditCredential(ctx, tx, id, models.AuditEventOPDSCredentialRevoked, userID, sessionID, libraryID)
+		return libraryID, r.auditCredential(ctx, tx, id, models.AuditEventOPDSCredentialRevoked, userID, sessionID, libraryID, progressSync)
 	})
 	return err
 }
 
-func (r *OPDSRepository) auditCredential(ctx context.Context, tx *sql.Tx, id, eventType string, userID, sessionID, libraryID int64) error {
+func (r *OPDSRepository) auditCredential(ctx context.Context, tx *sql.Tx, id, eventType string, userID, sessionID, libraryID int64, progressSync bool) error {
 	if err := requirePositiveUserID("audit OPDS credential", userID); err != nil {
 		return err
 	}
@@ -110,10 +111,14 @@ func (r *OPDSRepository) auditCredential(ctx context.Context, tx *sql.Tx, id, ev
 	if sessionID > 0 {
 		actorSessionID = &sessionID
 	}
+	var metadata map[string]string
+	if progressSync {
+		metadata = map[string]string{"progressSync": "true"}
+	}
 	_, err := r.audit.RecordTx(ctx, tx, &models.AuditEvent{
 		OccurredAt: models.Now(), EventType: eventType, Outcome: models.AuditOutcomeSuccess,
 		ActorUserID: &userID, ActorSessionID: actorSessionID, LibraryID: &libraryID,
-		TargetType: models.AuditTargetOPDSCredential, TargetID: id,
+		TargetType: models.AuditTargetOPDSCredential, TargetID: id, Metadata: metadata,
 	})
 	return err
 }
@@ -124,18 +129,28 @@ type OPDSAccess struct {
 	UserID       int64
 	LibraryID    int64
 	LibraryName  string
+	ProgressSync bool
 }
 
 // Authenticate resolves a credential hash only while its owner's grant is active.
 func (r *OPDSRepository) Authenticate(ctx context.Context, hash string) (OPDSAccess, error) {
+	return r.authenticate(ctx, hash, "c.token_hash")
+}
+
+// AuthenticateKOReader resolves the progress capability of a reader credential.
+func (r *OPDSRepository) AuthenticateKOReader(ctx context.Context, hash string) (OPDSAccess, error) {
+	return r.authenticate(ctx, hash, "c.koreader_key_hash")
+}
+
+func (r *OPDSRepository) authenticate(ctx context.Context, hash, hashColumn string) (OPDSAccess, error) {
 	query := r.db.Dialect().RewritePlaceholders(`
-		SELECT c.id, u.id, l.id, l.name FROM opds_credentials c
+		SELECT c.id, u.id, l.id, l.name, c.koreader_key_hash IS NOT NULL FROM opds_credentials c
 		JOIN users u ON u.id = c.user_id
 		JOIN libraries l ON l.id = c.library_id
-		WHERE c.token_hash = ? AND ` + opdsLibraryGrant)
+		WHERE ` + hashColumn + ` = ? AND ` + opdsLibraryGrant)
 	var access OPDSAccess
-	//#nosec G701 -- fixed SQL with the credential hash bound as a parameter
-	err := r.db.Reader().QueryRowContext(ctx, query, hash).Scan(&access.CredentialID, &access.UserID, &access.LibraryID, &access.LibraryName)
+	//#nosec G701 -- the private callers select a constant credential hash column and bind the hash
+	err := r.db.Reader().QueryRowContext(ctx, query, hash).Scan(&access.CredentialID, &access.UserID, &access.LibraryID, &access.LibraryName, &access.ProgressSync)
 	return access, opdsRowError("authenticating OPDS credential", err)
 }
 

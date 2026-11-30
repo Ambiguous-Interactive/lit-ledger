@@ -266,7 +266,9 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 		trustProxyHeaders: cfg.TrustProxyHeaders, trustedProxyCIDRs: cfg.TrustedProxyCIDRs,
 	}
 	identityCleanupSvc.WithUploadStaging(uploadSvc)
-	opds := opdsHandler{repo: db.NewOPDSRepository(database), uploads: uploads}
+	opdsRepo := db.NewOPDSRepository(database)
+	identityCleanupSvc.WithKOReaderProgress(opdsRepo)
+	opds := opdsHandler{repo: opdsRepo, uploads: uploads}
 	if cfg.OPDSPublicOrigin != "" {
 		opds.publicCatalogURL = cfg.OPDSPublicOrigin + opdsCatalogPath
 	}
@@ -326,6 +328,9 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.HEAD(opdsSearchPath, opds.SearchDescription)
 	e.GET("/opds/epubs/:id", opds.Download)
 	e.HEAD("/opds/epubs/:id", opds.Download)
+	e.GET("/opds/kosync/users/auth", opds.AuthorizeKOReader)
+	e.GET("/opds/kosync/syncs/progress/:document", opds.GetKOReaderProgress)
+	e.PUT("/opds/kosync/syncs/progress", opds.PutKOReaderProgress)
 	e.GET("/api/book-epub-assets", uploads.ListPublishedEPUBs)
 	e.DELETE("/api/book-epub-assets", uploads.RemovePublishedEPUB)
 	e.GET("/api/book-epub-asset-download", uploads.DownloadEPUB)

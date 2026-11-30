@@ -359,6 +359,7 @@ func checkUploadPublication(t *testing.T, database *DB, owner UploadOwner, uploa
 	if _, err := repo.SaveEditionReview(ctx, owner, upload.ID, distinctTarget); err != nil {
 		t.Fatal(err)
 	}
+	const document = "0dc9e426fac6aba8c4606eb84a247311"
 	id := "9e88f68c-9db9-402c-9838-ca50326e52f0"
 	if _, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, id, &existingTarget); !errors.Is(err, ErrEPUBReviewChanged) {
 		t.Fatalf("preparing a different confirmation returned %v, want review changed", err)
@@ -387,7 +388,7 @@ func checkUploadPublication(t *testing.T, database *DB, owner UploadOwner, uploa
 	if _, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, id, nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("preparing after lost write access returned %v, want not found", err)
 	}
-	if _, err := repo.FinishEPUBPublication(ctx, owner, first); !errors.Is(err, ErrNotFound) {
+	if _, err := repo.FinishEPUBPublication(ctx, owner, first, document); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("committing a pending copy after lost write access returned %v, want not found", err)
 	}
 	if got, err := repo.ListPublishedEPUBs(ctx, bookID, owner.UserID); err != nil || len(got) != 0 {
@@ -403,7 +404,7 @@ func checkUploadPublication(t *testing.T, database *DB, owner UploadOwner, uploa
 	if _, err := repo.SaveEditionReview(ctx, owner, upload.ID, existingTarget); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.FinishEPUBPublication(ctx, owner, first); !errors.Is(err, ErrUploadNotPublishable) {
+	if _, err := repo.FinishEPUBPublication(ctx, owner, first, document); !errors.Is(err, ErrUploadNotPublishable) {
 		t.Fatalf("publishing a changed target returned %v", err)
 	}
 	retry, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, "946b8f3a-1570-4777-9789-5b9418e70ee8", &existingTarget)
@@ -415,7 +416,7 @@ func checkUploadPublication(t *testing.T, database *DB, owner UploadOwner, uploa
 	if _, err := database.Writer().ExecContext(ctx, formatChange, "pdf", existing); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.FinishEPUBPublication(ctx, owner, retry); !errors.Is(err, ErrUploadNotPublishable) {
+	if _, err := repo.FinishEPUBPublication(ctx, owner, retry, document); !errors.Is(err, ErrUploadNotPublishable) {
 		t.Fatalf("publishing after selected edition changed format returned %v", err)
 	}
 	//#nosec G701 -- dialect-rewritten test statement binds the selected edition
@@ -425,14 +426,14 @@ func checkUploadPublication(t *testing.T, database *DB, owner UploadOwner, uploa
 	if err := repo.FinishCleanupEPUBAsset(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.FinishEPUBPublication(ctx, owner, retry); !errors.Is(err, ErrNotFound) {
+	if _, err := repo.FinishEPUBPublication(ctx, owner, retry, document); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("publishing a reclaimed copy returned %v, want not found", err)
 	}
 	retry, err = repo.PrepareEPUBPublication(ctx, owner, upload.ID, id, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	asset, err := repo.FinishEPUBPublication(ctx, owner, retry)
+	asset, err := repo.FinishEPUBPublication(ctx, owner, retry, document)
 	if err != nil || asset.EditionID != existing || asset.PublishedAt == nil {
 		t.Fatalf("publication did not attach to the existing edition: %+v, %v", asset, err)
 	}
@@ -448,7 +449,7 @@ func checkUploadPublication(t *testing.T, database *DB, owner UploadOwner, uploa
 	if _, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, id, &existingTarget); !errors.Is(err, ErrEPUBAlreadyPublished) {
 		t.Fatalf("a confirmation after completion returned %v, want already published", err)
 	}
-	if finished, err := repo.FinishEPUBPublication(ctx, owner, retry); err != nil || finished.ID != id || finished.EditionID != existing {
+	if finished, err := repo.FinishEPUBPublication(ctx, owner, retry, document); err != nil || finished.ID != id || finished.EditionID != existing {
 		t.Fatalf("replaying the final transaction changed the attachment: %+v, %v", finished, err)
 	}
 	if _, err := repo.GetCleanupEPUBAsset(ctx, id); !errors.Is(err, ErrNotFound) {

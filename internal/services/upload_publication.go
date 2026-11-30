@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/wallstop/lit-ledger/internal/db"
+	"github.com/wallstop/lit-ledger/internal/koreader"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services/eventbus"
 	"github.com/wallstop/lit-ledger/internal/storage"
@@ -42,10 +43,11 @@ func (s *UploadService) PublishEPUB(ctx context.Context, principal *AuthPrincipa
 	if prepared.Asset.PublishedAt != nil {
 		return prepared.Asset, nil
 	}
-	if err := s.copyEPUBForPublication(ctx, prepared); err != nil {
+	document, err := s.copyEPUBForPublication(ctx, prepared)
+	if err != nil {
 		return nil, err
 	}
-	asset, err := s.sessions.FinishEPUBPublication(ctx, owner, prepared)
+	asset, err := s.sessions.FinishEPUBPublication(ctx, owner, prepared, document)
 	if err != nil {
 		return nil, err
 	}
@@ -65,30 +67,31 @@ func (s *UploadService) publishEPUBCatalogChange(ctx context.Context) {
 	}
 }
 
-func (s *UploadService) copyEPUBForPublication(ctx context.Context, prepared db.EPUBPublication) error {
+func (s *UploadService) copyEPUBForPublication(ctx context.Context, prepared db.EPUBPublication) (string, error) {
 	file, size, err := s.store.OpenObject(ctx, prepared.Upload.StorageKey)
 	if errors.Is(err, storage.ErrNotFound) {
-		return ErrPublicationBytesChanged
+		return "", ErrPublicationBytesChanged
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() { _ = file.Close() }()
 	if size != prepared.Upload.SizeBytes || size > db.MaxStagedUploadBytes {
-		return ErrPublicationBytesChanged
+		return "", ErrPublicationBytesChanged
 	}
 	verified := &verifiedUploadBody{
 		source: io.LimitedReader{R: file, N: size + 1},
 		digest: sha256.New(), expected: prepared.Upload.SHA256,
 	}
-	if err := s.store.PutUnpublishedLibraryAsset(ctx, prepared.Asset.StorageKey, verified); err != nil {
+	sampler := koreader.NewDocumentSampler()
+	if err := s.store.PutUnpublishedLibraryAsset(ctx, prepared.Asset.StorageKey, io.TeeReader(verified, sampler)); err != nil {
 		var mismatch *ValidationError
 		if errors.As(err, &mismatch) {
-			return ErrPublicationBytesChanged
+			return "", ErrPublicationBytesChanged
 		}
-		return fmt.Errorf("copying library EPUB: %w", err)
+		return "", fmt.Errorf("copying library EPUB: %w", err)
 	}
-	return nil
+	return sampler.Digest(), nil
 }
 
 // ListPublishedEPUBs lists attachments of an authorized book.
@@ -146,6 +149,60 @@ func (s *UploadService) openPublishedEPUBMedia(ctx context.Context, media db.Pub
 		return nil, db.PublishedEPUBMedia{}, db.ErrNotFound
 	}
 	return file, media, nil
+}
+
+// VerifiedKOReaderDocument samples an opened legacy EPUB while verifying its
+// size and SHA-256 against the catalog. The file's read position is unchanged.
+func VerifiedKOReaderDocument(ctx context.Context, file io.ReaderAt, media db.PublishedEPUBMedia) (string, error) {
+	if media.SizeBytes <= 0 || media.SizeBytes > db.MaxStagedUploadBytes {
+		return "", db.ErrNotFound
+	}
+	limit := media.SizeBytes + 1
+	verified := &verifiedUploadBody{
+		source: io.LimitedReader{
+			R: uploadChecksumReader{ctx: ctx, reader: io.NewSectionReader(file, 0, limit)},
+			N: limit,
+		},
+		digest: sha256.New(), expected: media.SHA256,
+	}
+	sampler := koreader.NewDocumentSampler()
+	if _, err := io.Copy(sampler, verified); err != nil {
+		var mismatch *ValidationError
+		if errors.As(err, &mismatch) {
+			return "", fmt.Errorf("published EPUB byte verification failed: %w", db.ErrNotFound)
+		}
+		return "", fmt.Errorf("verifying published EPUB checksum: %w", err)
+	}
+	return sampler.Digest(), nil
+}
+
+func (s *UploadService) indexPendingKOReaderEPUBs(ctx context.Context) error {
+	return processUploadQueue(ctx, s.sessions.UnindexedKOReaderEPUBIDs, s.indexPublishedKOReaderEPUB)
+}
+
+func (s *UploadService) indexPublishedKOReaderEPUB(ctx context.Context, id string) (err error) {
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("indexing legacy EPUB %s: %w", id, err)
+		}
+	}()
+	media, err := s.sessions.GetUnindexedKOReaderEPUB(ctx, id)
+	if errors.Is(err, db.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	file, media, err := s.openPublishedEPUBMedia(ctx, media, nil)
+	if err != nil {
+		return fmt.Errorf("opening unindexed library EPUB: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	document, err := VerifiedKOReaderDocument(ctx, file, media)
+	if err != nil {
+		return err
+	}
+	return s.sessions.IndexKOReaderEPUB(ctx, id, media, document)
 }
 
 func (s *UploadService) cleanupEPUBAsset(ctx context.Context, id string) (bool, error) {

@@ -237,6 +237,18 @@ classifications:
     path: /opds/epubs/:id
     classification: opds-scoped
     rationale: Require the same library credential for EPUB response headers.
+  - method: GET
+    path: /opds/kosync/users/auth
+    classification: opds-scoped
+    rationale: Verify a current library credential with the KOReader progress capability.
+  - method: GET
+    path: /opds/kosync/syncs/progress/:document
+    classification: opds-scoped
+    rationale: Read the credential owner's locator for a published EPUB in its library.
+  - method: PUT
+    path: /opds/kosync/syncs/progress
+    classification: opds-scoped
+    rationale: Store the credential owner's locator for a published EPUB in its library.
   - method: DELETE
     path: /api/book-epub-assets
     classification: library-scoped

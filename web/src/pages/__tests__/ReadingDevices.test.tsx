@@ -78,6 +78,46 @@ it.each([
   );
 });
 
+it("issues a progress-capable credential and shows its KOReader server", async () => {
+  server.use(
+    http.get("/api/libraries", () => page([library])),
+    http.get("/api/opds-credentials", () => page([])),
+    http.post("/api/opds-credentials", async ({ request }) => {
+      expect(await request.json()).toEqual({
+        libraryId: 7,
+        label: "KOReader",
+        progressSync: true,
+      });
+      return HttpResponse.json(
+        {
+          data: {
+            ...credential,
+            username: "lit-ledger",
+            token: password,
+            progressSync: true,
+            catalogUrl: "https://books.example.test:8443/opds",
+          },
+        },
+        { status: 201 },
+      );
+    }),
+  );
+  renderWithProviders(<ReadingDevices />);
+  await prepareCredential();
+  await userEvent.click(
+    screen.getByLabelText("Sync reading positions in KOReader"),
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Create credential" }),
+  );
+  expect(await screen.findByLabelText("Progress sync server")).toHaveValue(
+    "https://books.example.test:8443/opds/kosync",
+  );
+  expect(
+    screen.getByLabelText("Sync reading positions in KOReader"),
+  ).not.toBeChecked();
+});
+
 it("reveals the password locally, restores focus on dismissal, and revokes the selected credential", async () => {
   let items: (typeof credential)[] = [];
   const queryClient = makeTestQueryClient();

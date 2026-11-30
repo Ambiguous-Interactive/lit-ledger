@@ -2,13 +2,19 @@ package services
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/storage"
 )
 
 type fakeOIDCPurger struct {
@@ -217,6 +223,106 @@ func (b *blockingOIDCPurger) DeleteExpired(_ context.Context, _ models.UnixTime)
 	b.once.Do(func() { close(b.entered) })
 	<-b.release
 	return 0, nil
+}
+
+func TestIdentityCleanupServiceStartsLegacyIndexBeforeInitialSweepCompletes(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := newTestIdentityDB(t)
+	user := &models.User{DisplayName: "Contributor", Status: models.UserStatusActive}
+	if _, err := db.NewUserRepository(database).Create(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	library := &models.Library{Name: "Fixture uploads"}
+	if _, err := db.NewLibraryRepository(database).Create(ctx, library); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.NewLibraryMembershipRepository(database).Upsert(ctx, &models.LibraryMembership{
+		LibraryID: library.ID, UserID: user.ID, Role: models.InvitationRoleContributor,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	store, err := storage.NewLocalProvider(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	uploads := NewUploadService(db.NewUploadSessionRepository(database), store)
+	principal := &AuthPrincipal{
+		User: UserView{ID: user.ID}, LibraryRoles: map[int64]string{library.ID: models.InvitationRoleContributor},
+	}
+	id := uuid.New()
+	const contents = "staged fixture bytes"
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(contents)))
+	if _, err := uploads.Reserve(ctx, principal, library.ID, id, UploadReservation{
+		FileName: "incoming.epub", SizeBytes: int64(len(contents)), SHA256: sum,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := uploads.Stage(ctx, principal, library.ID, id, int64(len(contents)), strings.NewReader(contents)); err != nil {
+		t.Fatal(err)
+	}
+	bookID, err := db.NewBookRepository(database).Create(ctx, &models.Book{
+		Title: "Published fixture", Source: "manual", LibraryID: library.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	editionID, err := db.NewEditionsRepository(database).Create(ctx, &models.Edition{
+		BookID: bookID, Format: "epub", SourceID: "manual",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assetID := uuid.NewString()
+	key := "library-asset-" + assetID + ".epub"
+	if _, err := store.Put(ctx, key, strings.NewReader(contents), storage.PutOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	now := models.Now()
+	if _, err := database.Writer().ExecContext(ctx, `
+		INSERT INTO storage_assets (id, library_id, edition_id, storage_key, provider, format, content_type,
+			size_bytes, sha256, original_filename, scan_status, created_at, published_at)
+		VALUES (?, ?, ?, ?, 'local', 'epub', 'application/epub+zip', ?, ?, '', 'clean', ?, ?)
+	`, assetID, library.ID, editionID, key, len(contents), sum, now, now); err != nil {
+		t.Fatal(err)
+	}
+
+	purger := &blockingOIDCPurger{entered: make(chan struct{}), release: make(chan struct{})}
+	svc := NewIdentityCleanupService(purger, &fakeCutoffPurger{}, &fakeCutoffPurger{}, IdentityCleanupConfig{}).
+		WithUploadStaging(uploads)
+	if err := svc.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	releaseSweep := sync.OnceFunc(func() { close(purger.release) })
+	t.Cleanup(func() {
+		releaseSweep()
+		stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		if err := svc.Stop(stopCtx); err != nil {
+			t.Errorf("stopping upload workers: %v", err)
+		}
+	})
+	select {
+	case <-purger.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial purge did not start")
+	}
+	waitForCondition(t, func() bool {
+		var indexed int
+		if err := database.Reader().QueryRowContext(ctx, "SELECT COUNT(*) FROM koreader_documents WHERE asset_id = ?", assetID).Scan(&indexed); err != nil {
+			t.Fatal(err)
+		}
+		return indexed == 1
+	})
+	releaseSweep()
+	waitForCondition(t, func() bool {
+		session, err := uploads.Get(ctx, principal, library.ID, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return session.ValidationError == models.UploadInvalidEPUB
+	})
 }
 
 func TestIdentityCleanupServiceStopHonorsContext(t *testing.T) {

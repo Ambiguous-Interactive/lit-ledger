@@ -266,12 +266,11 @@ scoped protocols.
 
 ### Implementation
 
-- Add progress-sync APIs for asset-version locators, work-level reading
-  status, last-read time, and device metadata. The KOReader integration
-  needs to preserve update identity across offline retries.
-- Extend library- and capability-scoped integration credentials to progress
-  sync, with revocation and audit coverage.
-- Design Readest/KOReader/Crosspoint integrations around OPDS for
+- Add a client-neutral progress API for asset-version locators, work-level
+  reading status, last-read time, and device metadata.
+- Extend library- and capability-scoped integration credentials to
+  additional progress clients, with revocation and audit coverage.
+- Design Readest and Crosspoint integrations around OPDS for
   discovery/download, the progress-sync endpoint for reading progress, and
   minimal plugin-specific glue.
 - Document protocol surfaces in OpenAPI where JSON/HTTP applies, with separate
@@ -283,7 +282,7 @@ scoped protocols.
 
 ### Acceptance Criteria
 
-- A [KOReader user can resume an acquired EPUB on a second client](https://github.com/Ambiguous-Interactive/lit-ledger/issues/188).
+- Additional clients can resume the correct asset version across devices.
 - OPDS never exposes unauthorized or unclean assets.
 - Progress updates are user-owned and device-aware.
 - Revoking an integration token blocks future plugin access.

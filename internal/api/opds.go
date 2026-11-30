@@ -56,8 +56,9 @@ func (h opdsHandler) IssueCredential(c *echo.Context) error {
 		return handleError(c, err)
 	}
 	var request struct {
-		LibraryID int64  `json:"libraryId"`
-		Label     string `json:"label"`
+		LibraryID    int64  `json:"libraryId"`
+		Label        string `json:"label"`
+		ProgressSync bool   `json:"progressSync"`
 	}
 	if err := c.Bind(&request); err != nil {
 		return handleError(c, &services.ValidationError{Message: "a valid OPDS credential request is required"})
@@ -74,8 +75,15 @@ func (h opdsHandler) IssueCredential(c *echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
-	item := models.OPDSCredential{ID: uuid.NewString(), LibraryID: request.LibraryID, Label: label, CreatedAt: models.Now()}
-	if err := h.repo.Issue(c.Request().Context(), item, principal.User.ID, principal.Session.ID, hash); err != nil {
+	var koReaderHash string
+	if request.ProgressSync {
+		koReaderHash, err = koReaderPasswordHash(password)
+		if err != nil {
+			return handleError(c, err)
+		}
+	}
+	item := models.OPDSCredential{ID: uuid.NewString(), LibraryID: request.LibraryID, Label: label, CreatedAt: models.Now(), ProgressSync: request.ProgressSync}
+	if err := h.repo.Issue(c.Request().Context(), item, principal.User.ID, principal.Session.ID, hash, koReaderHash); err != nil {
 		return handleError(c, err)
 	}
 	return c.JSON(http.StatusCreated, ItemResponse[issuedOPDSCredential]{Data: issuedOPDSCredential{
@@ -464,6 +472,18 @@ func (h opdsHandler) Download(c *echo.Context) error {
 	file, media, err := h.uploads.service.OpenOPDSEPUB(c.Request().Context(), access, id)
 	if err != nil {
 		return handleUploadError(c, err)
+	}
+	if c.Request().Method == http.MethodGet && !media.KOReaderIndexed {
+		ctx := c.Request().Context()
+		document, err := services.VerifiedKOReaderDocument(ctx, file, media)
+		if err != nil {
+			_ = file.Close()
+			c.Logger().WarnContext(ctx, "verifying acquired EPUB for KOReader", "assetID", id.String(), "error", err)
+			return handleUploadError(c, err)
+		}
+		if err := h.repo.RegisterKOReaderDocument(ctx, access, id.String(), media.SHA256, document); err != nil {
+			c.Logger().WarnContext(ctx, "indexing acquired EPUB for KOReader", "assetID", id.String(), "error", err)
+		}
 	}
 	return h.uploads.servePublishedEPUB(c, file, media, id, access)
 }

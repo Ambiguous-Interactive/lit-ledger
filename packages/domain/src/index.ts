@@ -648,16 +648,36 @@ export interface ProfileExportPayload {
   ratings: UserRatingExport[];
   reviews: UserReviewExport[];
   readingStatus: ReadingStatusExport[];
+  koReaderPositions?: KOReaderPositionExport[];
   uploadSessions: UploadSessionPayload[];
+}
+
+export interface KOReaderPositionExport {
+  assetId: string;
+  libraryId: number;
+  locator: string;
+  percentage: number;
+  device: string;
+  deviceId: string;
+  updatedAt: string;
 }
 
 export type ProfileExportResponse = ItemResponse<ProfileExportPayload>;
 
 export type DeactivateAccountResponse = ItemResponse<StatusPayload>;
 
+export interface KOReaderPosition {
+  document: string;
+  progress: string;
+  percentage: number;
+  device: string;
+  device_id: string;
+}
+
 export interface IssueOPDSCredentialRequest {
   libraryId: number;
   label: string;
+  progressSync?: boolean;
 }
 
 export interface OPDSCredential {
@@ -665,6 +685,7 @@ export interface OPDSCredential {
   libraryId: number;
   label: string;
   createdAt: string;
+  progressSync?: boolean;
 }
 
 export interface IssuedOPDSCredential extends OPDSCredential {

@@ -74,7 +74,7 @@ func (r *UploadSessionRepository) PrepareEPUBPublication(ctx context.Context, ow
 
 // FinishEPUBPublication exposes only the verified copy. It rechecks the saved
 // target and completes the edition, asset, staging receipt, and audit together.
-func (r *UploadSessionRepository) FinishEPUBPublication(ctx context.Context, owner UploadOwner, prepared EPUBPublication) (*models.LibraryEPUBAsset, error) {
+func (r *UploadSessionRepository) FinishEPUBPublication(ctx context.Context, owner UploadOwner, prepared EPUBPublication, document string) (*models.LibraryEPUBAsset, error) {
 	return withDurablePublicationTx(ctx, r.db, "finish EPUB publication", func(tx *sql.Tx) (*models.LibraryEPUBAsset, error) {
 		session, err := r.get(ctx, tx, owner, prepared.Upload.ID)
 		if err != nil {
@@ -115,6 +115,11 @@ func (r *UploadSessionRepository) FinishEPUBPublication(ctx context.Context, own
 		asset, err = scanEPUBAsset(tx.QueryRowContext(ctx, publish, editionID, now, asset.ID, owner.LibraryID))
 		if err != nil {
 			return nil, epubPublicationTargetError(err)
+		}
+		index := r.db.Dialect().RewritePlaceholders(`INSERT INTO koreader_documents (library_id, document, asset_id) VALUES (?, ?, ?)`)
+		//#nosec G701 -- fixed SQL with bound publication values
+		if _, err := tx.ExecContext(ctx, index, owner.LibraryID, document, asset.ID); err != nil {
+			return nil, fmt.Errorf("indexing published EPUB bytes for KOReader: %w", err)
 		}
 		if err := r.finishEPUBPublicationReceipt(ctx, tx, owner, session.ID, now); err != nil {
 			return nil, err

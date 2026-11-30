@@ -31,12 +31,13 @@ type UpdateProfileInput struct {
 
 // ProfileExport is a full export of a user's profile and owned content.
 type ProfileExport struct {
-	ExportedAt     models.UnixTime
-	Profile        ProfileView
-	Ratings        []models.UserRating
-	Reviews        []models.UserReview
-	ReadingStatus  []models.ReadingStatus
-	UploadSessions []models.UploadSession
+	ExportedAt        models.UnixTime
+	Profile           ProfileView
+	Ratings           []models.UserRating
+	Reviews           []models.UserReview
+	ReadingStatus     []models.ReadingStatus
+	KOReaderPositions []models.KOReaderPositionExport
+	UploadSessions    []models.UploadSession
 }
 
 // ProfileService owns per-user profile reads/updates, data export, and account
@@ -164,7 +165,7 @@ func (s *ProfileService) UpdateProfile(ctx context.Context, userID int64, input 
 }
 
 // ExportData returns a full export of the user's profile and owned content
-// (ratings, reviews, reading status, and upload history). Empty collections are returned as empty
+// (ratings, reviews, reading status, KOReader positions, and upload history). Empty collections are returned as empty
 // (non-nil) slices. Returns db.ErrNotFound when the user does not exist.
 func (s *ProfileService) ExportData(ctx context.Context, userID int64) (*ProfileExport, error) {
 	profile, err := s.GetProfile(ctx, userID)
@@ -181,6 +182,10 @@ func (s *ProfileService) ExportData(ctx context.Context, userID int64) (*Profile
 		return nil, err
 	}
 	readingStatus, err := s.readingStatusRepo.ListAllByUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	positions, err := s.readingStatusRepo.ExportKOReaderPositions(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -206,12 +211,13 @@ func (s *ProfileService) ExportData(ctx context.Context, userID int64) (*Profile
 	}
 
 	return &ProfileExport{
-		ExportedAt:     s.now(),
-		Profile:        *profile,
-		Ratings:        ratings,
-		Reviews:        reviews,
-		ReadingStatus:  readingStatus,
-		UploadSessions: uploads,
+		ExportedAt:        s.now(),
+		Profile:           *profile,
+		Ratings:           ratings,
+		Reviews:           reviews,
+		ReadingStatus:     readingStatus,
+		KOReaderPositions: positions,
+		UploadSessions:    uploads,
 	}, nil
 }
 

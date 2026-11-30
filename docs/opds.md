@@ -12,6 +12,44 @@ library has no published EPUB copies to download. **Revoke** in Lit Ledger
 removes a credential and blocks future catalog and download requests from
 devices using it.
 
+## Resume reading on another KOReader device
+
+Turn on **Sync reading positions in KOReader** when creating a credential.
+In each KOReader client, open **Progress sync**, set **Custom sync server**
+to the **Progress sync server** URL from Reading devices, then log in with
+that device’s credential. Choose **Binary matching** and download the same
+published EPUB from OPDS on both devices. Download the copy again if you
+acquired it before turning on progress sync. Push progress on the first
+device and pull progress on the second to resume at the exact position.
+Your profile data export includes your saved positions, including positions
+for editions that are no longer available to download.
+
+Each device can use its own credential for the same Lit Ledger account
+and library. Revoking a credential also disables progress reads and writes
+from that device. Published editions have independent positions. When a
+sampled checksum matches more than one present or former published copy,
+progress sync for that checksum is unavailable. After an upgrade, the
+server indexes existing copies in the background. A missing or changed
+copy, including a detached copy, keeps progress sync unavailable for its
+library until the original bytes are restored. The server logs the affected
+asset ID and retries indexing. Files removed before the upgrade have no
+checksum record. Use a current OPDS download on both devices.
+
+KOReader’s stock protocol sends no update ID. Lit Ledger recognizes exact
+replays of updates the server already accepted and preserves any newer
+position. A different position can move backward. Clients that need to
+revisit a previously sent position on the same device can send a fresh
+UUID in the `Idempotency-Key` header and reuse it on retries. Lit Ledger
+retains retry receipts for at least 35 days and accepts up to 2,000
+new updates per reader in a rolling day. This accommodates the stock
+client’s 200-entry offline queue.
+
+KOReader v2026.07.1 can treat positions with the same rounded percentage
+as already synchronized, even when their exact locators differ.
+[KOReader progress plugin](https://github.com/koreader/koreader/blob/v2026.07.1/plugins/kosync.koplugin/main.lua)
+
+## Browse and search
+
 To find an EPUB, open the catalog menu in KOReader and select **Search**.
 Enter part of its title. A search with no results means the current library
 has no published EPUBs with matching titles. Open the catalog menu and

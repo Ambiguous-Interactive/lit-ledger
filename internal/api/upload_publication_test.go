@@ -156,11 +156,30 @@ func TestLocalReviewedEPUBPublication(t *testing.T) {
 		}
 	}
 	assertNoBooksEvent()
+	if _, err := database.Writer().ExecContext(t.Context(), `
+		CREATE TRIGGER fail_publication_audit BEFORE INSERT ON audit_events
+		WHEN NEW.event_type = 'upload.published'
+		BEGIN SELECT RAISE(ABORT, 'test publication audit failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	request(http.MethodPost, publish, distinctChoice, uploader.Token, http.StatusBadRequest)
+	var bound int
+	if err := database.Reader().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM koreader_documents WHERE asset_id = ?", candidateID).Scan(&bound); err != nil || bound != 0 {
+		t.Fatalf("failed publication left %d aliases for the candidate: %v", bound, err)
+	}
+	if _, err := database.Writer().ExecContext(t.Context(), "DROP TRIGGER fail_publication_audit"); err != nil {
+		t.Fatal(err)
+	}
 	first := request(http.MethodPost, publish, distinctChoice, uploader.Token, http.StatusOK)
 	var published api.ItemResponse[models.LibraryEPUBAsset]
 	parseJSON(t, bytes.NewBufferString(first), &published)
 	if published.Data.ID != candidateID {
 		t.Fatalf("published attachment ID = %q, want existing candidate %q", published.Data.ID, candidateID)
+	}
+	expectedAlias := koReaderFixtureDigest(content)
+	var publishedAlias string
+	if err := database.Reader().QueryRowContext(t.Context(), "SELECT document FROM koreader_documents WHERE asset_id = ?", candidateID).Scan(&publishedAlias); err != nil || publishedAlias != expectedAlias {
+		t.Fatalf("publication did not bind the sampled alias before acquisition: got %q, want %q, error %v", publishedAlias, expectedAlias, err)
 	}
 	assertPublishedEPUBDownload(t, e, download, content, reader.Token, outsider.Token)
 	auditEvents, _, err := db.NewAuditEventRepository(database).List(t.Context(), db.AuditEventListFilter{

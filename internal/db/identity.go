@@ -506,6 +506,8 @@ var purgeAccountChildTables = []string{
 	"personal_recommendations",
 	"library_memberships",
 	"opds_credentials",
+	"koreader_positions",
+	"koreader_receipts",
 	"external_identities",
 	"sessions",
 	"instance_admins",

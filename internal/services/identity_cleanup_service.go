@@ -46,6 +46,10 @@ type invitationPurger interface {
 	DeleteTerminalBefore(ctx context.Context, cutoff models.UnixTime) (int64, error)
 }
 
+type koReaderReceiptPurger interface {
+	PruneKOReaderReceipts(context.Context, models.UnixTime) (int64, error)
+}
+
 // IdentityCleanupConfig tunes the identity cleanup sweeper. Zero-valued or
 // non-positive fields fall back to package defaults.
 type IdentityCleanupConfig struct {
@@ -56,13 +60,13 @@ type IdentityCleanupConfig struct {
 
 // IdentityCleanupService periodically purges ephemeral identity rows: expired
 // OIDC auth states, and terminal sessions/invitations past their retention
-// window. It manages private EPUB validation and scanning in separate workers
-// so processing an upload cannot hold up scheduled cleanup.
+// window. Separate workers validate and scan uploads and index legacy EPUBs.
 type IdentityCleanupService struct {
 	oidc                oidcAuthStatePurger
 	sessions            sessionPurger
 	invitations         invitationPurger
 	uploadStaging       *UploadService
+	koReaderProgress    koReaderReceiptPurger
 	interval            time.Duration
 	sessionRetention    time.Duration
 	invitationRetention time.Duration
@@ -120,6 +124,12 @@ func (s *IdentityCleanupService) WithUploadStaging(uploads *UploadService) *Iden
 	return s
 }
 
+// WithKOReaderProgress connects retry receipt pruning to the identity sweeper.
+func (s *IdentityCleanupService) WithKOReaderProgress(progress koReaderReceiptPurger) *IdentityCleanupService {
+	s.koReaderProgress = progress
+	return s
+}
+
 // Start launches the sweeper and configured upload workers. It runs an
 // initial sweep, then repeats until Stop cancels it.
 // Calling Start twice is a no-op.
@@ -151,22 +161,34 @@ func (s *IdentityCleanupService) run(ctx context.Context) {
 
 	ctx = WithActivity(ctx, identityCleanupActivity, identityCleanupActivity)
 
-	s.safeSweep(ctx)
-
 	var uploads sync.WaitGroup
 	defer uploads.Wait()
-	if staging := s.uploadStaging; staging != nil {
+	staging := s.uploadStaging
+	if staging != nil && staging.store != nil {
+		uploads.Go(func() {
+			s.runUploadWork(ctx, nil, s.interval, "KOReader EPUB indexing", func(ctx context.Context, _ bool) error {
+				return staging.indexPendingKOReaderEPUBs(ctx)
+			})
+		})
+	}
+	s.safeSweep(ctx)
+	// Keep initial cleanup ahead of staged validation and scan recovery so
+	// cleanup cannot take the same stage locks on their first queue pass.
+	if staging != nil {
 		if staging.validationWake != nil {
 			uploads.Go(func() {
-				s.runUploadWork(ctx, staging.validationWake, "upload validation", func(ctx context.Context, _ bool) error {
+				s.runUploadWork(ctx, staging.validationWake, uploadRetryInterval, "upload validation", func(ctx context.Context, _ bool) error {
 					return staging.ValidatePending(ctx)
 				})
 			})
 		}
 		if staging.scanWake != nil {
-			uploads.Go(func() { s.runUploadWork(ctx, staging.scanWake, "upload scan", staging.scanPending) })
+			uploads.Go(func() {
+				s.runUploadWork(ctx, staging.scanWake, uploadRetryInterval, "upload scan", staging.scanPending)
+			})
 		}
 	}
+
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
 	for {
@@ -179,8 +201,8 @@ func (s *IdentityCleanupService) run(ctx context.Context) {
 	}
 }
 
-func (s *IdentityCleanupService) runUploadWork(ctx context.Context, wake <-chan struct{}, activity string, work func(context.Context, bool) error) {
-	ticker := time.NewTicker(uploadRetryInterval)
+func (s *IdentityCleanupService) runUploadWork(ctx context.Context, wake <-chan struct{}, retryInterval time.Duration, activity string, work func(context.Context, bool) error) {
+	ticker := time.NewTicker(retryInterval)
 	defer ticker.Stop()
 	s.safeUploadWork(ctx, activity, work, true)
 	for {
@@ -267,6 +289,11 @@ func (s *IdentityCleanupService) sweep(ctx context.Context) {
 	s.purge(ctx, "invitations", func(ctx context.Context) (int64, error) {
 		return s.invitations.DeleteTerminalBefore(ctx, invitationCutoff)
 	})
+	if s.koReaderProgress != nil {
+		s.purge(ctx, "koreader_receipts", func(ctx context.Context) (int64, error) {
+			return s.koReaderProgress.PruneKOReaderReceipts(ctx, now)
+		})
+	}
 	if s.uploadStaging != nil {
 		s.purge(ctx, "upload_sessions", s.uploadStaging.Cleanup)
 	}
