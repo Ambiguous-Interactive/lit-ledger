@@ -204,9 +204,13 @@ func (r *UploadSessionRepository) epubAssetIDPage(ctx context.Context, after, co
 
 // GetUnindexedKOReaderEPUB finds a missing alias's bytes, including detached copies.
 func (r *UploadSessionRepository) GetUnindexedKOReaderEPUB(ctx context.Context, id string) (PublishedEPUBMedia, error) {
+	return r.epubAssetForIndex(ctx, id, unindexedPublishedEPUB)
+}
+
+func (r *UploadSessionRepository) epubAssetForIndex(ctx context.Context, id, condition string) (PublishedEPUBMedia, error) {
 	var media PublishedEPUBMedia
 	query := r.db.Dialect().RewritePlaceholders(`
-		SELECT storage_key, sha256, size_bytes, library_id FROM storage_assets WHERE id = ? AND ` + unindexedPublishedEPUB)
+		SELECT storage_key, sha256, size_bytes, library_id FROM storage_assets WHERE id = ? AND ` + condition)
 	//#nosec G701 -- fixed SQL with a bound asset ID
 	err := r.db.Reader().QueryRowContext(ctx, query, id).Scan(&media.StorageKey, &media.SHA256, &media.SizeBytes, &media.LibraryID)
 	return media, uploadSessionError(err)

@@ -122,6 +122,7 @@ func TestOPDSRepositoryContract(t *testing.T) {
 		}
 		assetID := copies[coveredTitle]
 		uploads := NewUploadSessionRepository(database)
+		testLegacyOPDSCoverQueue(t, uploads, copies["Guide to 100 copies_!"], copies["Guide to 100%x!"])
 		pending, err := uploads.UnindexedKOReaderEPUBIDs(ctx, "")
 		if err != nil || !slices.Contains(pending, assetID) {
 			t.Fatalf("legacy index queue omitted an unindexed copy: %v, %v", pending, err)
@@ -260,4 +261,51 @@ func TestOPDSRepositoryContract(t *testing.T) {
 			t.Fatalf("deactivation left credentials behind: %+v, %d, %v", items, total, err)
 		}
 	})
+}
+
+func testLegacyOPDSCoverQueue(t *testing.T, uploads *UploadSessionRepository, covered, coverless string) {
+	t.Helper()
+	ctx := t.Context()
+	assertPending := func(want ...string) {
+		t.Helper()
+		slices.Sort(want)
+		got, err := uploads.PendingEPUBCoverIDs(ctx, "")
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("pending legacy covers = %v, want %v: %v", got, want, err)
+		}
+	}
+	assertPending(covered, coverless)
+	media, err := uploads.GetPendingEPUBCover(ctx, covered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := media
+	stale.SHA256 = strings.Repeat("f", 64)
+	const coverPath = "legacy cover.jpg"
+	if err := uploads.FinishEPUBCoverIndex(ctx, covered, stale, coverPath); err != nil {
+		t.Fatal(err)
+	}
+	assertPending(covered, coverless)
+	if err := uploads.FinishEPUBCoverIndex(ctx, covered, media, coverPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := uploads.FinishEPUBCoverIndex(ctx, covered, media, "stale result.jpg"); err != nil {
+		t.Fatal(err)
+	}
+	assertPending(coverless)
+	if _, err := uploads.GetPendingEPUBCover(ctx, covered); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("completed cover was available for reprocessing: %v", err)
+	}
+	if err := uploads.db.Reader().QueryRowContext(ctx, uploads.db.Dialect().RewritePlaceholders(
+		"SELECT epub_cover_path FROM storage_assets WHERE id = ?"), covered).Scan(&media.CoverPath); err != nil || media.CoverPath != coverPath {
+		t.Fatalf("cover result = %q, want %q: %v", media.CoverPath, coverPath, err)
+	}
+	media, err = uploads.GetPendingEPUBCover(ctx, coverless)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := uploads.FinishEPUBCoverIndex(ctx, coverless, media, ""); err != nil {
+		t.Fatal(err)
+	}
+	assertPending()
 }

@@ -167,6 +167,12 @@ func TestKOReaderResumesOnePublishedEPUBAcrossDevices(t *testing.T) {
 func seedKOReaderEPUB(t *testing.T, database *db.DB, root string, libraryID, bookID int64, contents string) string {
 	t.Helper()
 	asset := uuid.NewString()
+	seedPublishedEPUBFixture(t, database, root, libraryID, bookID, asset, contents)
+	return asset
+}
+
+func seedPublishedEPUBFixture(t *testing.T, database *db.DB, root string, libraryID, bookID int64, asset, contents string) {
+	t.Helper()
 	edition, err := db.NewEditionsRepository(database).Create(t.Context(), &models.Edition{BookID: bookID, Format: "epub", SourceID: "fixture-" + asset})
 	if err != nil {
 		t.Fatal(err)
@@ -184,7 +190,6 @@ func seedKOReaderEPUB(t *testing.T, database *db.DB, root string, libraryID, boo
 	if err := os.WriteFile(filepath.Join(root, key), []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return asset
 }
 
 func koReaderFixtureDigest(contents string) string {

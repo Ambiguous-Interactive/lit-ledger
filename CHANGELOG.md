@@ -377,6 +377,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Older local EPUBs with an embedded JPEG or PNG cover gain their cover links in OPDS after the server verifies the stored files. Temporarily unavailable copies are retried.
+
 - Calibre backup failures appear in history and keep copied files available for offline recovery. Verification and restore detect incomplete file manifests from earlier backups. Retention keeps catalog snapshots when a later backup contains only book files and excludes snapshots with missing recovery paths.
 
 - Calibre upgrades keep verified file matches for older UUID-backed imports. Syncing another registration during the first sync after the upgrade can still link an exact copy to the existing catalog book.

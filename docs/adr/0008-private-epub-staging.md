@@ -111,4 +111,11 @@ budget within the upload service. Missing and invalid images leave publication
 available. A temporary read failure leaves the copy eligible for publication
 retry.
 
+After upgrades, a background worker checks older clean attachments using the
+same parser. It verifies the catalog size and SHA-256 before reading the
+cover. An atomic update records either the member path or a completed check
+without a usable cover. Failed reads or verification leave the copy eligible
+for a later pass. A conditional update rechecks the current attachment and
+the verified storage identity before writing either result.
+
 S3 requires its own multipart lifecycle.

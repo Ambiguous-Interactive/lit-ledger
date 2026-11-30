@@ -94,6 +94,10 @@ func TestOPDSCoverFollowsPublishedCopyAccess(t *testing.T) {
 	without := upload("ef07cd66-d323-4fdb-bdde-e0f47927da44", privateIntakeEPUB(t))
 	damagedEPUB := opdsCoverFixture(t, true)
 	damaged := upload("ef07cd66-d323-4fdb-bdde-e0f47927da45", damagedEPUB)
+
+	if pending, err := db.NewUploadSessionRepository(database).PendingEPUBCoverIDs(t.Context(), ""); err != nil || len(pending) != 0 {
+		t.Fatalf("new publications appeared in the legacy cover queue: %v, %v", pending, err)
+	}
 	cover := "/opds/epubs/" + with + "/cover"
 	collections := db.NewCollectionRepository(database)
 	collectionID, err := collections.Create(t.Context(), &models.Collection{LibraryID: library.ID, Name: "Cover examples"})
@@ -206,6 +210,11 @@ func TestOPDSCoverFollowsPublishedCopyAccess(t *testing.T) {
 
 func opdsCoverFixture(t *testing.T, damaged bool) string {
 	t.Helper()
+	return opdsCoverFixtureWithComment(t, damaged, "")
+}
+
+func opdsCoverFixtureWithComment(t *testing.T, damaged bool, comment string) string {
+	t.Helper()
 	var epub, art bytes.Buffer
 	img := image.NewRGBA(image.Rect(0, 0, 16, 24))
 	for y := 7; y < 17; y++ {
@@ -220,6 +229,9 @@ func opdsCoverFixture(t *testing.T, damaged bool) string {
 		art.Truncate(art.Len() - 16)
 	}
 	writer := zip.NewWriter(&epub)
+	if err := writer.SetComment(comment); err != nil {
+		t.Fatal(err)
+	}
 	add := func(name string, method uint16, body string) {
 		t.Helper()
 		member, err := writer.CreateHeader(&zip.FileHeader{Name: name, Method: method})

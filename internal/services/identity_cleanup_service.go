@@ -60,7 +60,7 @@ type IdentityCleanupConfig struct {
 
 // IdentityCleanupService periodically purges ephemeral identity rows: expired
 // OIDC auth states, and terminal sessions/invitations past their retention
-// window. Separate workers validate and scan uploads and index legacy EPUBs.
+// window. Separate workers validate and scan uploads and index legacy EPUBs and covers.
 type IdentityCleanupService struct {
 	oidc                oidcAuthStatePurger
 	sessions            sessionPurger
@@ -168,6 +168,11 @@ func (s *IdentityCleanupService) run(ctx context.Context) {
 		uploads.Go(func() {
 			s.runUploadWork(ctx, nil, s.interval, "KOReader EPUB indexing", func(ctx context.Context, _ bool) error {
 				return staging.indexPendingKOReaderEPUBs(ctx)
+			})
+		})
+		uploads.Go(func() {
+			s.runUploadWork(ctx, nil, s.interval, "EPUB cover indexing", func(ctx context.Context, _ bool) error {
+				return staging.indexPendingEPUBCovers(ctx)
 			})
 		})
 	}

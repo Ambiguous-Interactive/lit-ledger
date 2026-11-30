@@ -88,13 +88,16 @@ The feed and downloads are private and disable HTTP caching. Credentials are
 sent via HTTP Basic authentication with username `lit-ledger` and the generated
 password. The server checks current library access on each request.
 
-Newly published local EPUBs with a supported embedded cover include an
+Published local EPUBs with a supported embedded cover include an
 `http://opds-spec.org/image` link to `/opds/epubs/{id}/cover` in catalog,
 collection, and search results. The server recognizes JPEG and PNG covers
 declared in the EPUB package and serves them as JPEG. GET and HEAD use the
 same private cache policy and library credential as the EPUB download.
 Publication succeeds when a cover is absent, invalid, or exceeds the cover
-processing limits.
+processing limits. After an upgrade, the server checks earlier publications
+in the background at startup. If a stored EPUB is unreadable or differs from
+the catalog's size or checksum, the server retries it on a later pass.
+Refresh the OPDS catalog after the files have been checked.
 
 The feed's `search` link points to `/opds/search.xml`, an OpenSearch
 description that supports GET and HEAD with the same credential. The URL

@@ -110,7 +110,7 @@ func (r *UploadSessionRepository) FinishEPUBPublication(ctx context.Context, own
 			editionID = *review.EditionID
 		}
 		publish := r.db.Dialect().RewritePlaceholders(`
-			UPDATE storage_assets SET edition_id = ?, published_at = ?, epub_cover_path = ?
+			UPDATE storage_assets SET edition_id = ?, published_at = ?, epub_cover_path = ?, epub_cover_checked = 1
 			WHERE id = ? AND library_id = ? AND published_at IS NULL RETURNING ` + epubAssetColumns)
 		//#nosec G701 -- fixed, dialect-rewritten SQL with bound record values
 		asset, err = scanEPUBAsset(tx.QueryRowContext(ctx, publish, editionID, now, prepared.CoverPath, asset.ID, owner.LibraryID))

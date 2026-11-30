@@ -170,8 +170,16 @@ func (s *UploadService) openPublishedEPUBMedia(ctx context.Context, media db.Pub
 // VerifiedKOReaderDocument samples an opened legacy EPUB while verifying its
 // size and SHA-256 against the catalog. The file's read position is unchanged.
 func VerifiedKOReaderDocument(ctx context.Context, file io.ReaderAt, media db.PublishedEPUBMedia) (string, error) {
+	sampler := koreader.NewDocumentSampler()
+	if err := verifyPublishedEPUB(ctx, file, media, sampler); err != nil {
+		return "", err
+	}
+	return sampler.Digest(), nil
+}
+
+func verifyPublishedEPUB(ctx context.Context, file io.ReaderAt, media db.PublishedEPUBMedia, dest io.Writer) error {
 	if media.SizeBytes <= 0 || media.SizeBytes > db.MaxStagedUploadBytes {
-		return "", db.ErrNotFound
+		return db.ErrNotFound
 	}
 	limit := media.SizeBytes + 1
 	verified := &verifiedUploadBody{
@@ -181,15 +189,14 @@ func VerifiedKOReaderDocument(ctx context.Context, file io.ReaderAt, media db.Pu
 		},
 		digest: sha256.New(), expected: media.SHA256,
 	}
-	sampler := koreader.NewDocumentSampler()
-	if _, err := io.Copy(sampler, verified); err != nil {
+	if _, err := io.Copy(dest, verified); err != nil {
 		var mismatch *ValidationError
 		if errors.As(err, &mismatch) {
-			return "", fmt.Errorf("published EPUB byte verification failed: %w", db.ErrNotFound)
+			return fmt.Errorf("published EPUB byte verification failed: %w", db.ErrNotFound)
 		}
-		return "", fmt.Errorf("verifying published EPUB checksum: %w", err)
+		return fmt.Errorf("verifying published EPUB checksum: %w", err)
 	}
-	return sampler.Digest(), nil
+	return nil
 }
 
 func (s *UploadService) indexPendingKOReaderEPUBs(ctx context.Context) error {

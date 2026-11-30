@@ -163,8 +163,9 @@ Open **Reading devices** in the account menu to connect KOReader to your
 library's published EPUB catalog. In the KOReader catalog menu, you can search
 by title or choose **Sort** → **Recently added** to see new copies first.
 Title search keeps the selected order.
-Select **Book cover** for a newly published local EPUB with a supported
-embedded cover.
+Select **Book cover** for a local EPUB with a supported embedded cover.
+After an upgrade, previously published copies gain covers as the server
+finishes checking its library files in the background.
 Add the **Collections URL** as a separate KOReader catalog to browse curated
 collections with the same credentials.
 Set `OPDS_PUBLIC_ORIGIN` to support search in readers that require an absolute

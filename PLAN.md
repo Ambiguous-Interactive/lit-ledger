@@ -139,9 +139,8 @@ S3 storage.
 
 ### Implementation
 
-- [ ] Extend background upload processing to generate missing covers and make
-      [embedded covers from earlier EPUB publications](https://github.com/Ambiguous-Interactive/lit-ledger/issues/292)
-      available in OPDS.
+- [ ] Extend background upload processing to generate covers for EPUBs with
+      no usable embedded cover.
 - [ ] Implement the S3 provider for AWS. `internal/storage` already defines the
       `Provider` boundary, the optional `MultipartProvider` / `PresignProvider`
       capabilities, the `STORAGE_*` environment contract, and the local
