@@ -9,19 +9,43 @@ copies. Block outbound connectors from the drill instance.
 
 ## Keep the catalog and files together
 
-| Keep a copy of                 | What it preserves                                                                               |
-| ------------------------------ | ----------------------------------------------------------------------------------------------- |
-| Lit Ledger database archive    | Catalog edits, selected cover paths or URLs, library memberships, and reading history.          |
-| Each Calibre library directory | Calibre's `metadata.db`, book formats, and cover files stored under the library root.           |
-| Local uploaded media           | EPUBs uploaded directly to Lit Ledger. Save `STORAGE_LOCAL_ROOT` (normally `<DATA_DIR>/media`). |
+| Keep a copy of                 | What it preserves                                                                      |
+| ------------------------------ | -------------------------------------------------------------------------------------- |
+| Lit Ledger database archive    | Catalog edits, selected cover paths or URLs, library memberships, and reading history. |
+| Each Calibre library directory | Calibre's `metadata.db`, book formats, and cover files stored under the library root.  |
+| Local uploaded media           | EPUBs uploaded directly to Lit Ledger. Save the effective media root.                  |
 
-Pause catalog edits, uploads, and Calibre changes, and wait for active sync
-and import jobs to finish before taking the copies. **Settings → Backups →
-Calibre Library Backups** covers one configured source directory. Check which
-source the completed snapshot covers and confirm it includes `metadata.db`.
+For uploaded EPUBs, identify the effective source media root on the running
+server. First resolve any relative `DATA_DIR` or `STORAGE_LOCAL_ROOT`
+against the server process's working directory. If a saved override applied,
+use the `data_dir` from the startup log entry `data_directory_override applied`.
+Otherwise use the configured `DATA_DIR`, which defaults to `data` under
+the server process’s working directory.
+
+- If `STORAGE_LOCAL_ROOT` is unset, the root is `media` under the effective
+  data directory.
+- An explicit root under the configured `DATA_DIR` keeps its relative path
+  under the effective data directory. For example, `<DATA_DIR>/nested/media`
+  becomes `<override>/nested/media` when an override applies.
+- An absolute root outside the configured `DATA_DIR` stays at that path.
+
+Record the effective source root with each database archive and media
+backup pair.
+
+Pause catalog edits, uploads, and Calibre changes. Wait for active jobs
+that can change the catalog or media files to finish. If the library has
+published EPUBs, download one as an authorized reader before taking the
+backups. Record its library, book, and attachment identity and the known-good
+SHA-256 of the download with the backup pair.
+
+**Settings → Backups → Calibre Library Backups** covers one configured
+source directory. Check which source the completed snapshot covers and
+confirm it includes `metadata.db`.
 Back up each additional Calibre source directory at the filesystem level
 while Calibre is closed. Then use **Database Backups → Create Backup** and
-verify and download the archive. Save it alongside the Calibre and media
+verify and download the archive. If you have uploaded EPUBs, stop Lit
+Ledger before copying the effective local media root so its files stay
+consistent with the archived catalog. Save the catalog, Calibre, and media
 copies outside the paths being backed up. A selected cover from an external
 URL still depends on its host. Retention counts backups with `metadata.db`
 and files-only backups separately. A candidate needs its snapshot directory,
@@ -49,12 +73,30 @@ Failed backups with copied files remain available for offline recovery.
    errors. If history is unavailable, an incomplete manifest is reported, or
    either result falls short, copy the saved snapshot contents, including
    `metadata.db` and all book subdirectories, into the empty directory at
-   the registered path. Restore uploaded EPUBs to the configured local
-   media directory with their original relative paths.
+   the registered path. If the instance has uploaded EPUBs, copy the
+   saved media root into a separate, empty directory. On a shell with
+   `cp`, set `media_backup` to the absolute path to the saved media directory
+   and `media_restore` to the absolute path to a new directory whose parent
+   already exists. Copy the contents of the saved media root into the new root.
+
+   ```sh
+   (
+     set -eu
+     umask 077
+     mkdir "$media_restore"
+     cp -R "$media_backup/." "$media_restore/"
+   )
+   ```
+
+   The original relative paths must appear directly under the new root.
+   Set `STORAGE_LOCAL_ROOT` to its absolute server-side path outside the
+   configured `DATA_DIR` to keep a saved directory override from moving it.
+   Make the restored root writable and its files readable by the server account.
+
 3. Extract the database archive into a new, empty directory. On a shell with
    `tar` and `sqlite3`, set `archive` to the download's absolute path and
-   `restore_dir` to a new directory whose parent already exists. Run the
-   following command.
+   `restore_dir` to the absolute path to a new directory whose parent
+   already exists. Run the following command.
 
    ```sh
    (
@@ -96,10 +138,18 @@ Failed backups with copied files remain available for offline recovery.
    access operator-only until all access changes are reapplied and affected
    sessions and device credentials are confirmed invalid.
 6. As a library reader, open a book with a curated title, series, and cover,
-   download a Calibre copy, open an uploaded EPUB if present, and find a
-   manually cataloged book. Sync each restored Calibre source and repeat
-   those checks. Reopen HTTP access to readers only after applying the access
-   changes and confirming the reader checks.
+   download a Calibre copy, and find a manually cataloged book. If the
+   catalog has uploaded EPUBs, download the attachment recorded before
+   backup and compare its SHA-256 with the recorded checksum. For older
+   backups without a recorded sample, choose a published attachment and
+   compare it with a trusted saved copy or checksum if available. Otherwise,
+   open the downloaded EPUB and record that verification covered opening
+   that attachment. If an authenticated non-admin test account with no
+   access to the recovered library is available, confirm the same download
+   returns HTTP 404 for that account. Sync each restored Calibre source and
+   repeat those checks.
+   Reopen HTTP access to readers only after applying the access changes
+   and confirming the reader checks.
 
 ## Rebuild with a Calibre snapshot alone
 
