@@ -379,6 +379,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Active Loans shows the full count and lets librarians page through all active loans. Returning a loan updates the list and refreshes the contact's loan history. The Loans page shows update status until the refreshed count and next return are available. Returning the last loan on a page takes the librarian to the last available page.
+
 - Older local EPUBs with an embedded JPEG or PNG cover gain their cover links in OPDS after the server verifies the stored files. Temporarily unavailable copies are retried.
 
 - Calibre backup failures appear in history and keep copied files available for offline recovery. Verification and restore detect incomplete file manifests from earlier backups. Retention keeps catalog snapshots when a later backup contains only book files and excludes snapshots with missing recovery paths.
