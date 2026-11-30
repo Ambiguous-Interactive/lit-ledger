@@ -32,6 +32,10 @@ const loansPageSize = 20;
 const pageButtonClassName =
   "aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-card aria-disabled:active:translate-y-0";
 
+const loanCellClassName = "p-0 @2xl:px-4 @2xl:py-3";
+const compactLabelClassName =
+  "mb-0.5 block text-xs text-muted-foreground @2xl:hidden";
+
 function isOverdue(loan: Loan): boolean {
   if (!isLoanActive(loan) || !loan.expectedReturnDate) return false;
   return new Date(loan.expectedReturnDate) < new Date();
@@ -141,7 +145,7 @@ function Loans() {
         ) : undefined
       }
     >
-      <div data-testid="loans-body" className="space-y-3">
+      <div data-testid="loans-body" className="@container space-y-3">
         {(total > loansPageSize || page > 0) && (
           <nav
             aria-label="Active loan pages"
@@ -196,19 +200,27 @@ function Loans() {
         ) : loans.length === 0 ? (
           <EmptyState icon={ArrowLeftRight} title="No active loans" />
         ) : (
-          <Table aria-label="Active loans" data-testid="loans-table">
-            <TableHeader>
-              <TableRow>
-                <TableHead>Type</TableHead>
-                <TableHead>Book #</TableHead>
-                <TableHead>Contact</TableHead>
-                <TableHead>Date Out</TableHead>
-                <TableHead>Expected Return</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead className="text-right">Actions</TableHead>
+          // Keep table roles when the compact layout changes the CSS display.
+          <Table
+            role="table"
+            aria-label="Active loans"
+            data-testid="loans-table"
+            className="block @2xl:table"
+          >
+            <TableHeader role="rowgroup" className="sr-only @2xl:not-sr-only">
+              <TableRow role="row">
+                <TableHead scope="col">Type</TableHead>
+                <TableHead scope="col">Book #</TableHead>
+                <TableHead scope="col">Contact</TableHead>
+                <TableHead scope="col">Date Out</TableHead>
+                <TableHead scope="col">Expected Return</TableHead>
+                <TableHead scope="col">Status</TableHead>
+                <TableHead scope="col" className="text-right">
+                  Actions
+                </TableHead>
               </TableRow>
             </TableHeader>
-            <TableBody>
+            <TableBody role="rowgroup" className="block @2xl:table-row-group">
               {loans.map((loan) => {
                 const overdue = isOverdue(loan);
                 const isReturning =
@@ -218,19 +230,35 @@ function Loans() {
                 return (
                   <TableRow
                     key={loan.id}
+                    role="row"
                     className={cn(
+                      "grid grid-cols-2 items-center gap-x-3 gap-y-2 px-4 py-3 @2xl:table-row @2xl:p-0",
                       overdue && "border-l-2 border-l-warning bg-warning-bg/50",
                     )}
                   >
-                    <TableCell>
+                    <TableCell role="cell" className={loanCellClassName}>
                       <Badge variant={loanTypeBadgeVariant(loan.type)}>
                         {loan.type}
                       </Badge>
                     </TableCell>
-                    <TableCell className="font-mono text-xs">
-                      #{loan.bookInstanceId}
+                    <TableCell
+                      role="cell"
+                      className={cn(
+                        loanCellClassName,
+                        "text-right @2xl:text-left",
+                      )}
+                    >
+                      <span aria-hidden="true" className="@2xl:hidden">
+                        Copy{" "}
+                      </span>
+                      <span className="font-mono text-xs">
+                        #{loan.bookInstanceId}
+                      </span>
                     </TableCell>
-                    <TableCell>
+                    <TableCell
+                      role="cell"
+                      className={cn(loanCellClassName, "col-span-2")}
+                    >
                       <Link
                         to={`/contacts/${loan.contactId}`}
                         className="text-primary underline-offset-4 hover:underline"
@@ -238,13 +266,27 @@ function Loans() {
                         Contact #{loan.contactId}
                       </Link>
                     </TableCell>
-                    <TableCell>{formatDate(loan.dateOut)}</TableCell>
-                    <TableCell>
+                    <TableCell role="cell" className={loanCellClassName}>
+                      <span
+                        aria-hidden="true"
+                        className={compactLabelClassName}
+                      >
+                        Date out
+                      </span>
+                      {formatDate(loan.dateOut)}
+                    </TableCell>
+                    <TableCell role="cell" className={loanCellClassName}>
+                      <span
+                        aria-hidden="true"
+                        className={compactLabelClassName}
+                      >
+                        Due
+                      </span>
                       {loan.expectedReturnDate
                         ? formatDate(loan.expectedReturnDate)
                         : "--"}
                     </TableCell>
-                    <TableCell>
+                    <TableCell role="cell" className={loanCellClassName}>
                       {overdue ? (
                         <Badge variant="destructive">Overdue</Badge>
                       ) : (
@@ -253,10 +295,14 @@ function Loans() {
                         </Badge>
                       )}
                     </TableCell>
-                    <TableCell className="text-right">
+                    <TableCell
+                      role="cell"
+                      className={cn(loanCellClassName, "text-right")}
+                    >
                       <Button
                         variant="outline"
                         size="sm"
+                        className="h-11 @2xl:h-8"
                         disabled={
                           returnMutation.isPending ||
                           returnedLoanStillInSnapshot

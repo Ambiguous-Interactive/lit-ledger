@@ -330,6 +330,11 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Changed
 
+- Refresh web, mobile, and Go dependencies, including Lucide React 1.84,
+  Vite 8.4, Vitest 5.1.2, Expo 58.1, and the backend JWT library 5.4.
+- Update the supervised and standalone Ollama images to 0.40.19 and the
+  bundled Grafana observability image to 0.41.2.
+
 - Update the library interface to Lucide React 1.78.0, refresh the backend's
   PostgreSQL and telemetry support modules, and use TypeScript 7 for mobile
   type checking.
@@ -378,6 +383,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   (GO-2026-6061, xDS RBAC and HTTP/2 transport server vulnerabilities).
 
 ### Fixed
+
+- On phones, Active Loans keeps the contact, due date, status, and **Mark Returned** button visible without horizontal scrolling.
 
 - Active Loans shows the full count and lets librarians page through all active loans. Returning a loan updates the list and refreshes the contact's loan history. The Loans page shows update status until the refreshed count and next return are available. Returning the last loan on a page takes the librarian to the last available page.
 

@@ -296,8 +296,6 @@ func TestCalibreSyncRetainsVerifiedFileKeyAfterRemovingRegistrationServiceDBCont
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			services.RunServiceDBContractForTest(t, "calibre-completed-file-key", func(t *testing.T, database *db.DB) {
-				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-				defer cancel()
 				const shared = "shared EPUB bytes"
 				const year = "1985-01-01"
 				repo := db.NewCalibreRepository(database)
@@ -305,6 +303,8 @@ func TestCalibreSyncRetainsVerifiedFileKeyAfterRemovingRegistrationServiceDBCont
 				var canceledBookID int64
 				if tc.cancelPeer {
 					peer, _ := seedCalibreSharedFormatLibrary(t, repo, "canceled peer", year, shared, "", 0)
+					ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+					defer cancel()
 					peerService := newSyncService(t, database)
 					entered, resume := pauseCalibreReader(t, peerService, peer.LibraryPath, "close")
 					defer resume()
@@ -315,7 +315,9 @@ func TestCalibreSyncRetainsVerifiedFileKeyAfterRemovingRegistrationServiceDBCont
 						_, err := peerService.Sync(peerCtx, peer.ID)
 						done <- err
 					}()
-					waitForCalibreRead(t, ctx, entered)
+					if err := awaitCalibreSyncPause(ctx, entered, done, "peer sync publication"); err != nil {
+						t.Fatal(err)
+					}
 					cancelPeer()
 					resume()
 					select {
@@ -338,7 +340,7 @@ func TestCalibreSyncRetainsVerifiedFileKeyAfterRemovingRegistrationServiceDBCont
 				if firstMapping.BookID == canceledBookID {
 					t.Fatalf("completed source used the canceled peer's catalog book %d", canceledBookID)
 				}
-				if err := repo.DeleteLibrary(ctx, first.ID); err != nil {
+				if err := repo.DeleteLibrary(t.Context(), first.ID); err != nil {
 					t.Fatal(err)
 				}
 				second, _ := seedCalibreSharedFormatLibrary(t, repo, "second", year, shared, "", 0)
@@ -648,18 +650,20 @@ func TestCalibreSyncRecordsCancellationDuringCompletionServiceDBContract(t *test
 		if database.Dialect().Name() != dialect.NamePostgres {
 			t.Skip("requires a row-level lock")
 		}
+		repo := db.NewCalibreRepository(database)
+		first, _ := seedCalibreSharedFormatLibrary(t, repo, "first", "1985-01-01", "bytes", "", 0)
+		service := newSyncService(t, database)
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
 		runCtx, cancelRun := context.WithCancel(ctx)
 		defer cancelRun()
-		repo := db.NewCalibreRepository(database)
-		first, _ := seedCalibreSharedFormatLibrary(t, repo, "first", "1985-01-01", "bytes", "", 0)
-		service := newSyncService(t, database)
 		entered, resume := pauseCalibreReader(t, service, first.LibraryPath, "close")
 		defer resume()
 		result := make(chan error, 1)
 		go func() { _, err := service.Sync(runCtx, first.ID); result <- err }()
-		waitForCalibreRead(t, ctx, entered)
+		if err := awaitCalibreSyncPause(ctx, entered, result, "sync publication"); err != nil {
+			t.Fatal(err)
+		}
 		running, err := service.GetSyncStatus(ctx, first.ID)
 		if err != nil || running.Status != "running" {
 			t.Fatalf("initial log = %+v, %v", running, err)
@@ -705,13 +709,13 @@ func TestCalibreSyncRecordsCancellationDuringCompletionServiceDBContract(t *test
 		case <-ctx.Done():
 			t.Fatal("sync did not stop")
 		}
-		terminal, err := service.GetSyncStatus(ctx, first.ID)
+		terminal, err := service.GetSyncStatus(t.Context(), first.ID)
 		if err != nil || terminal.Status != "failed" {
 			t.Fatalf("status = %+v, %v, want failure", terminal, err)
 		}
 		peer, _ := seedCalibreSharedFormatLibrary(t, repo, "peer", "1985-01-01", "bytes", "", 0)
 		peerMapping := syncCalibreSharedFormatLibrary(t, newSyncService(t, database), repo, peer)
-		canceledMapping, err := repo.GetBookMappingByCalibreID(ctx, first.ID, 1)
+		canceledMapping, err := repo.GetBookMappingByCalibreID(t.Context(), first.ID, 1)
 		if err != nil || canceledMapping.BookID == peerMapping.BookID {
 			t.Fatalf("peer book %d used canceled completion evidence from %+v, %v", peerMapping.BookID, canceledMapping, err)
 		}
@@ -728,26 +732,29 @@ func TestCalibreSyncMatchesVerifiedMappedRetryWithinOneRegistrationServiceDBCont
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			services.RunServiceDBContractForTest(t, "calibre-retry-within", func(t *testing.T, database *db.DB) {
-				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-				defer cancel()
-				runCtx, cancelRun := context.WithCancel(ctx)
-				defer cancelRun()
+				fixtureCtx := t.Context()
 				repo := db.NewCalibreRepository(database)
 				first, _ := seedCalibreSharedFormatLibrary(t, repo, "first", "1985-01-01", "bytes", "", 0)
 				source := openCalibreSharedFormatSource(t, first.LibraryPath)
 				var secondUUID any = "second"
 				if tc.legacy {
-					if _, err := source.ExecContext(ctx, "UPDATE books SET uuid = NULL"); err != nil {
+					if _, err := source.ExecContext(fixtureCtx, "UPDATE books SET uuid = NULL"); err != nil {
 						t.Fatal(err)
 					}
 					secondUUID = nil
 				}
 				service := newSyncService(t, database)
+				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+				defer cancel()
+				runCtx, cancelRun := context.WithCancel(ctx)
+				defer cancelRun()
 				entered, resume := pauseCalibreReader(t, service, first.LibraryPath, "close")
 				defer resume()
 				result := make(chan error, 1)
 				go func() { _, err := service.Sync(runCtx, first.ID); result <- err }()
-				waitForCalibreRead(t, ctx, entered)
+				if err := awaitCalibreSyncPause(ctx, entered, result, "first sync publication"); err != nil {
+					t.Fatal(err)
+				}
 				cancelRun()
 				resume()
 				select {
@@ -758,11 +765,11 @@ func TestCalibreSyncMatchesVerifiedMappedRetryWithinOneRegistrationServiceDBCont
 				case <-ctx.Done():
 					t.Fatal("sync did not stop")
 				}
-				if _, err := source.ExecContext(ctx, `INSERT INTO books (id, title, sort, timestamp, pubdate, series_index, author_sort, path, has_cover, last_modified, uuid)
+				if _, err := source.ExecContext(fixtureCtx, `INSERT INTO books (id, title, sort, timestamp, pubdate, series_index, author_sort, path, has_cover, last_modified, uuid)
 			VALUES (2, 'One Title', '', '2020-01-01', '1985-01-01', 0.0, '', 'second', 0, '2024-01-01', ?)`, secondUUID); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := source.ExecContext(ctx, "INSERT INTO data (book, format, uncompressed_size, name) VALUES (2, 'EPUB', 5, 'second')"); err != nil {
+				if _, err := source.ExecContext(fixtureCtx, "INSERT INTO data (book, format, uncompressed_size, name) VALUES (2, 'EPUB', 5, 'second')"); err != nil {
 					t.Fatal(err)
 				}
 				path := filepath.Join(first.LibraryPath, "second")
@@ -773,7 +780,7 @@ func TestCalibreSyncMatchesVerifiedMappedRetryWithinOneRegistrationServiceDBCont
 					t.Fatal(err)
 				}
 				bookA := syncCalibreSharedFormatLibrary(t, newSyncService(t, database), repo, first)
-				bookB, err := repo.GetBookMappingByCalibreID(ctx, first.ID, 2)
+				bookB, err := repo.GetBookMappingByCalibreID(fixtureCtx, first.ID, 2)
 				if err != nil || bookB.BookID != bookA.BookID {
 					t.Fatalf("second mapping = %+v, %v; want book %d", bookB, err, bookA.BookID)
 				}
@@ -784,21 +791,20 @@ func TestCalibreSyncMatchesVerifiedMappedRetryWithinOneRegistrationServiceDBCont
 
 func TestCalibreSyncUnverifiedLegacyRefreshDoesNotDelayFirstImportServiceDBContract(t *testing.T) {
 	services.RunServiceDBContractForTest(t, "calibre-concurrent-legacy-replacement", func(t *testing.T, database *db.DB) {
-		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-		defer cancel()
+		fixtureCtx := t.Context()
 		repo := db.NewCalibreRepository(database)
 		service := newSyncService(t, database)
 		root := createTestCalibreDBWithFormats(t, t.TempDir(), []seedBookWithFormats{{
 			id: 1, title: "Same title", relPath: "old",
 			formats: []seedFormat{{format: "epub", name: "book", content: "original"}},
 		}})
-		legacy, err := service.AddLibrary(ctx, "Legacy", root)
+		legacy, err := service.AddLibrary(fixtureCtx, "Legacy", root)
 		if err != nil {
 			t.Fatal(err)
 		}
 		original := syncCalibreSharedFormatLibrary(t, service, repo, legacy)
 		source := openCalibreSharedFormatSource(t, root)
-		if _, err := source.ExecContext(ctx, "UPDATE books SET path = 'replacement' WHERE id = 1"); err != nil {
+		if _, err := source.ExecContext(fixtureCtx, "UPDATE books SET path = 'replacement' WHERE id = 1"); err != nil {
 			t.Fatal(err)
 		}
 		const replacement = "replaced"
@@ -811,6 +817,8 @@ func TestCalibreSyncUnverifiedLegacyRefreshDoesNotDelayFirstImportServiceDBContr
 		}
 
 		peer, _ := seedCalibreSharedFormatLibrary(t, repo, "peer", "2020-01-01", replacement, "", 0)
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
 		atPublication, publish := pauseCalibreReader(t, service, root, "close")
 		defer publish()
 		done := make(chan error, 1)
@@ -818,7 +826,9 @@ func TestCalibreSyncUnverifiedLegacyRefreshDoesNotDelayFirstImportServiceDBContr
 			_, err := service.Sync(ctx, legacy.ID)
 			done <- err
 		}()
-		waitForCalibreRead(t, ctx, atPublication)
+		if err := awaitCalibreSyncPause(ctx, atPublication, done, "legacy sync publication"); err != nil {
+			t.Fatal(err)
+		}
 
 		peerCtx, cancelPeer := context.WithTimeout(ctx, 5*time.Second)
 		defer cancelPeer()
@@ -834,7 +844,7 @@ func TestCalibreSyncUnverifiedLegacyRefreshDoesNotDelayFirstImportServiceDBContr
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
-		mapping, err := repo.GetBookMappingByCalibreID(ctx, peer.ID, 1)
+		mapping, err := repo.GetBookMappingByCalibreID(fixtureCtx, peer.ID, 1)
 		if err != nil {
 			t.Fatal(err)
 		}

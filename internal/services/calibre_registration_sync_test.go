@@ -133,8 +133,7 @@ func TestCalibreRegistrationPublicationServiceDBContract(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			services.RunServiceDBContractForTest(t, "calibre_registration", func(t *testing.T, database *db.DB) {
-				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-				defer cancel()
+				fixtureCtx := t.Context()
 				bus := eventbus.New()
 				t.Cleanup(bus.Close)
 				_, events, unsubscribe := bus.Subscribe([]string{eventbus.TopicJobs}, 16)
@@ -143,22 +142,24 @@ func TestCalibreRegistrationPublicationServiceDBContract(t *testing.T) {
 				repo := db.NewCalibreRepository(database)
 				books := db.NewBookRepository(database)
 
-				oldRoot := seedCalibreRegistrationRoot(t, ctx, "Old work")
-				newRoot := seedCalibreRegistrationRoot(t, ctx, "New work")
+				oldRoot := seedCalibreRegistrationRoot(t, fixtureCtx, "Old work")
+				newRoot := seedCalibreRegistrationRoot(t, fixtureCtx, "New work")
 				owner := &models.Library{Name: "Calibre owner"}
-				if _, err := db.NewLibraryRepository(database).Create(ctx, owner); err != nil {
+				if _, err := db.NewLibraryRepository(database).Create(fixtureCtx, owner); err != nil {
 					t.Fatal(err)
 				}
 				retained := &models.Book{LibraryID: owner.ID, Title: "Old work", Description: "Curated description"}
-				retainedID, err := books.Create(ctx, retained)
+				retainedID, err := books.Create(fixtureCtx, retained)
 				if err != nil {
 					t.Fatal(err)
 				}
 				library := &models.CalibreLibrary{Name: "Library", LibraryPath: oldRoot, IsActive: true, OwnerLibraryID: owner.ID}
-				if _, err := repo.CreateLibrary(ctx, library); err != nil {
+				if _, err := repo.CreateLibrary(fixtureCtx, library); err != nil {
 					t.Fatal(err)
 				}
 
+				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+				defer cancel()
 				entered, release := pauseCalibreReader(t, service, oldRoot, tc.pauseAt)
 				type syncResult struct {
 					log *models.CalibreSyncLog
@@ -268,20 +269,19 @@ func TestCalibreRegistrationPublicationServiceDBContract(t *testing.T) {
 
 func TestCalibreRegistrationFinalSnapshotServiceDBContract(t *testing.T) {
 	services.RunServiceDBContractForTest(t, "calibre_final_snapshot", func(t *testing.T, database *db.DB) {
-		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-		defer cancel()
+		fixtureCtx := t.Context()
 		service := newSyncService(t, database)
 		repo := db.NewCalibreRepository(database)
-		oldRoot := seedCalibreRegistrationRoot(t, ctx, "Still available", "Previously available")
-		library, err := service.AddLibrary(ctx, "Library", oldRoot)
+		oldRoot := seedCalibreRegistrationRoot(t, fixtureCtx, "Still available", "Previously available")
+		library, err := service.AddLibrary(fixtureCtx, "Library", oldRoot)
 		if err != nil {
 			t.Fatal(err)
 		}
-		firstSync, err := service.Sync(ctx, library.ID)
+		firstSync, err := service.Sync(fixtureCtx, library.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		initial, err := repo.GetLibrary(ctx, library.ID)
+		initial, err := repo.GetLibrary(fixtureCtx, library.ID)
 		if err != nil || initial.LastSyncAt == nil {
 			t.Fatalf("initial library = %+v, %v", initial, err)
 		}
@@ -291,9 +291,12 @@ func TestCalibreRegistrationFinalSnapshotServiceDBContract(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer source.Close()
-		if _, err := source.ExecContext(ctx, "DELETE FROM books WHERE id = ?", 2); err != nil {
+		if _, err := source.ExecContext(fixtureCtx, "DELETE FROM books WHERE id = ?", 2); err != nil {
 			t.Fatal(err)
 		}
+		newRoot := seedCalibreRegistrationRoot(t, fixtureCtx)
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
 		entered, release := pauseCalibreReader(t, service, oldRoot, "close")
 		defer release()
 		running, err := service.SyncAsync(ctx, library.ID)
@@ -302,7 +305,6 @@ func TestCalibreRegistrationFinalSnapshotServiceDBContract(t *testing.T) {
 		}
 		waitForCalibreRead(t, ctx, entered)
 
-		newRoot := seedCalibreRegistrationRoot(t, ctx)
 		changePausedCalibreRegistration(t, ctx, func() error {
 			updated, err := service.UpdateLibrarySettings(ctx, library.ID, library.Name, newRoot, nil)
 			if err != nil {
@@ -355,23 +357,24 @@ func TestCalibreRegistrationFinalSnapshotServiceDBContract(t *testing.T) {
 func TestCalibreAsyncSyncPublishesCompletionWhenLastSyncTimestampUpdateFails(t *testing.T) {
 	t.Parallel()
 	database := setupTestDB(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
+	fixtureCtx := t.Context()
 	bus := eventbus.New()
 	t.Cleanup(bus.Close)
 	_, events, unsubscribe := bus.Subscribe([]string{eventbus.TopicJobs}, 16)
 	t.Cleanup(unsubscribe)
 	service := newSyncService(t, database, services.WithBus(bus))
-	root := seedCalibreRegistrationRoot(t, ctx, "Book")
-	library, err := service.AddLibrary(ctx, "Library", root)
+	root := seedCalibreRegistrationRoot(t, fixtureCtx, "Book")
+	library, err := service.AddLibrary(fixtureCtx, "Library", root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Writer().ExecContext(ctx, `CREATE TRIGGER fail_calibre_last_sync
+	if _, err := database.Writer().ExecContext(fixtureCtx, `CREATE TRIGGER fail_calibre_last_sync
 		BEFORE UPDATE OF last_sync_at ON calibre_libraries
 		BEGIN SELECT RAISE(ABORT, 'test refuses timestamp'); END;`); err != nil {
 		t.Fatal(err)
 	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
 	started, err := service.SyncAsync(ctx, library.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -424,13 +427,18 @@ func TestCalibreRegistrationInvalidationReleasesFileMatchingServiceDBContract(t 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			services.RunServiceDBContractForTest(t, "calibre-registration-file-matching", func(t *testing.T, database *db.DB) {
-				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-				defer cancel()
 				repo := db.NewCalibreRepository(database)
 				service := newSyncService(t, database)
 				const year = "1985-01-01"
 				original, _ := seedCalibreSharedFormatLibrary(t, repo, "original", year, "original copy", "", 0)
 				peer, _ := seedCalibreSharedFormatLibrary(t, repo, "peer", year, "another copy", "", 0)
+				var replacement string
+				if !tc.remove {
+					replacement = seedCalibreRegistrationRoot(t, t.Context(), "Another source")
+				}
+
+				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+				defer cancel()
 				atPublication, finishOriginal := pauseCalibreReader(t, service, original.LibraryPath, "close")
 				defer finishOriginal()
 				originalDone := make(chan error, 1)
@@ -438,14 +446,15 @@ func TestCalibreRegistrationInvalidationReleasesFileMatchingServiceDBContract(t 
 					_, err := service.Sync(ctx, original.ID)
 					originalDone <- err
 				}()
-				waitForCalibreRead(t, ctx, atPublication)
+				if err := awaitCalibreSyncPause(ctx, atPublication, originalDone, "original sync publication"); err != nil {
+					t.Fatal(err)
+				}
 
 				if tc.remove {
 					if err := service.DeleteLibrary(ctx, original.ID); err != nil {
 						t.Fatal(err)
 					}
 				} else {
-					replacement := seedCalibreRegistrationRoot(t, ctx, "Another source")
 					if _, err := service.UpdateLibrarySettings(ctx, original.ID, original.Name, replacement, nil); err != nil {
 						t.Fatal(err)
 					}
