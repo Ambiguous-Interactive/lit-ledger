@@ -43,7 +43,7 @@ func (s *UploadService) PublishEPUB(ctx context.Context, principal *AuthPrincipa
 	if prepared.Asset.PublishedAt != nil {
 		return prepared.Asset, nil
 	}
-	document, err := s.copyEPUBForPublication(ctx, prepared)
+	document, err := s.copyEPUBForPublication(ctx, &prepared)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +67,7 @@ func (s *UploadService) publishEPUBCatalogChange(ctx context.Context) {
 	}
 }
 
-func (s *UploadService) copyEPUBForPublication(ctx context.Context, prepared db.EPUBPublication) (string, error) {
+func (s *UploadService) copyEPUBForPublication(ctx context.Context, prepared *db.EPUBPublication) (string, error) {
 	file, size, err := s.store.OpenObject(ctx, prepared.Upload.StorageKey)
 	if errors.Is(err, storage.ErrNotFound) {
 		return "", ErrPublicationBytesChanged
@@ -90,6 +90,22 @@ func (s *UploadService) copyEPUBForPublication(ctx context.Context, prepared db.
 			return "", ErrPublicationBytesChanged
 		}
 		return "", fmt.Errorf("copying library EPUB: %w", err)
+	}
+	if err := s.coverWork.Acquire(ctx, 1); err != nil {
+		return "", err
+	}
+	defer s.coverWork.Release(1)
+	coverSource, coverSize, err := s.store.OpenLibraryAsset(ctx, prepared.Asset.StorageKey)
+	if err != nil {
+		return "", fmt.Errorf("opening verified library EPUB: %w", err)
+	}
+	defer func() { _ = coverSource.Close() }()
+	if coverSize != size {
+		return "", ErrPublicationBytesChanged
+	}
+	prepared.CoverPath, err = publishedEPUBCoverPath(ctx, coverSource, coverSize)
+	if err != nil {
+		return "", fmt.Errorf("reading library EPUB cover: %w", err)
 	}
 	return sampler.Digest(), nil
 }

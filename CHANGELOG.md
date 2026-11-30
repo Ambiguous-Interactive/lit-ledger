@@ -10,6 +10,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- OPDS readers can open embedded JPEG and PNG covers for newly published local EPUBs from the catalog, search results, or collections. Cover media type names are case-insensitive. The cover uses the same reading-device credential as the ebook.
+
 - Readers can opt into KOReader progress sync when they create a reading-device credential. Download the same published EPUB on two devices to resume at the saved position.
 
 - Library administrators can preview and split a verified Calibre copy from a shared book. The chosen download moves to its own catalog book. Reading history, curated metadata, and published uploads stay on the original. A later Calibre sync preserves the two source associations.

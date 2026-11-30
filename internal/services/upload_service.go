@@ -16,6 +16,7 @@ import (
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services/eventbus"
 	"github.com/wallstop/lit-ledger/internal/storage"
+	"golang.org/x/sync/semaphore"
 )
 
 var (
@@ -40,11 +41,13 @@ type UploadService struct {
 	validationWake chan struct{}
 	clamdSocket    string
 	scanWake       chan struct{}
+	coverWork      *semaphore.Weighted
 }
 
 // NewUploadService creates the private staging service. A nil store disables it.
 func NewUploadService(sessions *db.UploadSessionRepository, store *storage.LocalProvider, opts ...Option) *UploadService {
-	service := &UploadService{sessions: sessions, store: store}
+	// Bound concurrent raster decoding across publication and reader requests.
+	service := &UploadService{sessions: sessions, store: store, coverWork: semaphore.NewWeighted(2)}
 	applyOptions(service, opts)
 	if store != nil {
 		service.validationWake = make(chan struct{}, 1)

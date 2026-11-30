@@ -60,13 +60,15 @@ func TestOPDSRepositoryContract(t *testing.T) {
 			t.Fatal(err)
 		}
 		const assetSHA256 = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+		const coveredTitle = "Guide to 100%_! Books"
 		for _, fixture := range []struct {
 			title       string
 			publishedAt int64
+			coverPath   string
 		}{
-			{"Guide to 100%_! Books", 1700000000000},
-			{"Guide to 100 copies_!", 1700000001000},
-			{"Guide to 100%x!", 1700000001000},
+			{coveredTitle, 1700000000000, "Images/Front Cover.png"},
+			{"Guide to 100 copies_!", 1700000001000, ""},
+			{"Guide to 100%x!", 1700000001000, ""},
 		} {
 			title := fixture.title
 			bookID, err := NewBookRepository(database).Create(ctx, &models.Book{Title: title, Source: "manual", LibraryID: libraryID})
@@ -81,14 +83,14 @@ func TestOPDSRepositoryContract(t *testing.T) {
 			now := models.Now()
 			query := database.Dialect().RewritePlaceholders(`
 				INSERT INTO storage_assets (id, library_id, edition_id, storage_key, provider, format,
-					content_type, size_bytes, sha256, original_filename, scan_status, created_at, published_at)
-				VALUES (?, ?, ?, ?, 'local', 'epub', 'application/epub+zip', 1, ?, '', 'clean', ?, ?)`)
+					content_type, size_bytes, sha256, original_filename, scan_status, created_at, published_at, epub_cover_path)
+				VALUES (?, ?, ?, ?, 'local', 'epub', 'application/epub+zip', 1, ?, '', 'clean', ?, ?, ?)`)
 			//#nosec G701 -- fixed fixture SQL with bound asset, book scope, and timestamp values
 			if _, err := database.Writer().ExecContext(ctx, query, assetID, libraryID, editionID, assetID+".epub",
-				assetSHA256, now, models.FromUnixMilli(fixture.publishedAt)); err != nil {
+				assetSHA256, now, models.FromUnixMilli(fixture.publishedAt), fixture.coverPath); err != nil {
 				t.Fatal(err)
 			}
-			if title == "Guide to 100%_! Books" {
+			if title == coveredTitle {
 				if err := collections.AddBook(ctx, collectionID, bookID, nil); err != nil {
 					t.Fatal(err)
 				}
@@ -96,12 +98,12 @@ func TestOPDSRepositoryContract(t *testing.T) {
 			copies[title] = assetID
 		}
 		if page, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{TitleQuery: titleQuery}, 51, 0); err != nil ||
-			len(page.Entries) != 1 || page.Entries[0].AssetID != copies["Guide to 100%_! Books"] {
+			len(page.Entries) != 1 || page.Entries[0].AssetID != copies[coveredTitle] || !page.Entries[0].HasCover {
 			t.Fatalf("literal title search returned %v, %v", page.Entries, err)
 		}
-		for offset, title := range []string{"Guide to 100 copies_!", "Guide to 100%x!", "Guide to 100%_! Books"} {
+		for offset, title := range []string{"Guide to 100 copies_!", "Guide to 100%x!", coveredTitle} {
 			page, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{RecentlyAdded: true}, 1, offset)
-			if err != nil || len(page.Entries) != 1 || page.Entries[0].AssetID != copies[title] {
+			if err != nil || len(page.Entries) != 1 || page.Entries[0].AssetID != copies[title] || page.Entries[0].HasCover != (title == coveredTitle) {
 				t.Fatalf("recent copy at offset %d = %+v, want %q: %v", offset, page.Entries, title, err)
 			}
 		}
@@ -110,7 +112,7 @@ func TestOPDSRepositoryContract(t *testing.T) {
 			t.Fatalf("library collections returned %+v: %v", rows, err)
 		}
 		if page, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{CollectionID: collectionID}, 51, 0); err != nil ||
-			page.CollectionName != "OPDS shelf" || len(page.Entries) != 1 || page.Entries[0].AssetID != copies["Guide to 100%_! Books"] {
+			page.CollectionName != "OPDS shelf" || len(page.Entries) != 1 || page.Entries[0].AssetID != copies[coveredTitle] || !page.Entries[0].HasCover {
 			t.Fatalf("collection acquisition page returned %+v: %v", page, err)
 		}
 		const document = "0dc9e426fac6aba8c4606eb84a247311"
@@ -118,7 +120,7 @@ func TestOPDSRepositoryContract(t *testing.T) {
 		if err != nil || koReader != access || !koReader.ProgressSync {
 			t.Fatalf("unexpected KOReader scope %+v: %v", koReader, err)
 		}
-		assetID := copies["Guide to 100%_! Books"]
+		assetID := copies[coveredTitle]
 		uploads := NewUploadSessionRepository(database)
 		pending, err := uploads.UnindexedKOReaderEPUBIDs(ctx, "")
 		if err != nil || !slices.Contains(pending, assetID) {
@@ -146,7 +148,7 @@ func TestOPDSRepositoryContract(t *testing.T) {
 			t.Fatalf("partially indexed library returned %v, want indexing pending", err)
 		}
 		for title, checksum := range map[string]string{
-			"Guide to 100%_! Books": document,
+			coveredTitle:            document,
 			"Guide to 100 copies_!": "11111111111111111111111111111111",
 			"Guide to 100%x!":       "22222222222222222222222222222222",
 		} {

@@ -328,6 +328,8 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.HEAD(opdsSearchPath, opds.SearchDescription)
 	e.GET("/opds/epubs/:id", opds.Download)
 	e.HEAD("/opds/epubs/:id", opds.Download)
+	e.GET("/opds/epubs/:id/cover", opds.Cover)
+	e.HEAD("/opds/epubs/:id/cover", opds.Cover)
 	e.GET("/opds/kosync/users/auth", opds.AuthorizeKOReader)
 	e.GET("/opds/kosync/syncs/progress/:document", opds.GetKOReaderProgress)
 	e.PUT("/opds/kosync/syncs/progress", opds.PutKOReaderProgress)

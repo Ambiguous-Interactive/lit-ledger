@@ -433,13 +433,14 @@ func checkUploadPublication(t *testing.T, database *DB, owner UploadOwner, uploa
 	if err != nil {
 		t.Fatal(err)
 	}
+	retry.CoverPath = "Images/Front Cover.jpg"
 	asset, err := repo.FinishEPUBPublication(ctx, owner, retry, document)
 	if err != nil || asset.EditionID != existing || asset.PublishedAt == nil {
 		t.Fatalf("publication did not attach to the existing edition: %+v, %v", asset, err)
 	}
 	media, err := repo.GetPublishedEPUBMedia(ctx, id, owner.UserID)
 	if err != nil || media.StorageKey != asset.StorageKey || media.BookID != bookID ||
-		media.LibraryID != owner.LibraryID || media.SizeBytes != upload.SizeBytes {
+		media.LibraryID != owner.LibraryID || media.SizeBytes != upload.SizeBytes || media.CoverPath != retry.CoverPath {
 		t.Fatalf("published media had incorrect download scope or storage metadata: %+v, %v", media, err)
 	}
 	completed, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, "f31baa33-4c14-4225-acbd-720a6ab0062e", nil)

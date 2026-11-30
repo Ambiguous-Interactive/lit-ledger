@@ -31,6 +31,8 @@ const (
 	opdsFacetRel        = "http://opds-spec.org/facet"
 	opdsRecentSort      = "recent"
 	opdsAcquisitionRel  = "http://opds-spec.org/acquisition"
+	opdsImageRel        = "http://opds-spec.org/image"
+	opdsCoverMediaType  = "image/jpeg"
 	opdsPageSize        = 50
 	opdsFilenameBytes   = 240
 	opdsShortTitleBytes = 160
@@ -308,7 +310,7 @@ func (h opdsHandler) SearchDescription(c *echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
-	return opdsXMLResponse(c, opdsSearchMediaType, append([]byte(xml.Header), document...))
+	return writeOPDSBody(c, opdsSearchMediaType, append([]byte(xml.Header), document...))
 }
 
 func opdsPageURL(offset int, titleQuery, sort string, collectionID int64) string {
@@ -406,10 +408,15 @@ func (h opdsHandler) Catalog(c *echo.Context) error {
 		if item.PublishedAt.Time.After(updated) {
 			updated = item.PublishedAt.Time
 		}
+		copyPath := "/opds/epubs/" + item.AssetID
+		links := []opdsLink{{Rel: opdsAcquisitionRel, Href: copyPath, Type: "application/epub+zip"}}
+		if item.HasCover {
+			links = append(links, opdsLink{Rel: opdsImageRel, Href: copyPath + "/cover", Type: opdsCoverMediaType})
+		}
 		feed.Entries = append(feed.Entries, opdsEntry{
 			ID: "urn:uuid:" + item.AssetID, Title: opdsEntryTitle(item.Title, item.AssetID),
 			Updated: item.PublishedAt.Time.UTC().Format(time.RFC3339),
-			Links:   []opdsLink{{Rel: opdsAcquisitionRel, Href: "/opds/epubs/" + item.AssetID, Type: "application/epub+zip"}},
+			Links:   links,
 		})
 	}
 	return writeOPDSFeed(c, feed, updated, opdsFeedMediaType)
@@ -422,17 +429,18 @@ func writeOPDSFeed(c *echo.Context, feed opdsFeed, updated time.Time, mediaType 
 	if err != nil {
 		return handleError(c, err)
 	}
-	return opdsXMLResponse(c, mediaType, append([]byte(xml.Header), document...))
+	return writeOPDSBody(c, mediaType, append([]byte(xml.Header), document...))
 }
 
-func opdsXMLResponse(c *echo.Context, mediaType string, document []byte) error {
-	c.Response().Header().Set(echo.HeaderXContentTypeOptions, "nosniff")
+func writeOPDSBody(c *echo.Context, mediaType string, body []byte) error {
+	header := c.Response().Header()
+	header.Set(echo.HeaderXContentTypeOptions, "nosniff")
+	header.Set(echo.HeaderContentLength, strconv.Itoa(len(body)))
 	if c.Request().Method == http.MethodHead {
-		c.Response().Header().Set(echo.HeaderContentType, mediaType)
-		c.Response().Header().Set(echo.HeaderContentLength, strconv.Itoa(len(document)))
+		header.Set(echo.HeaderContentType, mediaType)
 		return c.NoContent(http.StatusOK)
 	}
-	return c.Blob(http.StatusOK, mediaType, document)
+	return c.Blob(http.StatusOK, mediaType, body)
 }
 
 func opdsEPUBFilename(title string, assetID uuid.UUID) (string, string) {
@@ -486,4 +494,20 @@ func (h opdsHandler) Download(c *echo.Context) error {
 		}
 	}
 	return h.uploads.servePublishedEPUB(c, file, media, id, access)
+}
+
+func (h opdsHandler) Cover(c *echo.Context) error {
+	access, err := h.authenticate(c)
+	if err != nil {
+		return handleOPDSAuthError(c, err)
+	}
+	id, err := parseOPDSID(c.Param("id"))
+	if err != nil {
+		return handleError(c, err)
+	}
+	body, err := h.uploads.service.ReadOPDSEPUBCover(c.Request().Context(), access, id)
+	if err != nil {
+		return handleUploadError(c, err)
+	}
+	return writeOPDSBody(c, opdsCoverMediaType, body)
 }

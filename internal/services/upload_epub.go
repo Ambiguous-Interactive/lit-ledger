@@ -123,12 +123,37 @@ func (r uploadChecksumReader) Read(p []byte) (int, error) {
 // and default package XML. It never extracts or follows publication content.
 func inspectEPUBPackage(ctx context.Context, source io.ReaderAt, size int64) (models.UploadEPUBMetadata, bool, error) {
 	reader := &epubArchiveReader{ctx: ctx, source: source, remaining: maxEPUBDirectoryRead}
-	metadata, ok := readEPUBPackage(reader, size)
-	return metadata, ok, errors.Join(reader.readErr, ctx.Err())
+	pkg, _, _ := readEPUBPackage(reader, size)
+	metadata := models.UploadEPUBMetadata{
+		Title:   firstEPUBDisplayValue(pkg.Metadata.Titles),
+		Creator: firstEPUBDisplayValue(pkg.Metadata.Creators),
+	}
+	return metadata, metadata.Title != "", errors.Join(reader.readErr, ctx.Err())
 }
 
-func readEPUBPackage(reader *epubArchiveReader, size int64) (models.UploadEPUBMetadata, bool) {
-	var metadata models.UploadEPUBMetadata
+type epubPackageDocument struct {
+	XMLName  xml.Name `xml:"http://www.idpf.org/2007/opf package"`
+	Metadata struct {
+		Titles   []string `xml:"http://purl.org/dc/elements/1.1/ title"`
+		Creators []string `xml:"http://purl.org/dc/elements/1.1/ creator"`
+		Meta     []struct {
+			Name    string `xml:"name,attr"`
+			Content string `xml:"content,attr"`
+		} `xml:"http://www.idpf.org/2007/opf meta"`
+	} `xml:"http://www.idpf.org/2007/opf metadata"`
+	Manifest struct {
+		Items []epubManifestItem `xml:"http://www.idpf.org/2007/opf item"`
+	} `xml:"http://www.idpf.org/2007/opf manifest"`
+}
+
+type epubManifestItem struct {
+	ID         string `xml:"id,attr"`
+	Href       string `xml:"href,attr"`
+	MediaType  string `xml:"media-type,attr"`
+	Properties string `xml:"properties,attr"`
+}
+
+func readEPUBPackage(reader *epubArchiveReader, size int64) (epubPackageDocument, string, map[string]*zip.File) {
 	const mimeOffset = 38
 	var prefix [mimeOffset + len(epubMimeType)]byte
 	if _, err := reader.ReadAt(prefix[:], 0); err != nil ||
@@ -138,31 +163,18 @@ func readEPUBPackage(reader *epubArchiveReader, size int64) (models.UploadEPUBMe
 		binary.LittleEndian.Uint16(prefix[26:28]) != uint16(len("mimetype")) ||
 		binary.LittleEndian.Uint16(prefix[28:30]) != 0 ||
 		string(prefix[30:]) != "mimetype"+epubMimeType {
-		return metadata, false
+		return epubPackageDocument{}, "", nil
 	}
-	archive, err := zip.NewReader(reader, size)
-	if err != nil {
-		return metadata, false
-	}
-	// The member readers share this ReaderAt. Their decompressed reads have
-	// independent bounds, and the archive is already limited to 50 MiB.
-	reader.remaining = size + maxEPUBDirectoryRead
-	members := make(map[string]*zip.File, len(archive.File))
-	for _, entry := range archive.File {
-		if _, duplicate := members[entry.Name]; duplicate {
-			return metadata, false
-		}
-		members[entry.Name] = entry
-	}
+	members := readEPUBDirectory(reader, size)
 	mimetype := members["mimetype"]
 	if mimetype == nil || mimetype.Method != zip.Store || mimetype.UncompressedSize64 != uint64(len(epubMimeType)) {
-		return metadata, false
+		return epubPackageDocument{}, "", nil
 	}
 	if offset, err := mimetype.DataOffset(); err != nil || offset != mimeOffset {
-		return metadata, false
+		return epubPackageDocument{}, "", nil
 	}
 	if body, ok := readEPUBMember(mimetype, len(epubMimeType)); !ok || string(body) != epubMimeType {
-		return metadata, false
+		return epubPackageDocument{}, "", nil
 	}
 	var container struct {
 		XMLName xml.Name `xml:"urn:oasis:names:tc:opendocument:xmlns:container container"`
@@ -171,7 +183,7 @@ func readEPUBPackage(reader *epubArchiveReader, size int64) (models.UploadEPUBMe
 		} `xml:"urn:oasis:names:tc:opendocument:xmlns:container rootfiles>rootfile"`
 	}
 	if !readEPUBXML(members["META-INF/container.xml"], &container) || len(container.Files) == 0 {
-		return metadata, false
+		return epubPackageDocument{}, "", nil
 	}
 	var packageRef, packageType string
 	for _, attr := range container.Files[0].Attrs {
@@ -187,24 +199,38 @@ func readEPUBPackage(reader *epubArchiveReader, size int64) (models.UploadEPUBMe
 	}
 	memberPath := epubRootfilePath(packageRef)
 	if packageType != "application/oebps-package+xml" || memberPath == "" {
-		return metadata, false
+		return epubPackageDocument{}, "", nil
 	}
-	var pkg struct {
-		XMLName  xml.Name `xml:"http://www.idpf.org/2007/opf package"`
-		Metadata struct {
-			Titles   []string `xml:"http://purl.org/dc/elements/1.1/ title"`
-			Creators []string `xml:"http://purl.org/dc/elements/1.1/ creator"`
-		} `xml:"http://www.idpf.org/2007/opf metadata"`
-	}
+	var pkg epubPackageDocument
 	if !readEPUBXML(members[memberPath], &pkg) {
-		return metadata, false
+		return epubPackageDocument{}, "", nil
 	}
-	metadata.Title = firstEPUBDisplayValue(pkg.Metadata.Titles)
-	metadata.Creator = firstEPUBDisplayValue(pkg.Metadata.Creators)
-	return metadata, metadata.Title != ""
+	return pkg, memberPath, members
+}
+
+func readEPUBDirectory(reader *epubArchiveReader, size int64) map[string]*zip.File {
+	archive, err := zip.NewReader(reader, size)
+	if err != nil {
+		return nil
+	}
+	// The member readers share this ReaderAt. Their decompressed reads have
+	// independent bounds, and the archive is already limited to 50 MiB.
+	reader.remaining = size + maxEPUBDirectoryRead
+	members := make(map[string]*zip.File, len(archive.File))
+	for _, entry := range archive.File {
+		if _, duplicate := members[entry.Name]; duplicate {
+			return nil
+		}
+		members[entry.Name] = entry
+	}
+	return members
 }
 
 func epubRootfilePath(raw string) string {
+	return epubMemberPath(".", raw)
+}
+
+func epubMemberPath(base, raw string) string {
 	reference, err := url.Parse(raw)
 	if err != nil || reference.IsAbs() || reference.Host != "" || reference.User != nil ||
 		reference.ForceQuery || reference.RawQuery != "" || strings.Contains(raw, "#") {
@@ -212,12 +238,12 @@ func epubRootfilePath(raw string) string {
 	}
 	member := reference.Path
 	if strings.Contains(member, `\`) || strings.ContainsFunc(member, unicode.IsControl) ||
+		strings.HasPrefix(member, "/") ||
 		strings.HasSuffix(member, "/") || path.Base(member) == "." || path.Base(member) == ".." {
 		return ""
 	}
-	// Resolve dot segments relative to the archive root. ValidPath still
-	// rejects absolute paths and any parent segment that escaped that root.
-	member = path.Clean(member)
+	// ValidPath rejects any parent segment that escaped the archive root.
+	member = path.Join(base, member)
 	if member == "." || !fs.ValidPath(member) {
 		return ""
 	}
@@ -300,7 +326,7 @@ func decodeEPUBXML(data []byte, target any) bool {
 }
 
 func readEPUBMember(member *zip.File, limit int) ([]byte, bool) {
-	if member == nil || member.Flags&1 != 0 || member.FileInfo().IsDir() || member.UncompressedSize64 > maxEPUBMetadataXML {
+	if limit < 0 || member == nil || member.Flags&1 != 0 || member.FileInfo().IsDir() || member.UncompressedSize64 > uint64(limit) {
 		return nil, false
 	}
 	reader, err := member.Open()

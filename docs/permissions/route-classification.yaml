@@ -238,6 +238,14 @@ classifications:
     classification: opds-scoped
     rationale: Require the same library credential for EPUB response headers.
   - method: GET
+    path: /opds/epubs/:id/cover
+    classification: opds-scoped
+    rationale: Serve an embedded cover for a clean published EPUB within the credential's library.
+  - method: HEAD
+    path: /opds/epubs/:id/cover
+    classification: opds-scoped
+    rationale: Require the same library credential for EPUB cover response headers.
+  - method: GET
     path: /opds/kosync/users/auth
     classification: opds-scoped
     rationale: Verify a current library credential with the KOReader progress capability.

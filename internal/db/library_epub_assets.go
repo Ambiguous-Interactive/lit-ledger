@@ -87,6 +87,7 @@ type PublishedEPUBMedia struct {
 	LibraryID       int64
 	Title           string
 	KOReaderIndexed bool
+	CoverPath       string
 }
 
 // GetPublishedEPUBMedia finds a clean attachment in the caller's current library scope.
@@ -114,7 +115,7 @@ func (r *UploadSessionRepository) getPublishedEPUBMedia(ctx context.Context, id 
 		return media, err
 	}
 	query := r.db.Dialect().RewritePlaceholders(`
-		SELECT a.storage_key, a.sha256, a.size_bytes, b.id, b.library_id, b.title, d.asset_id IS NOT NULL
+		SELECT a.storage_key, a.sha256, a.size_bytes, b.id, b.library_id, b.title, d.asset_id IS NOT NULL, a.epub_cover_path
 		FROM storage_assets a
 		LEFT JOIN koreader_documents d ON d.asset_id = a.id AND d.library_id = a.library_id
 		JOIN editions e ON e.id = a.edition_id AND e.is_physical = 0 AND e.format = 'epub'
@@ -124,7 +125,7 @@ func (r *UploadSessionRepository) getPublishedEPUBMedia(ctx context.Context, id 
 	args := appendBookVisibleToUserArgs([]any{id, libraryID, libraryID, userID, userID}, userID)
 	//#nosec G701 -- fixed, dialect-rewritten SQL with bound asset and user IDs
 	err := r.db.Reader().QueryRowContext(ctx, query, args...).
-		Scan(&media.StorageKey, &media.SHA256, &media.SizeBytes, &media.BookID, &media.LibraryID, &media.Title, &media.KOReaderIndexed)
+		Scan(&media.StorageKey, &media.SHA256, &media.SizeBytes, &media.BookID, &media.LibraryID, &media.Title, &media.KOReaderIndexed, &media.CoverPath)
 	return media, uploadSessionError(err)
 }
 

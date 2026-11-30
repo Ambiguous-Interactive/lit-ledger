@@ -102,4 +102,13 @@ the existing SQLite setting for other writes.
 [Filesystem synchronization](https://man7.org/linux/man-pages/man2/fsync.2.html)
 · [SQLite synchronous setting](https://www.sqlite.org/pragma.html#pragma_synchronous)
 
+Publication also checks the newly copied EPUB for a declared JPEG or PNG
+cover. A valid ZIP member path commits with the attachment. OPDS opens the
+same authorized EPUB for a cover request and re-encodes the raster as JPEG.
+The verified EPUB stays the only media object, so backup and detach cover
+both uses of the file. Two concurrent raster operations share a process-wide
+budget within the upload service. Missing and invalid images leave publication
+available. A temporary read failure leaves the copy eligible for publication
+retry.
+
 S3 requires its own multipart lifecycle.

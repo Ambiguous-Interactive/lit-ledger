@@ -159,6 +159,7 @@ type OPDSEntry struct {
 	AssetID     string
 	Title       string
 	PublishedAt models.UnixTime
+	HasCover    bool
 }
 
 var opdsTitlePatternEscaper = strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
@@ -242,14 +243,14 @@ func (r *OPDSRepository) ListEPUBs(ctx context.Context, access OPDSAccess, filte
 		SELECT c.id, c.name FROM collections c
 		JOIN authorized_library l ON l.id = c.library_id WHERE c.id = ?
 	), asset_page AS (
-		SELECT b.library_id, b.id AS book_id, b.title, a.id AS asset_id, a.published_at
+		SELECT b.library_id, b.id AS book_id, b.title, a.id AS asset_id, a.published_at, a.epub_cover_path
 		FROM authorized_library l
 		JOIN books b ON b.library_id = l.id
 		JOIN editions e ON e.book_id = b.id AND e.is_physical = 0 AND e.format = 'epub'
 		JOIN storage_assets a ON ` + publishedEPUBAttachment + bookFilter + `
 		ORDER BY CASE WHEN ? THEN a.published_at END DESC, b.title, b.id, a.id LIMIT ? OFFSET ?
 	)
-	SELECT c.name, COALESCE(p.asset_id, ''), COALESCE(p.title, ''), p.published_at
+	SELECT c.name, COALESCE(p.asset_id, ''), COALESCE(p.title, ''), p.published_at, COALESCE(p.epub_cover_path, '') <> ''
 	FROM authorized_library l
 	LEFT JOIN selected_collection c ON TRUE
 	LEFT JOIN asset_page p ON p.library_id = l.id
@@ -268,7 +269,7 @@ func (r *OPDSRepository) ListEPUBs(ctx context.Context, access OPDSAccess, filte
 	for {
 		var item OPDSEntry
 		var collectionName sql.NullString
-		if err := rows.Scan(&collectionName, &item.AssetID, &item.Title, &item.PublishedAt); err != nil {
+		if err := rows.Scan(&collectionName, &item.AssetID, &item.Title, &item.PublishedAt, &item.HasCover); err != nil {
 			return OPDSAcquisitionPage{}, fmt.Errorf("scanning OPDS acquisition: %w", err)
 		}
 		if filter.CollectionID != 0 && !collectionName.Valid {
