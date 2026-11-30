@@ -12,6 +12,22 @@ library has no published EPUB copies to download. **Revoke** in Lit Ledger
 removes a credential and blocks future catalog and download requests from
 devices using it.
 
+## Sync newly published EPUBs in KOReader
+
+To download new EPUBs in bulk, add **KOReader download sync URL** as a
+catalog with the same username and password. Select **Sync catalog** for that
+entry. In the OPDS menu, choose **Set sync folder**, then **Sync all
+catalogs**.
+
+If you already have a credential, append `?sort=recent` to its `/opds` URL.
+For an existing sync catalog, edit its URL to use the newest-first feed.
+KOReader stops when it reaches the copy that was first in the previous
+sync, so it can miss new EPUBs in an alphabetical feed.
+
+Before syncing a large batch, use **Set max number of files to sync** to
+raise KOReader's default limit of 50. Later syncs can skip copies beyond the
+limit. Download any missed copies directly from the catalog.
+
 ## Resume reading on another KOReader device
 
 Turn on **Sync reading positions in KOReader** when creating a credential.
@@ -61,7 +77,7 @@ selected order.
 To browse curated collections, use **Add catalog** again and enter
 **Collections URL** with the same username and password. If you already
 have an OPDS credential, append `/browse` to its `/opds` URL to get the
-Collections URL. Keep using the original catalog entry for KOReader bulk sync.
+Collections URL.
 Select **All EPUBs** to open the full catalog, or select a collection to see
 its published EPUB copies. Search within a collection matches titles in that
 collection. A collection can be empty if none of its books has a published
@@ -129,7 +145,7 @@ hostname and four decimal octets for an IPv4 address. For example, set
 reverse proxy terminates TLS. With the bundled Docker Compose setup, set
 the variable in the Compose environment and recreate the Lit Ledger container.
 
-Reading devices uses the configured origin for both URLs when you create a
+Reading devices uses the configured origin for its URLs when you create a
 credential.
 The configured origin supplies the destination for authenticated search
 requests regardless of incoming host or proxy headers. Leave the variable

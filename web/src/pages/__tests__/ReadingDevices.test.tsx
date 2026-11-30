@@ -43,7 +43,7 @@ it.each([
   "https://books.example.test:8443/opds",
   "http://xn--abc.local/opds",
   "http://[::ffff:192.0.2.1]/opds",
-])("shows both OPDS URLs on the catalog origin (%s)", async (catalogUrl) => {
+])("shows OPDS URLs on the catalog origin (%s)", async (catalogUrl) => {
   server.use(
     http.get("/api/libraries", () => page([library])),
     http.get("/api/opds-credentials", () => page([])),
@@ -73,6 +73,9 @@ it.each([
   expect(screen.getByRole("textbox", { name: "Collections URL" })).toHaveValue(
     `${expected}/browse`,
   );
+  expect(
+    screen.getByRole("textbox", { name: "KOReader download sync URL" }),
+  ).toHaveValue(`${expected}?sort=recent`);
   expect(screen.getByRole("textbox", { name: "OPDS password" })).toHaveValue(
     password,
   );

@@ -240,6 +240,13 @@ function ReadingDeviceManager({
               <FormField id="opds-url" label="Catalog URL">
                 <Input value={catalogUrl} readOnly />
               </FormField>
+              <FormField
+                id="opds-download-sync-url"
+                label="KOReader download sync URL"
+                description="Use this newest-first URL when you enable Sync catalog in KOReader."
+              >
+                <Input value={`${catalogUrl}?sort=recent`} readOnly />
+              </FormField>
               <FormField id="opds-collections-url" label="Collections URL">
                 <Input value={`${catalogUrl}/browse`} readOnly />
               </FormField>

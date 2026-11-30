@@ -10,6 +10,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Reading devices shows a newest-first URL for KOReader's **Sync catalog** option so incremental downloads can find newly published EPUBs.
+
 - OPDS readers can open embedded JPEG and PNG covers for newly published local EPUBs from the catalog, search results, or collections. Cover media type names are case-insensitive. The cover uses the same reading-device credential as the ebook.
 
 - Readers can opt into KOReader progress sync when they create a reading-device credential. Download the same published EPUB on two devices to resume at the saved position.
