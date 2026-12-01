@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { http, HttpResponse } from "msw/http";
 
 import { server } from "@/test/msw-server";
@@ -8,6 +8,7 @@ import {
   registerAuthHandlers,
   setAuthToken,
 } from "@/lib/auth-token";
+import { writeStoredSession } from "@/lib/session-storage";
 
 function emptyBooks() {
   return HttpResponse.json({
@@ -52,6 +53,53 @@ describe("fetchApi 401 interceptor", () => {
     await getBooks();
 
     expect(seenAuth).toEqual([null]);
+  });
+
+  it("does not send a queued read with the bearer retired by another tab", async () => {
+    let releaseRefresh!: () => void;
+    const refreshing = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+    const requestLock = vi.fn(
+      async (
+        _name: string,
+        _options: LockOptions,
+        read: () => Promise<Response>,
+      ) => {
+        await refreshing;
+        return read();
+      },
+    );
+    vi.stubGlobal("navigator", { locks: { request: requestLock } });
+    const seenAuth: (string | null)[] = [];
+    server.use(
+      http.get("/api/books", ({ request }) => {
+        seenAuth.push(request.headers.get("Authorization"));
+        return emptyBooks();
+      }),
+    );
+
+    try {
+      setAuthToken("retired-token");
+      const queued = getBooks();
+      expect(requestLock).toHaveBeenCalledWith(
+        "lit-ledger.session-refresh",
+        expect.objectContaining({ mode: "shared" }),
+        expect.any(Function),
+      );
+      // Storage can contain the successor before this tab receives its event.
+      writeStoredSession({ token: "adopted-token" });
+      releaseRefresh();
+      await expect(queued).rejects.toThrow(/session changed/i);
+      expect(seenAuth).toEqual([]);
+
+      setAuthToken("adopted-token");
+      await getBooks();
+      expect(seenAuth).toEqual(["Bearer adopted-token"]);
+    } finally {
+      releaseRefresh();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("on a 401, refreshes once and retries with the new token", async () => {

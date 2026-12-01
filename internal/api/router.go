@@ -918,6 +918,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	// production main.go always wires both.
 	if bus != nil {
 		eventsHandler := NewEventsHandler(bus, notificationSvc)
+		eventsHandler.identity = identitySvc
 		e.GET("/api/events", eventsHandler.Stream)
 
 		// Activity aggregator: pre-shaped /activity snapshot + SSE

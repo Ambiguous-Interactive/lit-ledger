@@ -29,6 +29,7 @@ export interface StoredSession {
 // In-memory fallback used when localStorage is unavailable or throws. This
 // keeps the session usable for the lifetime of the page even in private mode.
 let memoryFallback: StoredSession | null = null;
+let lastStorageWriteFailed = false;
 
 function getStorage(): Storage | null {
   try {
@@ -80,6 +81,7 @@ function parseStoredSession(raw: string | null): StoredSession | null {
 
 /** Reads the persisted session, or null when none exists / is corrupt. */
 export function readStoredSession(): StoredSession | null {
+  if (lastStorageWriteFailed) return memoryFallback;
   const storage = getStorage();
   if (!storage) {
     return memoryFallback;
@@ -91,18 +93,22 @@ export function readStoredSession(): StoredSession | null {
   }
 }
 
+/** Reads the current shared value after another tab changes the session. */
+export function readSessionAfterStorageEvent(): StoredSession | null {
+  lastStorageWriteFailed = false;
+  memoryFallback = readStoredSession();
+  return memoryFallback;
+}
+
 /** Persists the session. Falls back to the in-memory store on failure. */
 export function writeStoredSession(session: StoredSession): void {
   memoryFallback = session;
   const storage = getStorage();
-  if (!storage) {
-    return;
-  }
   try {
-    storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+    storage?.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+    lastStorageWriteFailed = !storage;
   } catch {
-    // Quota / private-mode write failure — the in-memory copy above covers
-    // the current page lifetime.
+    lastStorageWriteFailed = true;
   }
 }
 
@@ -110,12 +116,10 @@ export function writeStoredSession(session: StoredSession): void {
 export function clearStoredSession(): void {
   memoryFallback = null;
   const storage = getStorage();
-  if (!storage) {
-    return;
-  }
   try {
-    storage.removeItem(SESSION_STORAGE_KEY);
+    storage?.removeItem(SESSION_STORAGE_KEY);
+    lastStorageWriteFailed = !storage;
   } catch {
-    // Ignore — the in-memory fallback was already cleared above.
+    lastStorageWriteFailed = true;
   }
 }

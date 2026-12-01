@@ -480,22 +480,14 @@ func (s *IdentityService) BootstrapFirstAdmin(ctx context.Context, input Bootstr
 
 // AuthenticateBearerToken returns the active principal for rawToken.
 func (s *IdentityService) AuthenticateBearerToken(ctx context.Context, rawToken string) (*AuthPrincipal, error) {
-	rawToken = strings.TrimSpace(rawToken)
-	if rawToken == "" {
-		return nil, ErrUnauthenticated
-	}
-	tokenHash, err := models.HashSessionToken(rawToken)
+	hash, err := models.HashSessionToken(strings.TrimSpace(rawToken))
 	if err != nil {
 		return nil, ErrUnauthenticated
 	}
-	session, err := s.sessionRepo.GetByTokenHash(ctx, tokenHash)
+	session, err := s.sessionByHash(ctx, hash)
 	if err != nil {
-		if errors.Is(err, db.ErrNotFound) {
-			return nil, ErrUnauthenticated
-		}
 		return nil, err
 	}
-	now := s.now()
 	if session.RevokedAt != nil {
 		// Reuse of a revoked credential. If the rotation family still has an
 		// active successor, revoke it: replaying a superseded token is treated
@@ -505,15 +497,43 @@ func (s *IdentityService) AuthenticateBearerToken(ctx context.Context, rawToken 
 		if session.LineageID != nil {
 			root = *session.LineageID
 		}
-		if _, revokeErr := s.sessionRepo.RevokeFamily(ctx, root, now); revokeErr != nil {
+		if _, revokeErr := s.sessionRepo.RevokeFamily(ctx, root, s.now()); revokeErr != nil {
 			return nil, revokeErr
 		}
 		return nil, ErrUnauthenticated
 	}
-	if !session.ExpiresAt.Time.After(now.Time) {
+	return s.activeSessionPrincipal(ctx, session)
+}
+
+// RevalidateSession checks the credential bound to an authenticated
+// principal before sending data on a long-lived response. A rotated session
+// ends the response without treating an existing connection as replay.
+func (s *IdentityService) RevalidateSession(ctx context.Context, previous *AuthPrincipal, verifier string) (*AuthPrincipal, error) {
+	if previous == nil || verifier == "" {
 		return nil, ErrUnauthenticated
 	}
+	session, err := s.sessionByHash(ctx, verifier)
+	if err != nil {
+		return nil, err
+	}
+	if session.ID != previous.Session.ID || session.UserID != previous.User.ID {
+		return nil, ErrUnauthenticated
+	}
+	return s.activeSessionPrincipal(ctx, session)
+}
 
+func (s *IdentityService) sessionByHash(ctx context.Context, hash string) (*models.Session, error) {
+	session, err := s.sessionRepo.GetByTokenHash(ctx, hash)
+	if errors.Is(err, db.ErrNotFound) {
+		return nil, ErrUnauthenticated
+	}
+	return session, err
+}
+
+func (s *IdentityService) activeSessionPrincipal(ctx context.Context, session *models.Session) (*AuthPrincipal, error) {
+	if session.RevokedAt != nil || !session.ExpiresAt.Time.After(s.now().Time) {
+		return nil, ErrUnauthenticated
+	}
 	user, err := s.activeAuthUserByID(ctx, session.UserID)
 	if err != nil {
 		return nil, err

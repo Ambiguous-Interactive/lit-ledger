@@ -78,6 +78,43 @@ describe("auth-token", () => {
     await expect(third).resolves.toBe("token-2");
   });
 
+  it("does not run a queued refresh after another tab has adopted a new bearer", async () => {
+    let grantLock!: () => void;
+    const available = new Promise<void>((resolve) => {
+      grantLock = resolve;
+    });
+    const request = vi.fn(
+      async (
+        _name: string,
+        _options: LockOptions,
+        run: () => Promise<unknown>,
+      ) => {
+        await available;
+        return run();
+      },
+    );
+    vi.stubGlobal("navigator", { locks: { request } });
+    try {
+      setAuthToken("old-token");
+      const refresh = vi.fn().mockResolvedValue("unexpected-rotation");
+      registerAuthHandlers({ refresh });
+      const flight = refreshAuthTokenOnce();
+      expect(request).toHaveBeenCalledWith(
+        "lit-ledger.session-refresh",
+        expect.objectContaining({ mode: "exclusive" }),
+        expect.any(Function),
+      );
+
+      setAuthToken("adopted-token");
+      grantLock();
+      await expect(flight).resolves.toBeNull();
+      expect(refresh).not.toHaveBeenCalled();
+    } finally {
+      grantLock();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("clears the in-flight promise even when the handler rejects", async () => {
     const refresh = vi
       .fn<() => Promise<string | null>>()

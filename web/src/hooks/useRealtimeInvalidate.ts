@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import {
+  useQueryClient,
+  type QueryClient,
+  type QueryKey,
+} from "@tanstack/react-query";
 
 import realtimeManager, {
   type RealtimeEvent,
@@ -13,6 +17,8 @@ export interface UseRealtimeInvalidateOptions {
    * `false`, the hook is inert and reports the manager's last-known status.
    */
   enabled?: boolean;
+  /** Refresh this stable query key whenever a subscribed topic changes. */
+  queryKey?: QueryKey;
 }
 
 export interface UseRealtimeInvalidateResult {
@@ -39,6 +45,7 @@ export function useRealtimeInvalidate(
 ): UseRealtimeInvalidateResult {
   const queryClient = useQueryClient();
   const enabled = opts?.enabled ?? true;
+  const queryKey = opts?.queryKey;
 
   // Sort + stringify gives us a stable dep key that survives array-literal
   // identity churn on every render.
@@ -56,18 +63,43 @@ export function useRealtimeInvalidate(
     // re-introducing a separate ref dance to read the latest array inside
     // the effect.
     const parsed = JSON.parse(topicsKey) as RealtimeTopic[];
+    const invalidate: InvalidateFn = (filters) => {
+      void invalidateRealtimeQueries(queryClient, filters);
+    };
     const unsubscribe = realtimeManager.subscribe(parsed, (event) => {
-      handleEvent(event, queryClient.invalidateQueries.bind(queryClient));
+      if (queryKey) {
+        invalidate({ queryKey });
+        return;
+      }
+      handleEvent(event, invalidate);
     });
     realtimeManager.connect();
     return unsubscribe;
-  }, [enabled, queryClient, topicsKey]);
+  }, [enabled, queryClient, queryKey, topicsKey]);
 
   useEffect(() => {
     return realtimeManager.onStatusChange(setStatus);
   }, []);
 
   return { status };
+}
+
+/** Refresh a realtime snapshot even when its initial request is still pending. */
+export async function invalidateRealtimeQueries(
+  client: QueryClient,
+  filters: { queryKey?: QueryKey } = {},
+  canInvalidate: () => boolean = () => true,
+): Promise<void> {
+  // TanStack Query would otherwise reuse the pending request for an uncached query.
+  await client.cancelQueries({
+    ...filters,
+    type: "active",
+    fetchStatus: "fetching",
+    predicate: (query) => query.state.data === undefined,
+  });
+  if (canInvalidate()) {
+    await client.invalidateQueries(filters);
+  }
 }
 
 type InvalidateFn = (input: { queryKey: ReadonlyArray<unknown> }) => unknown;

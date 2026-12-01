@@ -26,18 +26,21 @@ Pages and components MUST subscribe to realtime invalidation via
 `useRealtimeInvalidate(["topic1", "topic2"])` instead of polling with
 `refetchInterval`. The hook lives at
 [`web/src/hooks/useRealtimeInvalidate.ts`](../../web/src/hooks/useRealtimeInvalidate.ts);
-the underlying singleton `EventSource` lives at
+the singleton lives at
 [`web/src/lib/realtime.ts`](../../web/src/lib/realtime.ts).
+Authenticated streams use the bearer-session fetch in
+[`web/src/lib/sse-source.ts`](../../web/src/lib/sse-source.ts). Exercise
+an actual signed-in browser when changing the transport or session lifecycle.
 
 Enforced by `web/src/__tests__/no-refetch-interval.contract.test.ts`,
 which scans `web/src/pages/**/*.tsx` and
 `web/src/components/**/*.tsx`. The allowlist is asserted IN THE TEST so
 additions show up in diff review:
 
-| Allowlisted file         | Reason                                                                           |
-| ------------------------ | -------------------------------------------------------------------------------- |
-| `NotificationCenter.tsx` | 30 s fallback when SSE is down (Last-Event-ID gap recovery happens on reconnect) |
-| `Library.tsx`            | 2 s active-job belt-and-suspenders during the brief "queued → running" window    |
+| Allowlisted file         | Reason                                                                        |
+| ------------------------ | ----------------------------------------------------------------------------- |
+| `NotificationCenter.tsx` | 30 s reconciliation for missed or dropped unread-count events                 |
+| `Library.tsx`            | 2 s active-job belt-and-suspenders during the brief "queued → running" window |
 
 Any new entry requires a comment naming the failure mode it covers.
 
@@ -80,8 +83,9 @@ an explicit allowlist with rationale.
   `queryClient.invalidateQueries({ queryKey })`.
 - `payload` — small inline state, optional. Do NOT use as the source
   of truth — the client refetches.
-- `seq` — monotonic per-process; the SSE `id:` line. Used by clients
-  to resume after a reconnect via `Last-Event-ID`.
+- `seq` — monotonic per-process and emitted in the SSE `id:` line.
+  Clients recover changes missed before or between connections by refetching
+  active queries.
 
 ## SSE Test Readiness
 
@@ -127,10 +131,9 @@ channel; overflow → drop, log, increment counter). The frontend
 must NOT treat the SSE stream as authoritative. Rely on:
 
 - `staleTime` on each `useQuery` for in-window staleness.
-- Reconnect refetch — the hook calls `queryClient.invalidateQueries`
-  for every subscribed topic on reconnect, recovering missed events.
-- The 30 s `NotificationCenter` polling fallback only fires when SSE
-  is fully down; it is not a substitute for the bus.
+- The authenticated app refetches active queries each time the stream opens
+  to recover updates missed during the first connection or a handoff.
+- `NotificationCenter` reconciles unread counts every 30 seconds.
 
 ## Code References
 

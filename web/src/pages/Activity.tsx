@@ -1,28 +1,6 @@
-/**
- * Global activity feed — every in-flight job across the system.
- *
- * Data flow:
- *   - `useQuery({ queryKey: ["activity"] })` fetches the snapshot. This is
- *     the source of truth on first render and after window-focus.
- *   - `useRealtimeInvalidate(["jobs", "deps", "schedules"])` invalidates
- *     the snapshot on bus events so polling-free refresh "just works".
- *   - In addition we open a direct `EventSource` against
- *     `/api/activity/stream` for sub-second updates: the SSE frames are
- *     pre-shaped `ActivityEntry`s, so we patch the cache locally without
- *     waiting for the next snapshot fetch.
- *
- * The two paths are belt-and-suspenders: the bus invalidation triggers a
- * fresh GET (authoritative), the direct stream gives optimistic
- * sub-second feedback while that GET is in flight.
- *
- * The whole tree lives inside an [ErrorBoundary] so a malformed SSE frame
- * (or any other render-time throw from the children) surfaces a
- * recoverable error UI instead of unmounting the SPA shell. The boundary
- * is keyed off a manual nonce so the operator can recover by clicking
- * Retry, which both clears the boundary state and forces a remount.
- */
+/** The Activity snapshot contains the in-flight jobs visible to the caller. */
 import { useEffect, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 
 import JobsPanel from "@/components/JobsPanel";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
@@ -30,39 +8,15 @@ import DataErrorState from "@/components/DataErrorState";
 import PageShell from "@/components/page-shell";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
-import { getActivity, type ActivityEntry } from "@/lib/activity-api";
+import { getActivity } from "@/lib/activity-api";
 
 const ACTIVITY_QUERY_KEY = ["activity"] as const;
 const ACTIVITY_PROGRESS_REFRESH_MS = 2_000;
 
-function applyStreamUpdate(
-  prev: ActivityEntry[] | undefined,
-  incoming: ActivityEntry,
-): ActivityEntry[] {
-  const list = prev ?? [];
-  const key = (e: ActivityEntry) => `${e.type}:${e.id}`;
-  const incomingKey = key(incoming);
-  // Drop terminal entries (the snapshot endpoint won't include them, so
-  // the locally-patched cache shouldn't either). The bus keeps clients
-  // in sync over the long run via the invalidate hint.
-  const isTerminal =
-    incoming.status === "completed" ||
-    incoming.status === "failed" ||
-    incoming.status === "cancelled" ||
-    (incoming.type === "dep" && incoming.status === "running");
-  const next = list.filter((e) => key(e) !== incomingKey);
-  if (!isTerminal) {
-    next.push(incoming);
-  }
-  return next;
-}
-
 function ActivityBody() {
-  const queryClient = useQueryClient();
-  // Subscribe to the topics that drive activity updates. The hook is a
-  // singleton wrapper — only the first mount opens the underlying
-  // EventSource; subsequent mounts share it.
-  useRealtimeInvalidate(["jobs", "deps", "schedules"]);
+  useRealtimeInvalidate(["jobs", "deps", "schedules"], {
+    queryKey: ACTIVITY_QUERY_KEY,
+  });
 
   const query = useQuery({
     queryKey: ACTIVITY_QUERY_KEY,
@@ -87,53 +41,6 @@ function ActivityBody() {
     }, ACTIVITY_PROGRESS_REFRESH_MS);
     return () => window.clearInterval(timer);
   }, [hasTimeDerivedDepProgress, refetchActivity]);
-
-  // Direct SSE subscription for sub-second updates. We patch the
-  // QueryClient cache rather than rendering off a separate state tree
-  // so a snapshot refetch and a stream event converge on the same
-  // shape.
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const url = new URL("/api/activity/stream", window.location.origin);
-    let es: EventSource;
-    try {
-      es = new EventSource(url.toString(), { withCredentials: true });
-    } catch {
-      // Construction can throw in some CSP-restricted browsers — fall
-      // back silently. The polling-free path (bus invalidations) still
-      // keeps the cache fresh.
-      return;
-    }
-    const handleFrame = (ev: MessageEvent) => {
-      if (typeof ev.data !== "string" || ev.data.length === 0) return;
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(ev.data);
-      } catch {
-        return;
-      }
-      if (
-        typeof parsed !== "object" ||
-        parsed === null ||
-        !("type" in parsed) ||
-        !("id" in parsed)
-      ) {
-        return;
-      }
-      const entry = parsed as ActivityEntry;
-      queryClient.setQueryData<ActivityEntry[]>(ACTIVITY_QUERY_KEY, (prev) =>
-        applyStreamUpdate(prev, entry),
-      );
-    };
-    // Backend emits frames with `event: activity`. Listen on both the
-    // explicit event name and the default `message` channel so a future
-    // change in event name does not silently break the page.
-    es.addEventListener("activity", handleFrame as EventListener);
-    es.onmessage = handleFrame;
-    return () => {
-      es.close();
-    };
-  }, [queryClient]);
 
   if (query.isLoading) {
     return (
@@ -168,10 +75,7 @@ function ActivityBody() {
 }
 
 function Activity() {
-  // Manual nonce drives the ErrorBoundary key so a transient SSE failure
-  // can be cleared without poisoning the cache forever — Retry bumps the
-  // nonce, React remounts the boundary + body, and the underlying query
-  // refetches from scratch.
+  // Remount the body after a render failure so the snapshot can be fetched again.
   const [resetNonce, setResetNonce] = useState(0);
   return (
     <PageShell

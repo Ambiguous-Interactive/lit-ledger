@@ -137,6 +137,52 @@ func TestIdentityServiceAuthPrincipalOutputsExcludeTokenVerifierMaterial(t *test
 	}
 }
 
+func TestIdentityServiceRevalidateSessionRequiresOriginalSessionAndUser(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	svc := newTestIdentityService(t)
+	grant, err := svc.BootstrapFirstAdmin(ctx, BootstrapAdminInput{DisplayName: "Stream Operator"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := models.HashSessionToken(grant.SessionToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknownVerifier, err := models.HashSessionToken("unissued-stream-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	differentSession := grant.Principal
+	differentSession.Session.ID++
+	differentUser := grant.Principal
+	differentUser.User.ID++
+
+	for _, tc := range []struct {
+		name      string
+		principal *AuthPrincipal
+		verifier  string
+	}{
+		{name: "no principal", verifier: verifier},
+		{name: "no verifier", principal: &grant.Principal},
+		{name: "unknown verifier", principal: &grant.Principal, verifier: unknownVerifier},
+		{name: "different session", principal: &differentSession, verifier: verifier},
+		{name: "different user", principal: &differentUser, verifier: verifier},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current, err := svc.RevalidateSession(ctx, tc.principal, tc.verifier)
+			if current != nil || !errors.Is(err, ErrUnauthenticated) {
+				t.Fatalf("RevalidateSession returned a principal or the wrong error: principal=%v err=%v", current != nil, err)
+			}
+		})
+	}
+
+	current, err := svc.RevalidateSession(ctx, &grant.Principal, verifier)
+	if err != nil || current == nil || current.Session.ID != grant.Principal.Session.ID {
+		t.Fatalf("original session should remain valid: %v", err)
+	}
+}
+
 func TestIdentityServiceCreateRecoverySessionNoActiveAdminReturnsUnauthenticated(t *testing.T) {
 	t.Parallel()
 

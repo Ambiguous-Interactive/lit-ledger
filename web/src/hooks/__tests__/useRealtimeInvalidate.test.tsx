@@ -1,3 +1,4 @@
+import { setAuthToken } from "@/lib/auth-token";
 /**
  * Tests for `useRealtimeInvalidate` and the standalone `handleEvent`
  * dispatcher. The hook test mounts a real QueryClient and asserts that
@@ -5,8 +6,12 @@
  */
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, renderHook } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
 
 import {
   handleEvent,
@@ -101,6 +106,7 @@ beforeEach(() => {
   mockEventSources.length = 0;
   vi.stubGlobal("EventSource", MockEventSourceCtor);
   realtimeManager.__resetForTests();
+  setAuthToken("realtime-test-session");
 });
 
 afterEach(() => {
@@ -169,7 +175,7 @@ describe("handleEvent (free function)", () => {
 });
 
 describe("useRealtimeInvalidate", () => {
-  it("invalidates queries with the keys from event.invalidate", () => {
+  it("invalidates queries with the keys from event.invalidate", async () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
@@ -178,7 +184,7 @@ describe("useRealtimeInvalidate", () => {
       wrapper: makeWrapper(client),
     });
 
-    act(() => {
+    await act(async () => {
       lastEs().fireOpen();
       lastEs().fireMessage(
         "books",
@@ -193,7 +199,68 @@ describe("useRealtimeInvalidate", () => {
     expect(spy).toHaveBeenCalledWith({ queryKey: ["books", "42"] });
   });
 
-  it("ignores events for unrelated topics", () => {
+  it.each([
+    {
+      name: "a matching event hint",
+      queryKey: ["loans", "book", 1],
+      explicitKey: false,
+    },
+    {
+      name: "a subscribed event for its explicit key",
+      queryKey: ["contacts", 1, "loans"],
+      explicitKey: true,
+    },
+  ])("restarts a pending query on $name", async ({ queryKey, explicitKey }) => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    let finishInitialRead = () => {};
+    const initialRead = new Promise<string>((resolve) => {
+      finishInitialRead = () => resolve("Active");
+    });
+    const getLoan = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValue("Returned")
+      .mockReturnValueOnce(initialRead);
+    const getUnrelated = vi.fn(() => initialRead);
+    const { result } = renderHook(
+      () => {
+        useRealtimeInvalidate(
+          ["loans"],
+          explicitKey ? { queryKey } : undefined,
+        );
+        const loan = useQuery({ queryKey, queryFn: getLoan });
+        useQuery({ queryKey: ["unrelated"], queryFn: getUnrelated });
+        return loan;
+      },
+      { wrapper: makeWrapper(client) },
+    );
+
+    try {
+      await waitFor(() => {
+        expect(getLoan).toHaveBeenCalledOnce();
+        expect(getUnrelated).toHaveBeenCalledOnce();
+      });
+      act(() => {
+        lastEs().fireOpen();
+        lastEs().fireMessage(
+          "loans",
+          makeEvent({
+            topic: "loans",
+            invalidate: [["loans"], ["loans", "42"]],
+          }),
+        );
+      });
+
+      await waitFor(() => expect(result.current.data).toBe("Returned"));
+      expect(getLoan).toHaveBeenCalledTimes(2);
+      expect(getUnrelated).toHaveBeenCalledOnce();
+    } finally {
+      await act(async () => finishInitialRead());
+    }
+  });
+
+  it("ignores events for unrelated topics", async () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
@@ -202,7 +269,7 @@ describe("useRealtimeInvalidate", () => {
       wrapper: makeWrapper(client),
     });
 
-    act(() => {
+    await act(async () => {
       lastEs().fireOpen();
       lastEs().fireMessage("loans", makeEvent({ topic: "loans" }));
     });
@@ -229,7 +296,7 @@ describe("useRealtimeInvalidate", () => {
     expect(result.current.status).toBe("open");
   });
 
-  it("unsubscribes on unmount so the handler is no longer called", () => {
+  it("unsubscribes on unmount so the handler is no longer called", async () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
@@ -238,12 +305,12 @@ describe("useRealtimeInvalidate", () => {
       wrapper: makeWrapper(client),
     });
 
-    act(() => {
+    await act(async () => {
       lastEs().fireOpen();
     });
     unmount();
 
-    act(() => {
+    await act(async () => {
       lastEs().fireMessage("books", makeEvent({ topic: "books" }));
     });
     expect(spy).not.toHaveBeenCalled();
@@ -270,7 +337,7 @@ describe("useRealtimeInvalidate", () => {
   // payload MUST still trigger a global books refetch. This is the
   // safety net that catches stale-grid bugs after a "rapid 200-book
   // bulk apply" burst.
-  it("invalidates ['books'] from a terminal jobs frame even when per-book frames are dropped", () => {
+  it("invalidates ['books'] from a terminal jobs frame even when per-book frames are dropped", async () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
@@ -279,7 +346,7 @@ describe("useRealtimeInvalidate", () => {
       wrapper: makeWrapper(client),
     });
 
-    act(() => {
+    await act(async () => {
       lastEs().fireOpen();
       // Note: we deliberately do NOT fire any per-book TopicBooks frame
       // — that's the "dropped under backpressure" simulation. The only

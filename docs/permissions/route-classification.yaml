@@ -1370,9 +1370,11 @@ classifications:
       resource are filtered before write by re-checking current DB audience
       state for the connected user: SYSTEM notifications are
       instance-admin-only, and library-scoped notifications require active
-      membership in that library. Other topics remain topic-level invalidation
-      frames whose underlying refetch paths enforce their own
-      principal/resource authorization.
+      membership in that library. Revalidation before events and keepalives
+      closes the stream if the session or its roles change. Outside visible
+      notification resources, non-instance-admin
+      subscribers receive root query keys for permission-checked refetches, with
+      resource identifiers and payloads omitted.
   - method: GET
     path: /api/activity
     classification: authenticated

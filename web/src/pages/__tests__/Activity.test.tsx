@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { http, HttpResponse } from "msw/http";
 
 import {
@@ -49,6 +49,11 @@ function installMockEventSource(): MockEventSource[] {
 }
 
 describe("Activity page", () => {
+  const defaultEventSource = globalThis.EventSource;
+  afterEach(() => {
+    globalThis.EventSource = defaultEventSource;
+  });
+
   it("renders inside the production page shell", () => {
     server.use(
       http.get("/api/activity", () =>
@@ -86,9 +91,7 @@ describe("Activity page", () => {
       }),
     );
     renderWithProviders(<Activity />);
-    expect(
-      await screen.findByTestId("activity-loading"),
-    ).toBeInTheDocument();
+    expect(await screen.findByTestId("activity-loading")).toBeInTheDocument();
     resolve?.(
       HttpResponse.json({
         data: [],
@@ -151,47 +154,52 @@ describe("Activity page", () => {
     expect(screen.getByText("Calibre sync: Books")).toBeInTheDocument();
   });
 
-  it("removes dependency rows when stream reports running", async () => {
-    const sources = installMockEventSource();
-    server.use(
-      http.get("/api/activity", () =>
-        HttpResponse.json({
-          data: [
-            {
-              type: "dep",
-              id: "ollama",
-              title: "Dependency: ollama",
-              status: "pulling",
-              progress: 0.1,
-              startedAt: "2026-04-29T00:00:00Z",
-              detail: { depId: "ollama", phase: "pulling" },
-            },
-          ],
-          meta: { total: 1, limit: 20, offset: 0 },
-        }),
-      ),
-    );
-    renderWithProviders(<Activity />);
-    expect(await screen.findByText("Dependency: ollama")).toBeInTheDocument();
-    const stream = await waitFor(() => {
-      const found = sources.find((source) =>
-        source.url.includes("/api/activity/stream"),
+  it.each(["jobs", "deps", "schedules"] as const)(
+    "refreshes its scoped snapshot after a %s event",
+    async (topic) => {
+      const sources = installMockEventSource();
+      const runningJob = {
+        type: "enrichment_job",
+        id: "42",
+        title: "Enrichment job #42",
+        status: "running",
+        progress: 0.25,
+        startedAt: "2026-04-29T00:00:00Z",
+        detail: { jobId: 42 },
+      };
+      let jobs = [runningJob];
+      server.use(
+        http.get("/api/activity", () => HttpResponse.json({ data: jobs })),
       );
-      if (!found) throw new Error("activity stream was not opened");
-      return found;
-    });
-    stream.emit("activity", {
-      type: "dep",
-      id: "ollama",
-      title: "Dependency: ollama",
-      status: "running",
-      progress: 1,
-      startedAt: "2026-04-29T00:00:00Z",
-    });
-    await waitFor(() => {
-      expect(screen.queryByText("Dependency: ollama")).toBeNull();
-    });
-  });
+
+      renderWithProviders(<Activity />);
+      expect(await screen.findByText(runningJob.title)).toBeInTheDocument();
+
+      const stream = await waitFor(() => {
+        const found = sources.find(
+          (source) => new URL(source.url).pathname === "/api/events",
+        );
+        if (!found) throw new Error("shared events stream was not opened");
+        return found;
+      });
+      jobs = [];
+      stream.emit(topic, {
+        v: 1,
+        topic,
+        action: "updated",
+        invalidate: [["unrelated-query"]],
+        ts: "2026-04-29T00:00:01Z",
+        seq: 1,
+      });
+
+      expect(
+        await screen.findByText(/No active jobs right now/i),
+      ).toBeInTheDocument();
+      expect(sources.map((source) => new URL(source.url).pathname)).toEqual([
+        "/api/events",
+      ]);
+    },
+  );
 
   it("shows DataErrorState with a retry when the snapshot fetch fails", async () => {
     let attempts = 0;

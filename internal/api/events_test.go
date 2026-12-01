@@ -15,9 +15,93 @@ import (
 	"github.com/labstack/echo/v5"
 
 	"github.com/wallstop/lit-ledger/internal/api"
+	"github.com/wallstop/lit-ledger/internal/config"
+	"github.com/wallstop/lit-ledger/internal/db"
+	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services/eventbus"
 	"github.com/wallstop/lit-ledger/internal/testutil"
 )
+
+func TestRegisteredEventsStreamStopsAfterRevocation(t *testing.T) {
+	t.Parallel()
+
+	for _, revoke := range []string{"session", "membership"} {
+		t.Run(revoke, func(t *testing.T) {
+			t.Parallel()
+
+			database := newTestIdentityAPIURLDB(t)
+			ctx := t.Context()
+			sessionToken := "events-stream-test-session"
+			hash, err := models.HashSessionToken(sessionToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			userID, err := db.NewUserRepository(database).Create(ctx, &models.User{
+				DisplayName: "Stream Reader",
+				Status:      models.UserStatusActive,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sessions := db.NewSessionRepository(database)
+			if _, err := sessions.Create(ctx, &models.Session{
+				UserID:    userID,
+				TokenHash: hash,
+				ExpiresAt: models.FromUnixMilli(4_102_444_800_000),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			memberships := db.NewLibraryMembershipRepository(database)
+			membership := &models.LibraryMembership{
+				UserID:    userID,
+				LibraryID: models.DefaultLibraryID,
+				Role:      models.InvitationRoleReader,
+			}
+			if err := memberships.Upsert(ctx, membership); err != nil {
+				t.Fatal(err)
+			}
+			bus := eventbus.New()
+			t.Cleanup(bus.Close)
+			e := echo.New()
+			e.HTTPErrorHandler = api.ErrorHandler
+			api.RegisterRoutes(e, database, &config.Config{}, nil, nil, bus, nil)
+			server := httptest.NewServer(e)
+			t.Cleanup(server.Close)
+
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/events?topics=loans", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+sessionToken)
+			_, frames := testutil.OpenSSEStream(t, server.Client(), req)
+			testutil.WaitForSSEFrameContaining(t, frames, time.Second, "keepalive", "stream ready")
+			evt := eventbus.MustNewEvent(eventbus.TopicLoans, eventbus.ActionUpdated)
+			bus.Publish(ctx, evt)
+			testutil.WaitForSSEFrameContaining(t, frames, time.Second, "event: loans", "authorized loan event")
+
+			now := models.Now()
+			if revoke == "session" {
+				err = sessions.Revoke(ctx, hash, now)
+			} else {
+				membership.Role = models.InvitationRoleRevoked
+				membership.RevokedAt = &now
+				err = memberships.Upsert(ctx, membership)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			bus.Publish(ctx, evt)
+			select {
+			case frame, open := <-frames:
+				if open {
+					t.Fatalf("revoked %s received another frame: %q", revoke, frame)
+				}
+			case <-time.After(time.Second):
+				t.Fatalf("stream stayed open after %s revocation and a loan event", revoke)
+			}
+		})
+	}
+}
 
 // TestEventsHandlerStreamDeliversPublishedEvent verifies that an event
 // published to the bus while a client is subscribed reaches the client

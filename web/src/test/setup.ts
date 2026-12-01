@@ -148,6 +148,11 @@ if (typeof Element !== "undefined") {
   Element.prototype.scrollIntoView = vi.fn();
 }
 
+// Keep component tests on the existing controllable SSE test double.
+vi.mock("@/lib/sse-source", () => ({
+  openEventSource: (url: URL) => new EventSource(url),
+}));
+
 // EventSource — jsdom does not provide it, and NotificationCenter uses it for
 // server-sent events. Ship an inert stub so construction never throws and no
 // network connection is attempted. MSW does not fully handle SSE responses;

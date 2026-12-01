@@ -35,6 +35,24 @@ export function getAuthToken(): string | null {
   return currentToken;
 }
 
+/** Returns any ongoing refresh without starting a new one. */
+export function getPendingAuthRefresh(): Promise<string | null> | null {
+  return inFlightRefresh;
+}
+
+const SESSION_REFRESH_LOCK = "lit-ledger.session-refresh";
+
+/** Serialize token rotation against event-stream handshakes in other tabs. */
+export async function withSessionRefreshLock<T>(
+  mode: LockMode,
+  run: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  const locks = globalThis.navigator?.locks;
+  if (!locks) return run();
+  return locks.request(SESSION_REFRESH_LOCK, { mode, signal }, run);
+}
+
 /** Sets the current bearer token and notifies subscribers. */
 export function setAuthToken(token: string | null): void {
   // Reference/value dedup to skip redundant notifications — NOT a secret
@@ -79,9 +97,14 @@ export function refreshAuthTokenOnce(): Promise<string | null> {
   if (!handler) {
     return Promise.resolve(null);
   }
+  const requestedToken = currentToken;
   const flight = (async () => {
     try {
-      return await handler.refresh();
+      return await withSessionRefreshLock("exclusive", async () => {
+        // Another tab may have renewed or replaced the login during the wait.
+        if (currentToken !== requestedToken) return null;
+        return handler.refresh();
+      });
     } finally {
       inFlightRefresh = null;
     }

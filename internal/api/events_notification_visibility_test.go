@@ -20,6 +20,44 @@ import (
 	"github.com/wallstop/lit-ledger/internal/testutil"
 )
 
+func TestEventsHandlerStreamHidesResourceDetailsFromNonInstanceAdmin(t *testing.T) {
+	t.Parallel()
+
+	bus := eventbus.New()
+	t.Cleanup(bus.Close)
+	handler := NewEventsHandler(bus)
+	for _, tc := range []struct {
+		name  string
+		admin bool
+	}{
+		{name: "reader"},
+		{name: "operator", admin: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newEventsNotificationTestServer(t, handler, &services.AuthPrincipal{InstanceAdmin: tc.admin})
+			t.Cleanup(server.Close)
+			_, frames := openEventsNotificationStream(t, server.URL+"/api/events?topics=jobs")
+
+			bus.Publish(t.Context(), eventbus.MustNewEvent(
+				eventbus.TopicJobs,
+				eventbus.ActionUpdated,
+				eventbus.WithResource("job", "private-job"),
+				eventbus.WithPayload(map[string]string{"name": "private-progress"}),
+				eventbus.WithInvalidate([]string{"jobs", "private-job"}, []string{"activity"}),
+			))
+			frame := testutil.WaitForSSEFrameContaining(t, frames, time.Second, "event: jobs", "job update")
+			for _, value := range []string{"private-job", "private-progress"} {
+				if strings.Contains(frame, value) != tc.admin {
+					t.Errorf("admin=%v visibility of %q in %q", tc.admin, value, frame)
+				}
+			}
+			if !strings.Contains(frame, `["activity"]`) {
+				t.Errorf("missing snapshot invalidation in %q", frame)
+			}
+		})
+	}
+}
+
 func TestEventsHandlerStreamFiltersNotificationCreatedByPrincipalVisibility(t *testing.T) {
 	t.Parallel()
 

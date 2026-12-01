@@ -384,6 +384,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Signed-in web sessions receive live updates again. A loan returned in another session updates open contact and book histories without a reload. Open pages catch up after renewing or reconnecting the stream.
+
 - On phones, a contact's loan history shows the due date, status, and **Return** button without horizontal scrolling.
 
 - Reopening a contact refreshes its loan history, including returns recorded in another session.

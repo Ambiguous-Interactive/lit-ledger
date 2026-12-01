@@ -1,3 +1,4 @@
+import { setAuthToken } from "@/lib/auth-token";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "@testing-library/react";
 import { http, HttpResponse } from "msw/http";
@@ -94,6 +95,7 @@ beforeEach(() => {
   mockEventSources.length = 0;
   vi.stubGlobal("EventSource", MockEventSourceCtor);
   realtimeManager.__resetForTests();
+  setAuthToken("realtime-test-session");
 });
 
 afterEach(() => {

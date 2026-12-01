@@ -24,6 +24,7 @@ import {
 } from "@/lib/auth-token";
 import {
   clearStoredSession,
+  readSessionAfterStorageEvent,
   readStoredSession,
   SESSION_STORAGE_KEY,
   writeStoredSession,
@@ -87,6 +88,7 @@ function hasSameAuthorization(
 // expires. Clamped so we never schedule a negative / sub-second timer.
 const SKEW_MS = 60_000;
 const MIN_DELAY_MS = 5_000;
+const REFRESH_REQUEST_TIMEOUT_MS = 15_000;
 // `setTimeout` overflows past the 32-bit signed-int millisecond max (~24.8
 // days): Node clamps it to 1ms and fires immediately, which would hammer the
 // refresh endpoint. Cap scheduling at this bound; the visibilitychange/focus
@@ -294,8 +296,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!stored) {
       return null;
     }
+    // The refresh lock may have been held by another tab that already
+    // rotated this credential. Storage can be ahead of its event in this tab.
+    const shared = readStoredSession();
+    if (shared && shared.token !== stored.token) return null;
     try {
-      const result = await refreshSession(stored.token);
+      const signal = AbortSignal.timeout(REFRESH_REQUEST_TIMEOUT_MS);
+      const result = await refreshSession(stored.token, {
+        fetch: (input, init) => fetch(input, { ...init, signal }),
+      });
       // A cross-tab adoption may have swapped the active session during the
       // await; don't let this (older) refresh result clobber a newer adopted
       // token by rewriting storage + rescheduling. Return the adopted token so
@@ -478,7 +487,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (event.key !== null && event.key !== SESSION_STORAGE_KEY) {
         return;
       }
-      const next = readStoredSession();
+      const next = readSessionAfterStorageEvent();
       if (!next) {
         // Cleared elsewhere (logout in another tab) → local teardown only.
         clearRefreshTimer();

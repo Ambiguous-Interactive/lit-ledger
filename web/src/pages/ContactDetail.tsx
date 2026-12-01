@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
+import { useMemo, useState } from "react";
 import { useParams, Link } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -129,6 +130,14 @@ function ContactDetailSkeleton() {
 function ContactDetail() {
   const { id } = useParams<{ id: string }>();
   const contactId = Number(id);
+  const contactLoansKey = useMemo(
+    () => ["contacts", contactId, "loans"],
+    [contactId],
+  );
+  useRealtimeInvalidate(["loans"], {
+    enabled: !isNaN(contactId),
+    queryKey: contactLoansKey,
+  });
   const queryClient = useQueryClient();
   const [editDialogOpen, setEditDialogOpen] = useState(false);
   const [returningLoanId, setReturningLoanId] = useState<number | null>(null);
@@ -147,7 +156,7 @@ function ContactDetail() {
   });
 
   const loansQuery = useQuery({
-    queryKey: ["contacts", contactId, "loans"],
+    queryKey: contactLoansKey,
     queryFn: () => getContactLoans(contactId),
     enabled: !isNaN(contactId),
     // A different browser can return a loan while this contact is closed.
@@ -168,9 +177,6 @@ function ContactDetail() {
       setReturningLoanId(loanId);
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({
-        queryKey: ["contacts", contactId, "loans"],
-      });
       void queryClient.invalidateQueries({ queryKey: ["contacts"] });
       void queryClient.invalidateQueries({ queryKey: ["loans"] });
     },

@@ -47,43 +47,36 @@ export async function seedAuthenticatedSession(
   );
 
   await page.addInitScript(() => {
-    class StubEventSource extends EventTarget {
-      static readonly CONNECTING = 0;
-      static readonly OPEN = 1;
-      static readonly CLOSED = 2;
-
-      readonly url: string;
-      readonly withCredentials: boolean;
-      readyState = StubEventSource.OPEN;
-      onerror: ((this: EventSource, ev: Event) => unknown) | null = null;
-      onmessage: ((this: EventSource, ev: MessageEvent) => unknown) | null =
-        null;
-      onopen: ((this: EventSource, ev: Event) => unknown) | null = null;
-
-      constructor(url: string | URL, init?: EventSourceInit) {
-        super();
-        this.url = String(url);
-        this.withCredentials = init?.withCredentials ?? false;
-        queueMicrotask(() => {
-          if (this.readyState === StubEventSource.OPEN) {
-            this.onopen?.call(
-              this as unknown as EventSource,
-              new Event("open"),
-            );
-          }
-        });
+    // Keep fixture streams open without making a network request to preview.
+    const fetchFromNetwork = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const href = input instanceof Request ? input.url : input;
+      const url = new URL(href, window.location.origin);
+      if (
+        url.origin !== window.location.origin ||
+        url.pathname !== "/api/events"
+      ) {
+        return fetchFromNetwork(input, init);
       }
 
-      close(): void {
-        this.readyState = StubEventSource.CLOSED;
-      }
-    }
-
-    Object.defineProperty(window, "EventSource", {
-      configurable: true,
-      writable: true,
-      value: StubEventSource,
-    });
+      const signal = init?.signal;
+      if (signal?.aborted) return Promise.reject(signal.reason);
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(": keepalive\n\n"));
+          signal?.addEventListener(
+            "abort",
+            () => controller.error(signal.reason),
+            { once: true },
+          );
+        },
+      });
+      return Promise.resolve(
+        new Response(body, {
+          headers: { "Content-Type": "text/event-stream" },
+        }),
+      );
+    };
   });
 
   await page.route("**/api/auth/me", async (route: Route) => {

@@ -12,6 +12,7 @@ import {
   QueryClient,
   QueryClientProvider,
   useQuery,
+  useQueryClient,
 } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import Layout from "@/components/Layout";
@@ -50,6 +51,7 @@ import type { AppConfig, Book, ItemResponse, ListResponse } from "@/lib/types";
 import { applyTheme, getDefaultTheme, parseTheme } from "@/lib/themes";
 import { consumeLibrarySeedTarget } from "@/lib/onboarding";
 import { useAsyncGate } from "@/hooks/useAsyncGate";
+import { invalidateRealtimeQueries } from "@/hooks/useRealtimeInvalidate";
 import realtimeManager from "@/lib/realtime";
 
 const queryClient = new QueryClient({
@@ -60,28 +62,6 @@ const queryClient = new QueryClient({
     },
   },
 });
-
-/**
- * Opens the singleton realtime EventSource at app boot and tears it down on
- * unmount. The manager is idempotent (`connect()` short-circuits when an
- * EventSource is already live) and HMR-safe (the module bottom hooks
- * `import.meta.hot.dispose`), so this effect can re-run freely under
- * StrictMode's double-invoke without leaking connections.
- *
- * Pages that consume realtime events use `useRealtimeInvalidate(...)` which
- * subscribes through the same singleton — those subscriptions narrow / widen
- * the server topic filter on the fly; this bootstrap merely guarantees the
- * underlying connection is opened up front rather than at first-page-render.
- */
-function RealtimeBootstrap() {
-  useEffect(() => {
-    realtimeManager.connect();
-    return () => {
-      realtimeManager.disconnect();
-    };
-  }, []);
-  return null;
-}
 
 function ThemeInitializer() {
   const isSettings = useMatch("/settings") !== null;
@@ -414,17 +394,30 @@ function AppRoutes({ isInstanceAdmin }: { isInstanceAdmin: boolean }) {
 }
 
 /**
- * The authenticated app subtree: theme + realtime bootstrap and the
- * wizard/onboard gates wrapping the real route tree. Rendered only once
- * `<RequireAuth>` has resolved the session to `authenticated`.
+ * The authenticated app subtree initializes the theme and catches up queries
+ * whenever the stream opens. The wizard and onboarding gates wrap the
+ * routes once RequireAuth has validated the session.
  */
 function AuthenticatedApp() {
   const { isInstanceAdmin } = useAuth();
+  const client = useQueryClient();
+
+  useEffect(() => {
+    return realtimeManager.onStatusChange((status) => {
+      if (status !== "open") return;
+      // The server does not replay invalidations missed before the stream opens.
+      void invalidateRealtimeQueries(
+        client,
+        {},
+        () => realtimeManager.getStatus() === "open",
+      );
+    });
+  }, [client]);
+
   const routes = <AppRoutes isInstanceAdmin={isInstanceAdmin} />;
   return (
     <>
       <ThemeInitializer />
-      <RealtimeBootstrap />
       {isInstanceAdmin ? (
         <WizardGate>
           <OnboardGate>{routes}</OnboardGate>
@@ -443,7 +436,7 @@ function AuthenticatedApp() {
  * `QueryClientProvider`, and an `<AuthProvider>`.
  *
  * `/login`, `/auth/callback`, and `/invite` are PUBLIC — no auth gate, no
- * theme/realtime bootstrap, no wizard/onboard gates. Everything else routes
+ * theme initialization, no wizard/onboard gates. Everything else routes
  * through the catch-all whose element is wrapped in `<RequireAuth>`; the
  * authenticated subtree then renders its own nested `<Routes>` (AppRoutes),
  * which is the React Router v7 descendant-routes pattern.

@@ -1,7 +1,9 @@
 package api
 
 import (
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"runtime/debug"
 	"strconv"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/labstack/echo/v5"
 
+	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
 	"github.com/wallstop/lit-ledger/internal/services/eventbus"
 )
@@ -30,6 +33,7 @@ const eventsSubscriberBuffer = 64
 // (comma-separated, validated against [eventbus.KnownTopics]); an empty
 // or absent value subscribes to every topic.
 type EventsHandler struct {
+	identity      *services.IdentityService
 	bus           *eventbus.Bus
 	notifications *services.NotificationService
 }
@@ -65,6 +69,14 @@ func (h *EventsHandler) Stream(c *echo.Context) error {
 		return handleError(c, err)
 	}
 
+	var verifier string
+	if h.identity != nil {
+		verifier, err = models.HashSessionToken(bearerToken(c))
+		if err != nil {
+			return handleError(c, services.ErrUnauthenticated)
+		}
+	}
+
 	flusher, ok := streamFlusher(c)
 	if !ok {
 		return echo.NewHTTPError(http.StatusInternalServerError, "streaming not supported")
@@ -95,23 +107,71 @@ func (h *EventsHandler) Stream(c *echo.Context) error {
 		case <-ctx.Done():
 			return nil
 		case evt, ok := <-ch:
-			if !ok {
+			if !ok || !h.revalidateStreamSession(c, verifier) {
 				return nil
 			}
 			if !h.eventVisibleToPrincipal(c, evt) {
 				continue
+			}
+			if principal, ok := AuthenticatedPrincipal(c); ok && !principal.InstanceAdmin &&
+				(evt.Topic != eventbus.TopicNotifications || evt.Resource == nil) {
+				evt = invalidationOnlyEvent(evt)
 			}
 			if err := writeEventSSESafe(c, flusher, evt); err != nil {
 				c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("events stream: write failed for topic %q seq=%d: %v", evt.Topic, evt.Sequence, err))
 				return nil
 			}
 		case <-ticker.C:
+			if !h.revalidateStreamSession(c, verifier) {
+				return nil
+			}
 			if err := eventbus.WriteKeepAlive(c.Response(), flusher); err != nil {
 				c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("events stream: keepalive write failed: %v", err))
 				return nil
 			}
 		}
 	}
+}
+
+func (h *EventsHandler) revalidateStreamSession(c *echo.Context, verifier string) bool {
+	if h.identity == nil {
+		return true
+	}
+	previous, ok := AuthenticatedPrincipal(c)
+	if !ok {
+		return false
+	}
+	ctx := c.Request().Context()
+	current, err := h.identity.RevalidateSession(ctx, previous, verifier)
+	if err != nil {
+		if ctx.Err() == nil && !errors.Is(err, services.ErrUnauthenticated) {
+			c.Logger().WarnContext(ctx, fmt.Sprintf("events stream authorization check failed: %v", err))
+		}
+		return false
+	}
+	return current.User.ID == previous.User.ID &&
+		current.InstanceAdmin == previous.InstanceAdmin &&
+		maps.Equal(current.LibraryRoles, previous.LibraryRoles)
+}
+
+func invalidationOnlyEvent(evt eventbus.Event) eventbus.Event {
+	evt.Resource = nil
+	evt.Payload = nil
+	// Only the root query keys are needed for permission-checked refetches.
+	// Copy the slice so the event shared by other subscribers stays intact.
+	roots := make([][]string, 0, len(evt.Invalidate))
+	seen := make(map[string]struct{}, len(evt.Invalidate))
+	for _, key := range evt.Invalidate {
+		if len(key) == 0 {
+			continue
+		}
+		if _, duplicate := seen[key[0]]; !duplicate {
+			seen[key[0]] = struct{}{}
+			roots = append(roots, key[:1:1])
+		}
+	}
+	evt.Invalidate = roots
+	return evt
 }
 
 func (h *EventsHandler) eventVisibleToPrincipal(c *echo.Context, evt eventbus.Event) bool {

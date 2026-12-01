@@ -12,6 +12,7 @@ import {
 } from "../lib/api";
 import type { Notification } from "../lib/types";
 import { cn } from "../lib/utils";
+import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
 
 export function NotificationCenter() {
   const [isOpen, setIsOpen] = useState(false);
@@ -19,6 +20,7 @@ export function NotificationCenter() {
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const panelId = useId();
   const queryClient = useQueryClient();
+  useRealtimeInvalidate(["notifications"]);
 
   const closePanel = useCallback(() => {
     setIsOpen(false);
@@ -33,7 +35,7 @@ export function NotificationCenter() {
   const { data: unreadData } = useQuery({
     queryKey: ["notifications", "unread-count"],
     queryFn: getUnreadCount,
-    refetchInterval: 30000, // Fallback polling every 30s
+    refetchInterval: 30_000, // Recover missed updates from the best-effort stream.
   });
 
   // Fetch recent notifications when panel is open
@@ -42,25 +44,6 @@ export function NotificationCenter() {
     queryFn: () => getNotifications({ limit: 20 }),
     enabled: isOpen,
   });
-
-  // SSE connection for real-time updates
-  useEffect(() => {
-    const baseUrl = window.location.origin;
-    const eventSource = new EventSource(`${baseUrl}/api/notifications/stream`);
-
-    eventSource.addEventListener("notification", () => {
-      // Invalidate queries to refresh data
-      void queryClient.invalidateQueries({ queryKey: ["notifications"] });
-    });
-
-    eventSource.onerror = () => {
-      // EventSource will auto-reconnect
-    };
-
-    return () => {
-      eventSource.close();
-    };
-  }, [queryClient]);
 
   // Close panel when clicking outside
   useEffect(() => {

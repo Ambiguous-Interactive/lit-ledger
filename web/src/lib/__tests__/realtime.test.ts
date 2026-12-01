@@ -1,3 +1,4 @@
+import { setAuthToken } from "@/lib/auth-token";
 /**
  * Tests for the singleton RealtimeManager. Each test resets the manager and
  * stubs `EventSource` with a controllable mock so we can drive open/error
@@ -128,6 +129,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal("EventSource", MockEventSourceCtor);
   realtimeManager.__resetForTests();
+  setAuthToken("initial-test-session");
   consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
@@ -386,6 +388,32 @@ describe("RealtimeManager status transitions + reconnect", () => {
     expect(seen).toEqual(["closed", "connecting", "open"]);
   });
 
+  it("reports recovery when subscriptions or credentials replace an open stream", () => {
+    const seen: string[] = [];
+    realtimeManager.onStatusChange((status) => seen.push(status));
+    realtimeManager.subscribe(["loans"], () => {});
+    lastEs().fireOpen();
+
+    const unsubscribe = realtimeManager.subscribe(["books"], () => {});
+    lastEs().fireOpen();
+    unsubscribe();
+    lastEs().fireOpen();
+    setAuthToken("renewed-test-session");
+    lastEs().fireOpen();
+
+    expect(seen).toEqual([
+      "closed",
+      "connecting",
+      "open",
+      "reconnecting",
+      "open",
+      "reconnecting",
+      "open",
+      "reconnecting",
+      "open",
+    ]);
+  });
+
   it("on error, transitions to reconnecting and follows the backoff schedule", () => {
     realtimeManager.subscribe([], () => {});
     lastEs().fireOpen();
@@ -518,22 +546,27 @@ describe("RealtimeManager narrowing on unsubscribe", () => {
   });
 });
 
-describe("RealtimeManager auth / cookies", () => {
-  it("constructs EventSource with withCredentials: true", () => {
-    // Spy on the constructor by wrapping the existing mock.
-    const observed: Array<{ url: string; init: EventSourceInit | undefined }> =
-      [];
-    class CredsMock extends MockEventSourceCtor {
-      constructor(url: string | URL, init?: EventSourceInit) {
-        observed.push({ url: url.toString(), init });
-        super(url);
-      }
-    }
-    vi.stubGlobal("EventSource", CredsMock);
+describe("RealtimeManager session lifecycle", () => {
+  it("waits for credentials, replaces the stream on rotation, and stops on logout", () => {
+    setAuthToken(null);
+    const handler = vi.fn();
+    realtimeManager.subscribe(["loans"], handler);
+    expect(mockEventSources).toHaveLength(0);
 
-    realtimeManager.subscribe([], () => {});
-    expect(observed).toHaveLength(1);
-    expect(observed[0].init).toEqual({ withCredentials: true });
+    setAuthToken("first-test-session");
+    const first = lastEs();
+    first.fireOpen();
+    setAuthToken("renewed-test-session");
+    const second = lastEs();
+    expect(second).not.toBe(first);
+    expect(first.closed).toBe(true);
+
+    second.fireError();
+    setAuthToken(null);
+    vi.runOnlyPendingTimers();
+    expect(second.closed).toBe(true);
+    expect(mockEventSources).toHaveLength(2);
+    expect(realtimeManager.getStatus()).toBe("closed");
   });
 });
 

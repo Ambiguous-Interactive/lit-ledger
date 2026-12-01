@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   clearStoredSession,
+  readSessionAfterStorageEvent,
   readStoredSession,
   SESSION_STORAGE_KEY,
   writeStoredSession,
@@ -69,6 +70,29 @@ describe("session-storage", () => {
       JSON.stringify({ token: "tok", expiresAt: 123, absoluteExpiresAt: null }),
     );
     expect(readStoredSession()).toEqual({ token: "tok" });
+  });
+
+  it("keeps the in-memory replacement when the old stored token is still readable", () => {
+    writeStoredSession({ token: "previous" });
+    const setItem = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw new DOMException("Storage is full", "QuotaExceededError");
+      });
+
+    writeStoredSession({ token: "new-in-memory" });
+    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toContain("previous");
+    expect(readStoredSession()).toEqual({ token: "new-in-memory" });
+
+    setItem.mockRestore();
+    localStorage.setItem(
+      SESSION_STORAGE_KEY,
+      JSON.stringify({ token: "from-another-tab" }),
+    );
+    expect(readSessionAfterStorageEvent()).toEqual({
+      token: "from-another-tab",
+    });
+    expect(readStoredSession()).toEqual({ token: "from-another-tab" });
   });
 
   it("falls back to an in-memory store when localStorage.setItem throws", () => {

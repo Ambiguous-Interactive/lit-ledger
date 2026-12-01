@@ -103,6 +103,8 @@ import {
   setHeader,
 } from "./headers";
 
+import { fetchSessionRead } from "./session-read";
+
 const BASE_URL = "/api";
 
 function buildQueryString(
@@ -123,11 +125,28 @@ export async function fetchApi<T>(
   endpoint: string,
   options?: RequestInit,
 ): Promise<T> {
-  const response = await fetchApiResponse(endpoint, options);
+  const response = await fetchApiResponse(
+    endpoint,
+    options,
+    sessionReadTransport(options),
+  );
   if (response.status === 204) {
     return undefined as T;
   }
   return response.json() as Promise<T>;
+}
+
+function sessionReadTransport(options?: RequestInit): typeof fetch | undefined {
+  const method = options?.method?.toUpperCase() ?? "GET";
+  const headers = new Headers(options?.headers);
+  if (
+    (method === "GET" || method === "HEAD") &&
+    getAuthToken() &&
+    !headers.has("Authorization")
+  ) {
+    return fetchSessionRead;
+  }
+  return undefined;
 }
 
 /**
@@ -144,8 +163,14 @@ export async function fetchApi<T>(
 export async function fetchApiResponse(
   endpoint: string,
   options?: RequestInit,
+  requestFetch?: typeof fetch,
 ): Promise<Response> {
-  const response = await fetchApiInternal(endpoint, options, false);
+  const response = await fetchApiInternal(
+    endpoint,
+    options,
+    false,
+    requestFetch,
+  );
 
   if (!response.ok) {
     let message = `${response.status} ${response.statusText}`;
@@ -182,6 +207,7 @@ async function fetchApiInternal(
   endpoint: string,
   options: RequestInit | undefined,
   isRetry: boolean,
+  requestFetch = fetch,
 ): Promise<Response> {
   const url = `${BASE_URL}${endpoint}`;
   const headers = headersToPlainObject(options?.headers);
@@ -202,12 +228,13 @@ async function fetchApiInternal(
     }
   }
 
-  const response = await fetch(url, {
+  const response = await requestFetch(url, {
     ...options,
     headers,
   });
 
   if (response.status === 401 && !isRetry && !callerSuppliedAuth) {
+    options?.signal?.throwIfAborted();
     const currentToken = getAuthToken();
     if (currentToken) {
       if (currentToken !== attemptedToken) {
@@ -218,9 +245,11 @@ async function fetchApiInternal(
           endpoint,
           { ...options, headers: retryHeaders },
           true,
+          requestFetch,
         );
       } else {
         const newToken = await refreshAuthTokenOnce();
+        options?.signal?.throwIfAborted();
         if (newToken) {
           // Retry once with the rotated token. Strip any stale Authorization the
           // caller might have on `options.headers` so the fresh token wins.
@@ -231,6 +260,7 @@ async function fetchApiInternal(
             endpoint,
             { ...options, headers: retryHeaders },
             true,
+            requestFetch,
           );
         }
       }
@@ -395,6 +425,7 @@ export function sessionAPIOptions(signal: AbortSignal): ApiClientOptions {
         url.slice(BASE_URL.length),
         { ...init, signal },
         false,
+        sessionReadTransport(init),
       );
     },
   };
