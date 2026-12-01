@@ -10,6 +10,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Instance administrators can find failed EPUB malware scans in the audit log. Repeated failures for the same validated transfer share one record.
+
 - Reading devices shows a newest-first URL for KOReader's **Sync catalog** option so incremental downloads can find newly published EPUBs.
 
 - OPDS readers can open embedded JPEG and PNG covers for newly published local EPUBs from the catalog, search results, or collections. Cover media type names are case-insensitive. The cover uses the same reading-device credential as the ebook.

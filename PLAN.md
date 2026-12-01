@@ -106,8 +106,6 @@ orders delivery across curation, invitations, intake, and reader access.
 
 - [ ] Add SQLite and Postgres migrations for upload, asset, and variant
       resources as Phase 7 and Phase 8 schemas are introduced.
-- [ ] Extend upload staging audit trails to asset scan and publication when
-      those mutation surfaces land.
 
 ### Design system migration (Phases 6.5 and 6.6)
 

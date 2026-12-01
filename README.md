@@ -184,11 +184,22 @@ template. See the [OPDS setup guide](docs/opds.md).
 
 An unavailable scanner leaves the upload queued for retry. A detection rejects
 the upload and the regular private cleanup removes its bytes. Leaving the
-socket unset pauses scanning and preserves existing verdicts. Edition review
-remains required. Compare catalog editions with `GET /api/books/{id}`, then
-save an existing EPUB edition or choose a distinct edition for that book
-through `PUT /api/upload-session-review`. The upload status returns the saved
-choice while the EPUB remains private. Send the displayed choice to
+socket unset pauses scanning and preserves existing verdicts.
+
+Instance administrators can query `GET /api/audit/events?eventType=upload.scan_failed&libraryId=<id>`
+with their bearer session to find staged uploads whose scan failed. The first
+failure for each validated transfer is recorded. Scheduled retries of the same
+transfer share that audit record. To trace what happened next, match the library
+(`libraryId`), upload ID (`targetId`), and uploader. Scan events
+(`upload.scan_failed`, `upload.scan_clean`, and `upload.scan_infected`)
+identify the uploader in `targetUserId`. The `upload.published` event
+identifies the uploader in `actorUserId`.
+
+Edition review remains required. Compare catalog editions with
+`GET /api/books/{id}`, then save an existing EPUB edition or choose a distinct
+edition for that book through `PUT /api/upload-session-review`. The upload
+status returns the saved choice while the EPUB remains private. Send the choice
+shown in the status to
 `POST /api/upload-session-publication` to publish only that confirmed target.
 Existing clients can use `PUT /api/upload-session-publication` to publish
 the current saved choice. Library readers can see published

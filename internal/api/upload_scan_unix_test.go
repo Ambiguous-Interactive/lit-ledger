@@ -99,6 +99,26 @@ func TestLocalUploadSessionScansWithClamAV(t *testing.T) {
 	expect(session, "uploaded", "scanning")
 	replyClamdEPUB(t, conn, "stream: scanner busy ERROR")
 	expect(session, "uploaded", "failed")
+	adminToken := defaultAuthTokenForTest(t, e)
+	assertScanAudit := func(eventType, outcome, uploadID string) {
+		t.Helper()
+		url := fmt.Sprintf("/api/audit/events?eventType=%s&libraryId=%d&targetUserId=%d", eventType, library.ID, uploader.UserID)
+		rec := doRequestWithHeaders(t, e, http.MethodGet, url, "", bearer(adminToken))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("listing %s audits returned %d: %s", eventType, rec.Code, rec.Body)
+		}
+		var result auditEventAPIResponse
+		parseJSON(t, rec.Body, &result)
+		if result.Meta.Total != 1 || len(result.Data) != 1 {
+			t.Fatalf("expected one %s audit for %s: %+v", eventType, uploadID, result)
+		}
+		event := result.Data[0]
+		if event.Outcome != outcome || event.TargetType != "upload_session" || event.TargetID != uploadID ||
+			event.ActorUserID != nil || event.ActorSessionID != nil || len(event.Metadata) != 0 {
+			t.Fatalf("unexpected %s audit: %+v", eventType, event)
+		}
+	}
+	assertScanAudit("upload.scan_failed", models.AuditOutcomeFailure, retryID)
 	stage(retryID, http.StatusOK, "")
 	if rec := doRequestWithHeaders(t, e, http.MethodGet, session, "", bearer(reader.Token)); rec.Code != http.StatusNotFound {
 		t.Fatalf("reader accessed private scan status: %d, %s", rec.Code, rec.Body)
@@ -137,6 +157,9 @@ func TestLocalUploadSessionScansWithClamAV(t *testing.T) {
 	expect(session, "uploaded", "scanning")
 	replyClamdEPUB(t, conn, "stream: OK")
 	expect(session, "uploaded", "clean")
+	assertScanAudit("upload.scan_clean", models.AuditOutcomeSuccess, retryID)
+	assertScanAudit("upload.scan_failed", models.AuditOutcomeFailure, retryID)
+	assertScanAudit("upload.scan_infected", models.AuditOutcomeSuccess, infectedID)
 	replyClamdEPUB(t, receiveClamdEPUB(t, listener, content), "stream: OK")
 	expect(interrupted, "uploaded", "clean")
 	if _, err := os.Stat(infectedPath); !os.IsNotExist(err) {

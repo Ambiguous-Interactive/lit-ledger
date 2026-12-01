@@ -4,11 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 
 	"github.com/wallstop/lit-ledger/internal/models"
 )
 
-const uploadNeedsScan = `status = 'uploaded' AND epub_title <> '' AND purge_requested_at IS NULL`
+const (
+	uploadNeedsScan       = `status = 'uploaded' AND epub_title <> '' AND purge_requested_at IS NULL`
+	uploadScanFailedEvent = "upload.scan_failed"
+)
 
 // ScanKeys returns a page of format-checked uploads awaiting a scan. Scheduled
 // passes can also include failed and interrupted scans.
@@ -33,7 +37,9 @@ func (r *UploadSessionRepository) StartScan(ctx context.Context, key string, ret
 // FinishScan stores a verdict while the upload still has its write grant.
 // Content mismatches restore the original reservation for a same-ID transfer.
 func (r *UploadSessionRepository) FinishScan(ctx context.Context, key string, verdict models.UploadScanStatus, mismatch bool) error {
-	status, validationError, event := models.UploadUploaded, models.UploadValidationError(""), ""
+	status, validationError := models.UploadUploaded, models.UploadValidationError("")
+	var event string
+	outcome := models.AuditOutcomeSuccess
 	switch {
 	case mismatch:
 		status, verdict, validationError, event = models.UploadUploading, "", models.UploadContentMismatch, "upload.content_mismatch"
@@ -41,7 +47,9 @@ func (r *UploadSessionRepository) FinishScan(ctx context.Context, key string, ve
 		event = "upload.scan_clean"
 	case verdict == models.UploadScanInfected:
 		status, event = models.UploadRejected, "upload.scan_infected"
-	case verdict != models.UploadScanFailed:
+	case verdict == models.UploadScanFailed:
+		event, outcome = uploadScanFailedEvent, models.AuditOutcomeFailure
+	default:
 		return errors.New("invalid upload scan verdict")
 	}
 	keepMetadata := status == models.UploadUploaded
@@ -64,13 +72,34 @@ func (r *UploadSessionRepository) FinishScan(ctx context.Context, key string, ve
 		if err != nil {
 			return nil, uploadSessionError(err)
 		}
-		if event != "" {
-			_, err = r.audit.RecordTx(ctx, tx, &models.AuditEvent{
-				OccurredAt: now, LibraryID: &libraryID, TargetType: "upload_session", TargetID: id,
-				EventType: event, Outcome: "success", TargetUserID: &uploaderID,
-			})
+		if verdict == models.UploadScanFailed {
+			recorded, err := r.recordedScanFailure(ctx, tx, libraryID, uploaderID, id)
+			if err != nil || recorded {
+				return nil, err
+			}
 		}
+		_, err = r.audit.RecordTx(ctx, tx, &models.AuditEvent{
+			OccurredAt: now, LibraryID: &libraryID, TargetType: "upload_session", TargetID: id,
+			EventType: event, Outcome: outcome, TargetUserID: &uploaderID,
+		})
 		return nil, err
 	})
 	return err
+}
+
+// recordedScanFailure keeps scheduled retries of the same validated transfer
+// from flooding the append-only audit log.
+func (r *UploadSessionRepository) recordedScanFailure(ctx context.Context, tx *sql.Tx, libraryID, uploaderID int64, id string) (bool, error) {
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT event_type FROM audit_events
+		WHERE target_type = 'upload_session' AND target_id = ? AND library_id = ? AND target_user_id = ?
+		    AND event_type IN (?, ?)
+		ORDER BY id DESC LIMIT 1`)
+	var lastEvent string
+	//#nosec G701 -- fixed, dialect-rewritten SQL with bound values
+	err := tx.QueryRowContext(ctx, query, id, libraryID, uploaderID, uploadEPUBValidatedEvent, uploadScanFailedEvent).Scan(&lastEvent)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("checking prior scan failure: %w", err)
+	}
+	return lastEvent == uploadScanFailedEvent, nil
 }

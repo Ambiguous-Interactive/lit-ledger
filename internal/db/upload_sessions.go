@@ -42,8 +42,9 @@ const (
 	uploadOwnerDeleted = `EXISTS (
 		SELECT 1 FROM users u WHERE u.id = upload_sessions.uploader_user_id AND u.status = 'deleted'
 	)`
-	uploadNeedsValidation  = `status = 'uploaded' AND epub_title = '' AND purge_requested_at IS NULL`
-	uploadCleanupBatchSize = 64
+	uploadEPUBValidatedEvent = "upload.epub_validated"
+	uploadNeedsValidation    = `status = 'uploaded' AND epub_title = '' AND purge_requested_at IS NULL`
+	uploadCleanupBatchSize   = 64
 )
 
 // ErrUploadCapacity means the library has no remaining staging reservations.
@@ -208,7 +209,7 @@ func (r *UploadSessionRepository) GetPendingValidation(ctx context.Context, key 
 // FinishValidation records the private result only while the session remains eligible.
 func (r *UploadSessionRepository) FinishValidation(ctx context.Context, key string, metadata models.UploadEPUBMetadata, validationError models.UploadValidationError) error {
 	_, err := r.withTx(ctx, func(tx *sql.Tx) (*models.UploadSession, error) {
-		status, event := models.UploadUploaded, "upload.epub_validated"
+		status, event := models.UploadUploaded, uploadEPUBValidatedEvent
 		switch validationError {
 		case models.UploadInvalidEPUB:
 			status, event = models.UploadRejected, "upload.epub_invalid"

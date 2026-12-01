@@ -141,7 +141,52 @@ func TestUploadSessionRepositoryContract(t *testing.T) {
 				t.Fatalf("claiming or resuming scan: session=%+v, error=%v", scanning, err)
 			}
 		}
+		// Validate both transfers before the first failure to exercise uploader scoping.
+		sameIDUpload := mainUpload
+		sameIDUpload.StorageKey = "staging/other-uploader"
+		if _, err := repo.Reserve(ctx, probe, sameIDUpload); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.MarkUploaded(ctx, probe, sameIDUpload.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.FinishValidation(ctx, sameIDUpload.StorageKey, title, ""); err != nil {
+			t.Fatal(err)
+		}
+		assertFailedScanAudits := func(uploader UploadOwner, want int) {
+			t.Helper()
+			events, count, err := NewAuditEventRepository(database).List(ctx, AuditEventListFilter{
+				EventType: "upload.scan_failed", TargetUserID: uploader.UserID, LibraryID: uploader.LibraryID,
+			})
+			if err != nil || count != want || len(events) != want {
+				t.Fatalf("expected %d failed-scan audits for uploader %d: %+v, count=%d, error=%v", want, uploader.UserID, events, count, err)
+			}
+		}
+		if database.Dialect().Name() == dialect.NameSQLite {
+			checkScanAuditRollback(t, repo, owner, mainUpload)
+			assertFailedScanAudits(owner, 0)
+		}
 		if err := repo.FinishScan(ctx, mainUpload.StorageKey, models.UploadScanFailed, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.StartScan(ctx, mainUpload.StorageKey, true); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.FinishScan(ctx, mainUpload.StorageKey, models.UploadScanFailed, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.StartScan(ctx, sameIDUpload.StorageKey, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.FinishScan(ctx, sameIDUpload.StorageKey, models.UploadScanFailed, false); err != nil {
+			t.Fatal(err)
+		}
+		assertFailedScanAudits(owner, 1)
+		assertFailedScanAudits(probe, 1)
+		if _, err := repo.Reject(ctx, probe, sameIDUpload.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.MarkDiscarded(ctx, probe, sameIDUpload.ID); err != nil {
 			t.Fatal(err)
 		}
 		for _, retry := range []bool{false, true} {
@@ -180,6 +225,13 @@ func TestUploadSessionRepositoryContract(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := repo.StartScan(ctx, mainUpload.StorageKey, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.FinishScan(ctx, mainUpload.StorageKey, models.UploadScanFailed, false); err != nil {
+			t.Fatal(err)
+		}
+		assertFailedScanAudits(owner, 2)
+		if _, err := repo.StartScan(ctx, mainUpload.StorageKey, true); err != nil {
 			t.Fatal(err)
 		}
 		if err := repo.FinishScan(ctx, mainUpload.StorageKey, models.UploadScanClean, false); err != nil {
@@ -328,6 +380,33 @@ func TestUploadSessionRepositoryContract(t *testing.T) {
 		}
 		checkUploadPublication(t, database, probe, request(101, 12), title, reviewBook)
 	})
+}
+
+func checkScanAuditRollback(t *testing.T, repo *UploadSessionRepository, owner UploadOwner, upload models.UploadSession) {
+	t.Helper()
+	ctx := t.Context()
+	writer := repo.db.Writer()
+	if _, err := writer.ExecContext(ctx, `
+		CREATE TRIGGER fail_scan_audit BEFORE INSERT ON audit_events
+		WHEN NEW.event_type = 'upload.scan_failed'
+		BEGIN SELECT RAISE(ABORT, 'test scan audit failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.FinishScan(ctx, upload.StorageKey, models.UploadScanFailed, false); err == nil ||
+		!strings.Contains(err.Error(), "test scan audit failure") {
+		t.Fatalf("finishing scan with unavailable audit: %v", err)
+	}
+	session, err := repo.Get(ctx, owner, upload.ID)
+	if err != nil || session.Status != models.UploadUploaded || session.ScanStatus != models.UploadScanRunning {
+		t.Fatalf("audit failure did not roll back the verdict: session=%+v, error=%v", session, err)
+	}
+	if _, err := writer.ExecContext(ctx, "DROP TRIGGER fail_scan_audit"); err != nil {
+		t.Fatal(err)
+	}
+	reclaimed, err := repo.StartScan(ctx, upload.StorageKey, true)
+	if err != nil || reclaimed.ScanStatus != models.UploadScanRunning {
+		t.Fatalf("reclaiming the rolled-back scan: session=%+v, error=%v", reclaimed, err)
+	}
 }
 
 func checkUploadPublication(t *testing.T, database *DB, owner UploadOwner, upload models.UploadSession, metadata models.UploadEPUBMetadata, bookID int64) {
