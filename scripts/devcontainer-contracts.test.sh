@@ -8,6 +8,7 @@ source "$SCRIPT_DIR/lib/contract-assertions.sh"
 readonly DEVCONTAINER_JSON=".devcontainer/devcontainer.json"
 readonly DEVCONTAINER_LOCK=".devcontainer/devcontainer-lock.json"
 readonly DEVCONTAINER_DOCKERFILE=".devcontainer/Dockerfile"
+readonly DEVCONTAINER_GITHUB_MCP_INSTALLER=".devcontainer/install-github-mcp.sh"
 readonly DEVCONTAINER_ON_CREATE=".devcontainer/on-create.sh"
 readonly DEVCONTAINER_POST_CREATE=".devcontainer/post-create.sh"
 readonly DEVCONTAINER_POST_START=".devcontainer/post-start.sh"
@@ -2003,6 +2004,7 @@ contract_init "devcontainer contracts"
 contract_assert_file_exists "$DEVCONTAINER_JSON" "devcontainer.json must exist"
 contract_assert_file_exists "$DEVCONTAINER_LOCK" "devcontainer-lock.json must exist"
 contract_assert_file_exists "$DEVCONTAINER_DOCKERFILE" "devcontainer Dockerfile must exist"
+contract_assert_file_exists "$DEVCONTAINER_GITHUB_MCP_INSTALLER" "devcontainer GitHub MCP installer must exist"
 contract_assert_file_exists "$DEVCONTAINER_ON_CREATE" "devcontainer on-create.sh must exist"
 contract_assert_file_exists "$DEVCONTAINER_POST_CREATE" "devcontainer post-create.sh must exist"
 contract_assert_file_exists "$DEVCONTAINER_POST_START" "devcontainer post-start.sh must exist"
@@ -2144,6 +2146,19 @@ assert_devcontainer_node_modules_volume_mount "$DEVCONTAINER_JSON" "package.json
 assert_volume_mounts_use_recursive_repair "$DEVCONTAINER_ON_CREATE" "$DEVCONTAINER_JSON"
 assert_devcontainer_lock_feature_ids_match "$DEVCONTAINER_JSON" "$DEVCONTAINER_LOCK"
 assert_devcontainer_lock_metadata_matches_feature_tags "$DEVCONTAINER_LOCK"
+
+assert_pattern_in_file '^COPY install-github-mcp\.sh /tmp/install-github-mcp\.sh$' \
+	"devcontainer must copy the native GitHub MCP installer into the build" "$DEVCONTAINER_DOCKERFILE"
+assert_pattern_in_file '^RUN bash /tmp/install-github-mcp\.sh( |$)' \
+	"devcontainer must install the native GitHub MCP server at build time" "$DEVCONTAINER_DOCKERFILE"
+assert_pattern_in_file '^\[mcp_servers\.github\]$' \
+	"Codex must register GitHub MCP in the project config" ".codex/config.toml"
+assert_pattern_in_file '^command = "github-mcp-server"$' \
+	"Codex must launch the native GitHub MCP executable" ".codex/config.toml"
+assert_pattern_in_file '^args = \["stdio", "--toolsets", "default,actions"\]$' \
+	"Codex must start GitHub MCP over stdio with GitHub Actions tools available" ".codex/config.toml"
+assert_pattern_in_file '^env_vars = \["GITHUB_PERSONAL_ACCESS_TOKEN"\]$' \
+	"Codex must pass the GitHub MCP token by environment variable name" ".codex/config.toml"
 assert_ai_cli_restart_behavior
 
 contract_finish

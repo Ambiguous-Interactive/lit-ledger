@@ -73,6 +73,9 @@ RUN set -eu; \
 	rmdir "$work_dir"; \
 	node --version && npm --version && corepack --version
 
+COPY install-github-mcp.sh /tmp/install-github-mcp.sh
+RUN bash /tmp/install-github-mcp.sh && rm -f /tmp/install-github-mcp.sh
+
 # Keep user-installed npm CLIs and their configuration outside root-owned
 # system prefixes. Lifecycle scripts reinforce these permissions after named
 # volumes are mounted, but the base directories must also be correct before

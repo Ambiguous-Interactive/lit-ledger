@@ -204,7 +204,7 @@ is_dependabot_contract_path() {
 is_devcontainer_contract_path() {
     local path="$1"
     case "$path" in
-        .devcontainer/*|scripts/devcontainer-contracts.test.sh|scripts/lib/jsonc.mjs|scripts/lib/jsonc.test.mjs)
+        .codex/config.toml|.devcontainer/*|scripts/devcontainer-contracts.test.sh|scripts/lib/jsonc.mjs|scripts/lib/jsonc.test.mjs)
             return 0
             ;;
         *)

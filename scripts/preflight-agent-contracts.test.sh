@@ -1096,6 +1096,13 @@ EOF
 
     git reset --hard HEAD >/dev/null 2>&1
 
+    mkdir -p .codex
+    printf '[mcp_servers.github]\n' > .codex/config.toml
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for Codex MCP config changes"
+    assert_log_contains "$contract_log" "test-devcontainer-contracts" "preflight agent contracts must run devcontainer contracts for Codex MCP config changes"
+    rm .codex/config.toml
+
     echo "# devcontainer Dockerfile update" >> .devcontainer/Dockerfile
     : > "$contract_log"
     run_preflight "preflight agent contracts must pass for .devcontainer Dockerfile changes"

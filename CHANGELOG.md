@@ -10,6 +10,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- The development container installs GitHub's native MCP server and registers it with Codex for trusted Lit Ledger workspaces.
+
 - Instance administrators can find failed EPUB malware scans in the audit log. Repeated failures for the same validated transfer share one record.
 
 - Reading devices shows a newest-first URL for KOReader's **Sync catalog** option so incremental downloads can find newly published EPUBs.

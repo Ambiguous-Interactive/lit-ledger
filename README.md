@@ -324,6 +324,25 @@ The Bookworm base image supplies Python 3.11; this is intentional so the
 container does not inherit the Python Feature's Microsoft-only Pylance
 recommendation, which VSCodium cannot install from Open VSX.
 
+### GitHub MCP in the devcontainer
+
+The devcontainer installs GitHub's native MCP server on amd64 and arm64.
+After rebuilding, open Codex in the trusted workspace and run
+`codex mcp list`. It should show `github` with status `enabled`.
+To confirm repository access, ask Codex to list open pull requests for Lit
+Ledger using the GitHub MCP server. Follow GitHub's sign-in prompt when
+available, or supply `GITHUB_PERSONAL_ACCESS_TOKEN` in the environment
+that launches Codex. Grant the token access to the repository and the
+operations you intend to use.
+
+To install the same binary in an existing devcontainer without rebuilding:
+
+```bash
+bash .devcontainer/install-github-mcp.sh "$HOME/.local/bin"
+```
+
+[GitHub MCP authentication](https://github.com/github/github-mcp-server/blob/v2.1.0/docs/oauth-login.md)
+
 ## Docker app data (named volume)
 
 The `docker/docker-compose.yml` stack stores the lit-ledger app's data (the SQLite database) in the `app-data` Docker named volume, mounted at `/app/data`. Docker seeds the fresh volume from the image's `/app/data` directory, which is owned by the non-root `appuser`, so the volume is writable with no host-permission setup. A `docker compose down` _without_ `-v` preserves it across restarts.
