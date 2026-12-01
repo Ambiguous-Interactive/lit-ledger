@@ -384,6 +384,10 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- On phones, a contact's loan history shows the due date, status, and **Return** button without horizontal scrolling.
+
+- Reopening a contact refreshes its loan history, including returns recorded in another session.
+
 - On phones, Active Loans keeps the contact, due date, status, and **Mark Returned** button visible without horizontal scrolling.
 
 - Active Loans shows the full count and lets librarians page through all active loans. Returning a loan updates the list and refreshes the contact's loan history. The Loans page shows update status until the refreshed count and next return are available. Returning the last loan on a page takes the librarian to the last available page.

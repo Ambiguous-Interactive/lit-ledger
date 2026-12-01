@@ -51,6 +51,11 @@ import {
 } from "@/lib/api";
 import { formatDate, loanTypeBadgeVariant, isLoanActive } from "@/lib/format";
 import type { CreateContactRequest } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+const loanCellClassName = "p-0 @2xl:px-4 @2xl:py-3";
+const compactLoanLabelClassName =
+  "block text-xs text-muted-foreground @2xl:hidden";
 
 function ContactDetailBackAction({ iconOnly = false }: { iconOnly?: boolean }) {
   return (
@@ -145,6 +150,8 @@ function ContactDetail() {
     queryKey: ["contacts", contactId, "loans"],
     queryFn: () => getContactLoans(contactId),
     enabled: !isNaN(contactId),
+    // A different browser can return a loan while this contact is closed.
+    refetchOnMount: "always",
   });
 
   const updateMutation = useMutation({
@@ -399,7 +406,7 @@ function ContactDetail() {
             </Link>
           </div>
         </CardHeader>
-        <CardContent>
+        <CardContent className="@container">
           {loansQuery.isLoading ? (
             <div
               role="status"
@@ -425,37 +432,74 @@ function ContactDetail() {
               compact
             />
           ) : (
-            <Table aria-label="Contact loans" data-testid="contact-loans-table">
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Type</TableHead>
-                  <TableHead>Book Instance ID</TableHead>
-                  <TableHead>Date Out</TableHead>
-                  <TableHead>Expected Return</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
+            // Keep table navigation when the compact layout uses grid rows.
+            <Table
+              role="table"
+              aria-label="Contact loans"
+              data-testid="contact-loans-table"
+              className="block @2xl:table"
+            >
+              <TableHeader role="rowgroup" className="sr-only @2xl:not-sr-only">
+                <TableRow role="row">
+                  <TableHead scope="col">Type</TableHead>
+                  <TableHead scope="col">Book Instance ID</TableHead>
+                  <TableHead scope="col">Date Out</TableHead>
+                  <TableHead scope="col">Expected Return</TableHead>
+                  <TableHead scope="col">Status</TableHead>
+                  <TableHead scope="col" className="text-right">
+                    Actions
+                  </TableHead>
                 </TableRow>
               </TableHeader>
-              <TableBody>
+              <TableBody role="rowgroup" className="block @2xl:table-row-group">
                 {loans.map((loan) => {
                   const active = isLoanActive(loan);
                   const isReturning = returningLoanId === loan.id;
 
                   return (
-                    <TableRow key={loan.id}>
-                      <TableCell>
+                    <TableRow
+                      key={loan.id}
+                      role="row"
+                      className="grid grid-cols-2 items-center gap-x-3 gap-y-2 py-3 @2xl:table-row @2xl:p-0"
+                    >
+                      <TableCell role="cell" className={loanCellClassName}>
                         <Badge variant={loanTypeBadgeVariant(loan.type)}>
                           {loan.type}
                         </Badge>
                       </TableCell>
-                      <TableCell>{loan.bookInstanceId}</TableCell>
-                      <TableCell>{formatDate(loan.dateOut)}</TableCell>
-                      <TableCell>
+                      <TableCell
+                        role="cell"
+                        className={cn(
+                          loanCellClassName,
+                          "text-right @2xl:text-left",
+                        )}
+                      >
+                        <span aria-hidden="true" className="@2xl:hidden">
+                          Copy{" "}
+                        </span>
+                        {loan.bookInstanceId}
+                      </TableCell>
+                      <TableCell role="cell" className={loanCellClassName}>
+                        <span
+                          aria-hidden="true"
+                          className={compactLoanLabelClassName}
+                        >
+                          Date out
+                        </span>
+                        {formatDate(loan.dateOut)}
+                      </TableCell>
+                      <TableCell role="cell" className={loanCellClassName}>
+                        <span
+                          aria-hidden="true"
+                          className={compactLoanLabelClassName}
+                        >
+                          Due
+                        </span>
                         {loan.expectedReturnDate
                           ? formatDate(loan.expectedReturnDate)
                           : "--"}
                       </TableCell>
-                      <TableCell>
+                      <TableCell role="cell" className={loanCellClassName}>
                         {active ? (
                           <Badge className="border-transparent bg-success-bg text-foreground">
                             Active
@@ -464,11 +508,15 @@ function ContactDetail() {
                           <Badge variant="secondary">Returned</Badge>
                         )}
                       </TableCell>
-                      <TableCell className="text-right">
+                      <TableCell
+                        role="cell"
+                        className={cn(loanCellClassName, "text-right")}
+                      >
                         {active && (
                           <Button
                             variant="outline"
                             size="sm"
+                            className="h-11 @2xl:h-8"
                             disabled={isReturning}
                             onClick={() => returnMutation.mutate(loan.id)}
                           >
