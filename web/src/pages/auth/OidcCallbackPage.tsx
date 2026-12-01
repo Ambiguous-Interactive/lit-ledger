@@ -103,7 +103,7 @@ export function OidcCallbackPage() {
           consumeOidcReturnDestination(callbackState) ?? fallbackDestination;
         // applySession itself no-ops its own setState when its provider is
         // unmounted; navigate is a no-op post-unmount too. Both are safe.
-        applySession(payload);
+        await applySession(payload);
         void navigate(destination, { replace: true });
       } catch (caught) {
         const canRetry =

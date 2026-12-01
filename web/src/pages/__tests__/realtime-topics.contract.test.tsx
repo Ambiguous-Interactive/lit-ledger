@@ -17,11 +17,9 @@
  * the topics out of the URL.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { http, HttpResponse } from "msw/http";
 import { type ReactElement } from "react";
 
 import { renderWithProviders, waitFor } from "@/test/test-utils";
-import { server } from "@/test/msw-server";
 import realtimeManager from "@/lib/realtime";
 
 import Dashboard from "@/pages/Dashboard";
@@ -103,102 +101,6 @@ function topicsFromLatestSource(): string[] {
   return (url.searchParams.get("topics")?.split(",") ?? []).sort();
 }
 
-// installPermissivePageHandlers wires MSW handlers that return empty,
-// well-shaped envelopes for every endpoint the migrated pages query at
-// mount time. The intent is "every fetch resolves cleanly" — these
-// tests target the SSE topic set, NOT the data path. Anything not
-// matched here falls through to the default test-utils handlers.
-function installPermissivePageHandlers() {
-  const empty = () =>
-    HttpResponse.json({
-      data: [],
-      meta: { total: 0, limit: 100, offset: 0 },
-    });
-  const counts = (counts: Record<string, number>) =>
-    HttpResponse.json({ data: counts });
-  const status = () =>
-    HttpResponse.json({
-      data: {
-        healthy: true,
-        reasons: [],
-        loans: { available: true },
-        contacts: { available: true },
-        calibre: { available: true },
-        ebookSync: { available: true },
-        deps: [],
-      },
-    });
-  server.use(
-    http.get("/api/books", empty),
-    http.get("/api/books/:id", () =>
-      HttpResponse.json({ data: { id: 1, title: "Test", source: "manual" } }),
-    ),
-    http.get("/api/books/:id/relationships", () =>
-      HttpResponse.json({
-        data: { authorIds: [], tagIds: [], categoryIds: [] },
-      }),
-    ),
-    http.get("/api/books/:id/metadata-sources", empty),
-    http.get("/api/books/:id/recommendations", empty),
-    http.get("/api/books/:id/personal-recommendations", empty),
-    http.get("/api/books/:id/reading-status", () =>
-      HttpResponse.json({ data: null }),
-    ),
-    http.get("/api/books/:id/rating", () => HttpResponse.json({ data: null })),
-    http.get("/api/books/:id/review", () => HttpResponse.json({ data: null })),
-    http.get("/api/books/:id/formats", empty),
-    http.get("/api/loans", empty),
-    http.get("/api/contacts", empty),
-    http.get("/api/categories", empty),
-    http.get("/api/tags", empty),
-    http.get("/api/authors", empty),
-    http.get("/api/sources", empty),
-    http.get("/api/source-connectors", empty),
-    http.get("/api/source-configs", empty),
-    http.get("/api/sync/configs", empty),
-    http.get("/api/sync/events", empty),
-    http.get("/api/calibre/libraries", empty),
-    http.get("/api/calibre/overlap", empty),
-    http.get("/api/recommendations", empty),
-    http.get("/api/recommendations/providers", empty),
-    http.get("/api/import/history", empty),
-    http.get("/api/notifications", empty),
-    http.get("/api/notifications/unread-count", () =>
-      HttpResponse.json({ data: { count: 0 } }),
-    ),
-    http.get("/api/system/status", status),
-    http.get("/api/deps", empty),
-    http.get("/api/config", empty),
-    http.get("/api/config/:key", () => HttpResponse.json({ data: null })),
-    http.get("/api/wizard", () =>
-      HttpResponse.json({ data: { completed: true, currentStep: "complete" } }),
-    ),
-    http.get("/api/llm/status", () =>
-      HttpResponse.json({ data: { healthy: false } }),
-    ),
-    http.get("/api/llm/stats", () => HttpResponse.json({ data: { total: 0 } })),
-    http.get("/api/reading-status/counts", () =>
-      counts({ reading: 0, completed: 0, want_to_read: 0, abandoned: 0 }),
-    ),
-    http.get("/api/books/source-counts", () => counts({ manual: 0 })),
-    http.get("/api/books/media-type-counts", () => counts({ unknown: 0 })),
-    http.get("/api/backup/calibre/status", () =>
-      HttpResponse.json({ data: { lastBackup: null } }),
-    ),
-    http.get("/api/backup/calibre/config", () =>
-      HttpResponse.json({ data: { sourcePath: "", destinationPath: "" } }),
-    ),
-    http.get("/api/backup/calibre/history", empty),
-    http.get("/api/push/subscriptions", empty),
-    http.get("/api/push/devices", empty),
-    http.get("/api/push/vapid-key", () =>
-      HttpResponse.json({ data: { publicKey: "" } }),
-    ),
-    http.get("/api/discover/awards/lists", empty),
-    http.get("/api/llm/embed-all", empty),
-  );
-}
-
 interface PageCase {
   name: string;
   ui: ReactElement;
@@ -262,13 +164,11 @@ describe("page realtime topic contract", () => {
     mockSources.length = 0;
     vi.stubGlobal("EventSource", MockEventSourceCtor);
     realtimeManager.__resetForTests();
-    installPermissivePageHandlers();
   });
 
   afterEach(() => {
     realtimeManager.__resetForTests();
     vi.unstubAllGlobals();
-    server.resetHandlers();
   });
 
   for (const tc of pageCases) {

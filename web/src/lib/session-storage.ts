@@ -5,7 +5,7 @@
  *
  * Design decisions (locked):
  *   - Key: `lit-ledger.session`.
- *   - Value: JSON `{ token, expiresAt?, absoluteExpiresAt? }` — ISO strings
+ *   - Value: JSON `{ token, loginId?, renewing?, expiresAt?, absoluteExpiresAt? }` — ISO strings
  *     copied off the session payload. We do NOT persist the principal; the
  *     AuthProvider re-fetches it via `getAuthMe` on boot for freshness.
  *   - All storage access is wrapped in try/catch. When localStorage is
@@ -22,14 +22,33 @@ export const SESSION_STORAGE_KEY = "lit-ledger.session";
 
 export interface StoredSession {
   token: string;
+  /** The first validated session ID for this browser login, kept across renewals. */
+  loginId?: number;
+  /** The predecessor cannot be used until renewal's result is known. */
+  renewing?: true;
   expiresAt?: string;
   absoluteExpiresAt?: string;
+}
+
+/** Serialize storage transitions independently of network renewal. */
+export async function withSessionStorageLock<T>(run: () => T): Promise<T> {
+  const locks = globalThis.navigator?.locks;
+  return locks ? locks.request("lit-ledger.session-storage", run) : run();
+}
+
+/** A renewed token can replace its predecessor only within the same login. */
+export function sameSessionLogin(a: StoredSession, b: StoredSession): boolean {
+  return (
+    a.token === b.token || (a.loginId !== undefined && a.loginId === b.loginId)
+  );
 }
 
 // In-memory fallback used when localStorage is unavailable or throws. This
 // keeps the session usable for the lifetime of the page even in private mode.
 let memoryFallback: StoredSession | null = null;
 let lastStorageWriteFailed = false;
+// A failed metadata write can leave this exact bearer readable in other tabs.
+let lastSharedToken: string | null = null;
 
 function getStorage(): Storage | null {
   try {
@@ -70,6 +89,14 @@ function parseStoredSession(raw: string | null): StoredSession | null {
     return null;
   }
   const result: StoredSession = { token: candidate.token };
+  if (
+    typeof candidate.loginId === "number" &&
+    Number.isSafeInteger(candidate.loginId) &&
+    candidate.loginId > 0
+  ) {
+    result.loginId = candidate.loginId;
+  }
+  if (candidate.renewing === true) result.renewing = true;
   if (typeof candidate.expiresAt === "string") {
     result.expiresAt = candidate.expiresAt;
   }
@@ -77,6 +104,21 @@ function parseStoredSession(raw: string | null): StoredSession | null {
     result.absoluteExpiresAt = candidate.absoluteExpiresAt;
   }
   return result;
+}
+
+function readSharedSession(storage: Storage): StoredSession | null {
+  const session = parseStoredSession(storage.getItem(SESSION_STORAGE_KEY));
+  lastSharedToken = session?.token ?? null;
+  return session;
+}
+
+function writeSharedSession(
+  storage: Storage | null,
+  session: StoredSession,
+): void {
+  if (!storage) return;
+  storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+  lastSharedToken = session.token;
 }
 
 /** Reads the persisted session, or null when none exists / is corrupt. */
@@ -87,7 +129,7 @@ export function readStoredSession(): StoredSession | null {
     return memoryFallback;
   }
   try {
-    return parseStoredSession(storage.getItem(SESSION_STORAGE_KEY));
+    return readSharedSession(storage);
   } catch {
     return memoryFallback;
   }
@@ -100,24 +142,101 @@ export function readSessionAfterStorageEvent(): StoredSession | null {
   return memoryFallback;
 }
 
-/** Persists the session. Falls back to the in-memory store on failure. */
-export function writeStoredSession(session: StoredSession): void {
-  memoryFallback = session;
+/** Persist a session, or keep it in memory if storage is unavailable. */
+export function writeStoredSession(
+  session: StoredSession,
+  retiredToken?: string,
+): boolean {
   const storage = getStorage();
+  if (storage && retiredToken !== undefined) {
+    try {
+      const persisted = readSharedSession(storage);
+      if (
+        persisted &&
+        (!persisted.renewing ||
+          !sameSessionLogin(persisted, { ...session, token: retiredToken }))
+      ) {
+        return false;
+      }
+    } catch {
+      memoryFallback = session;
+      lastStorageWriteFailed = true;
+      return true;
+    }
+  }
+
+  memoryFallback = session;
   try {
-    storage?.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+    writeSharedSession(storage, session);
     lastStorageWriteFailed = !storage;
   } catch {
     lastStorageWriteFailed = true;
+    if (storage && retiredToken !== undefined) {
+      try {
+        const current = readSharedSession(storage);
+        if (current?.renewing && current.token === retiredToken) {
+          storage.removeItem(SESSION_STORAGE_KEY);
+          lastSharedToken = null;
+        }
+      } catch {
+        // If removal fails, the recorded marker still fences the predecessor.
+      }
+    }
   }
+  return true;
 }
 
-/** Clears the persisted session from both storage and the fallback. */
-export function clearStoredSession(): void {
+/** Fence a shared predecessor before starting a renewal that can retire it. */
+export function markStoredSessionRenewing(session: StoredSession): boolean {
+  let storage = getStorage();
+  const canRenewInMemory =
+    lastStorageWriteFailed && lastSharedToken !== session.token;
+  if (!storage && !canRenewInMemory) return false;
+  let persisted: StoredSession | null = null;
+  try {
+    if (storage) persisted = readSharedSession(storage);
+  } catch {
+    if (!canRenewInMemory) return false;
+    // A login already kept in memory cannot overwrite unreadable storage.
+    storage = null;
+  }
+
+  const persistedTokenMatches = persisted?.token === session.token;
+  if (
+    persisted &&
+    (persistedTokenMatches
+      ? persisted.renewing
+      : !persisted.renewing || !sameSessionLogin(persisted, session))
+  ) {
+    return false;
+  }
+
+  const marked: StoredSession = { ...session, renewing: true };
+  try {
+    writeSharedSession(storage, marked);
+    lastStorageWriteFailed = !storage;
+  } catch {
+    // Other tabs can still see an unmarked predecessor. Leave it valid.
+    if (persistedTokenMatches) return false;
+    lastStorageWriteFailed = true;
+  }
+  memoryFallback = marked;
+  return true;
+}
+
+/** Clear the local session and delete shared storage only if it still matches. */
+export function clearStoredSession(expectedToken?: string): void {
   memoryFallback = null;
   const storage = getStorage();
   try {
-    storage?.removeItem(SESSION_STORAGE_KEY);
+    const persisted =
+      expectedToken !== undefined && storage
+        ? readSharedSession(storage)
+        : null;
+    if (storage && (!persisted || persisted.token === expectedToken)) {
+      storage.removeItem(SESSION_STORAGE_KEY);
+      lastSharedToken = null;
+    }
     lastStorageWriteFailed = !storage;
   } catch {
     lastStorageWriteFailed = true;

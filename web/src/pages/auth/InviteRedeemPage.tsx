@@ -91,7 +91,7 @@ export function InviteRedeemPage() {
       const payload = await redeemInvitation(request);
       // The server has consumed the code, so retain the session even if the
       // reader has opened another invitation while the request was pending.
-      applySession(payload);
+      await applySession(payload);
       if (activeCode.current === code) {
         void navigate(destination, { replace: true });
       }

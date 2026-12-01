@@ -1,4 +1,3 @@
-import { setAuthToken } from "@/lib/auth-token";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "@testing-library/react";
 import { http, HttpResponse } from "msw/http";
@@ -95,7 +94,6 @@ beforeEach(() => {
   mockEventSources.length = 0;
   vi.stubGlobal("EventSource", MockEventSourceCtor);
   realtimeManager.__resetForTests();
-  setAuthToken("realtime-test-session");
 });
 
 afterEach(() => {
@@ -126,8 +124,9 @@ describe("EventTailPanel", () => {
     expect(screen.getByText(/No events received yet/i)).toBeInTheDocument();
   });
 
-  it("renders incoming events newest-first", () => {
+  it("renders incoming events newest-first", async () => {
     renderWithProviders(<EventTailPanel />);
+    await waitFor(() => expect(mockEventSources).not.toHaveLength(0));
     act(() => {
       lastEs().fireOpen();
       lastEs().fireMessage(
@@ -158,8 +157,9 @@ describe("EventTailPanel", () => {
     expect(screen.getByText(/loan:7/i)).toBeInTheDocument();
   });
 
-  it("caps the rendered event list at the configured limit", () => {
+  it("caps the rendered event list at the configured limit", async () => {
     renderWithProviders(<EventTailPanel limit={2} />);
+    await waitFor(() => expect(mockEventSources).not.toHaveLength(0));
     act(() => {
       lastEs().fireOpen();
       for (let i = 0; i < 5; i += 1) {

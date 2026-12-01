@@ -384,6 +384,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Tabs sharing a web login on HTTPS or localhost stay signed in during session renewal. New tabs and downloads wait for the renewed credential, and a queued change stops if the account switches. An expiry check keeps a replacement login that the browser has already stored. Operator exports and dependency controls send the signed-in credential.
+
 - Signed-in web sessions receive live updates again. A loan returned in another session updates open contact and book histories without a reload. Open pages catch up after renewing or reconnecting the stream.
 
 - On phones, a contact's loan history shows the due date, status, and **Return** button without horizontal scrolling.

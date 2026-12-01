@@ -30,6 +30,9 @@ import type {
 } from "@lit-ledger/domain";
 import { headersToPlainObject, setHeader } from "@/lib/headers";
 
+import { getAuthSession } from "@/lib/auth-token";
+import { fetchSessionRequest } from "@/lib/session-request";
+
 export type AuthApiOptions = ApiClientOptions;
 
 export function withBearerHeaders(
@@ -58,12 +61,23 @@ export async function redeemInvitation(
 }
 
 export async function createInvitation(
-  token: string,
   payload: CreateInvitationRequest & { requireOidc?: boolean },
   options: ApiClientOptions = {},
 ): Promise<CreateInvitationPayload> {
   const { requireOidc, ...body } = payload;
-  const requestOptions = withBearerHeaders(token, options);
+  const session = getAuthSession();
+  if (!session) {
+    throw new Error("You must be signed in to create invitations.");
+  }
+  const requestOptions: ApiClientOptions = {
+    ...options,
+    fetch: async (input, init) =>
+      (
+        await fetchSessionRequest(session, input, init ?? {}, {
+          transport: options.fetch,
+        })
+      ).response,
+  };
   if (!requireOidc) {
     const response = await generatedCreateInvitation(body, requestOptions);
     return response.data;

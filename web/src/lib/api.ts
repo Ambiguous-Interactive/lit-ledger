@@ -95,17 +95,13 @@ import type {
   LibraryPayload,
   UpsertLibraryMembershipRequest,
 } from "@lit-ledger/domain";
-import { getAuthToken, refreshAuthTokenOnce } from "./auth-token";
-import {
-  deleteHeader,
-  hasHeader,
-  headersToPlainObject,
-  setHeader,
-} from "./headers";
+import { getAuthSession, refreshAuthTokenOnce } from "./auth-token";
+import { hasHeader, headersToPlainObject, setHeader } from "./headers";
 
-import { fetchSessionRead } from "./session-read";
+import { currentSessionToken, fetchSessionRequest } from "./session-request";
 
 const BASE_URL = "/api";
+const RENEWAL_WAIT_MS = 20_000;
 
 function buildQueryString(
   params?: Record<string, string | number | undefined>,
@@ -125,28 +121,18 @@ export async function fetchApi<T>(
   endpoint: string,
   options?: RequestInit,
 ): Promise<T> {
-  const response = await fetchApiResponse(
-    endpoint,
-    options,
-    sessionReadTransport(options),
-  );
+  const response = await fetchApiResponse(endpoint, options, {
+    boundHeaders: isReadRequest(options),
+  });
   if (response.status === 204) {
     return undefined as T;
   }
   return response.json() as Promise<T>;
 }
 
-function sessionReadTransport(options?: RequestInit): typeof fetch | undefined {
+function isReadRequest(options?: RequestInit): boolean {
   const method = options?.method?.toUpperCase() ?? "GET";
-  const headers = new Headers(options?.headers);
-  if (
-    (method === "GET" || method === "HEAD") &&
-    getAuthToken() &&
-    !headers.has("Authorization")
-  ) {
-    return fetchSessionRead;
-  }
-  return undefined;
+  return method === "GET" || method === "HEAD";
 }
 
 /**
@@ -163,14 +149,9 @@ function sessionReadTransport(options?: RequestInit): typeof fetch | undefined {
 export async function fetchApiResponse(
   endpoint: string,
   options?: RequestInit,
-  requestFetch?: typeof fetch,
+  transportOptions?: { boundHeaders?: boolean },
 ): Promise<Response> {
-  const response = await fetchApiInternal(
-    endpoint,
-    options,
-    false,
-    requestFetch,
-  );
+  const response = await fetchApiRaw(endpoint, options, transportOptions);
 
   if (!response.ok) {
     let message = `${response.status} ${response.statusText}`;
@@ -188,26 +169,40 @@ export async function fetchApiResponse(
   return response;
 }
 
-/**
- * Core data fetch with the bearer-session interceptor.
- *
- * Before fetch: if the caller did not pass an `Authorization` header and a
- * token is currently set, inject `Authorization: Bearer <token>`.
- *
- * After fetch: on a 401 that is NOT already a retry and where a token is set,
- * single-flight a refresh via `refreshAuthTokenOnce()`. A new token retries the
- * request exactly once; a null result (refresh failed → already logged out)
- * lets the original 401 surface. The `isRetry` flag bounds recursion to one
- * extra attempt and prevents an infinite refresh loop.
- *
- * Only legacy `fetchApi` data calls are wrapped — auth calls go through the
- * generated client / auth-api and must never be intercepted.
- */
-async function fetchApiInternal(
+// Let a caller return its original 401 while a shared renewal remains pending.
+function waitForAuthRefresh(signal?: AbortSignal): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+    };
+    const cancel = () => {
+      cleanup();
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve(false);
+    }, RENEWAL_WAIT_MS);
+    signal?.addEventListener("abort", cancel);
+    void refreshAuthTokenOnce().then(
+      () => {
+        cleanup();
+        resolve(true);
+      },
+      (error: unknown) => {
+        cleanup();
+        reject(error);
+      },
+    );
+  });
+}
+
+/** Send a data request with same-login renewal and leave response handling to the caller. */
+export async function fetchApiRaw(
   endpoint: string,
-  options: RequestInit | undefined,
-  isRetry: boolean,
-  requestFetch = fetch,
+  options?: RequestInit,
+  transportOptions?: { boundHeaders?: boolean },
 ): Promise<Response> {
   const url = `${BASE_URL}${endpoint}`;
   const headers = headersToPlainObject(options?.headers);
@@ -219,57 +214,32 @@ async function fetchApiInternal(
     setHeader(headers, "Content-Type", "application/json");
   }
 
-  const callerSuppliedAuth = hasHeader(headers, "Authorization");
-  let attemptedToken: string | null = null;
-  if (!callerSuppliedAuth) {
-    attemptedToken = getAuthToken();
-    if (attemptedToken) {
-      setHeader(headers, "Authorization", `Bearer ${attemptedToken}`);
-    }
+  const init = { ...options, headers };
+  const session = hasHeader(headers, "Authorization") ? null : getAuthSession();
+  if (!session) return fetch(url, init);
+
+  const { token, response } = await fetchSessionRequest(
+    session,
+    url,
+    init,
+    transportOptions,
+  );
+  if (response.status !== 401) return response;
+
+  init.signal?.throwIfAborted();
+  const current = currentSessionToken(session);
+  if (
+    current === token &&
+    !(await waitForAuthRefresh(init.signal ?? undefined))
+  ) {
+    return response;
   }
+  init.signal?.throwIfAborted();
 
-  const response = await requestFetch(url, {
-    ...options,
-    headers,
-  });
-
-  if (response.status === 401 && !isRetry && !callerSuppliedAuth) {
-    options?.signal?.throwIfAborted();
-    const currentToken = getAuthToken();
-    if (currentToken) {
-      if (currentToken !== attemptedToken) {
-        const retryHeaders = headersToPlainObject(options?.headers);
-        deleteHeader(retryHeaders, "Authorization");
-        setHeader(retryHeaders, "Authorization", `Bearer ${currentToken}`);
-        return fetchApiInternal(
-          endpoint,
-          { ...options, headers: retryHeaders },
-          true,
-          requestFetch,
-        );
-      } else {
-        const newToken = await refreshAuthTokenOnce();
-        options?.signal?.throwIfAborted();
-        if (newToken) {
-          // Retry once with the rotated token. Strip any stale Authorization the
-          // caller might have on `options.headers` so the fresh token wins.
-          const retryHeaders = headersToPlainObject(options?.headers);
-          deleteHeader(retryHeaders, "Authorization");
-          setHeader(retryHeaders, "Authorization", `Bearer ${newToken}`);
-          return fetchApiInternal(
-            endpoint,
-            { ...options, headers: retryHeaders },
-            true,
-            requestFetch,
-          );
-        }
-      }
-    }
-    // Refresh failed — the handler already tore down the session. Fall through
-    // and surface the original 401 to the caller.
-  }
-
-  return response;
+  const renewed = currentSessionToken(session);
+  if (!renewed || renewed === token) return response;
+  return (await fetchSessionRequest(session, url, init, transportOptions))
+    .response;
 }
 
 // Libraries and memberships
@@ -421,11 +391,12 @@ export function sessionAPIOptions(signal: AbortSignal): ApiClientOptions {
         throw new Error("Expected a same-origin API route");
       }
       signal.throwIfAborted();
-      return fetchApiInternal(
+      return fetchApiRaw(
         url.slice(BASE_URL.length),
         { ...init, signal },
-        false,
-        sessionReadTransport(init),
+        {
+          boundHeaders: isReadRequest(init),
+        },
       );
     },
   };
@@ -794,8 +765,8 @@ async function postDepLifecycle(
   id: string,
   segment: "ensure" | "restart",
 ): Promise<EnsureResponse> {
-  const response = await fetch(
-    `${BASE_URL}/deps/${encodeURIComponent(id)}/${segment}`,
+  const response = await fetchApiRaw(
+    `/deps/${encodeURIComponent(id)}/${segment}`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },

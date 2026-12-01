@@ -152,8 +152,8 @@ describe("auth-context", () => {
       expect(result.current.status).toBe("unauthenticated");
     });
 
-    act(() => {
-      result.current.applySession({
+    await act(async () => {
+      await result.current.applySession({
         ...testPrincipal,
         sessionToken: "granted-token",
       });
@@ -166,6 +166,72 @@ describe("auth-context", () => {
     expect(getAuthToken()).toBe("granted-token");
     expect(readStoredSession()?.token).toBe("granted-token");
   });
+
+  it("clears the previous login's cached data when replacing its session", async () => {
+    writeStoredSession({ token: "first-login" });
+    const queryClient = new QueryClient();
+    const { result } = renderHook(() => useAuth(), {
+      wrapper: makeWrapper(queryClient),
+    });
+
+    await waitFor(() => expect(result.current.status).toBe("authenticated"));
+    const firstScope = result.current.authorizationScope;
+    queryClient.setQueryData(["private-catalog"], ["previous account's book"]);
+
+    await act(async () => {
+      await result.current.applySession({
+        ...testPrincipal,
+        session: {
+          ...testPrincipal.session,
+          id: testPrincipal.session.id + 1,
+          userId: testPrincipal.user.id + 1,
+        },
+        user: { ...testPrincipal.user, id: testPrincipal.user.id + 1 },
+        sessionToken: "replacement-login",
+      });
+    });
+
+    expect(firstScope?.signal.aborted).toBe(true);
+    expect(result.current.principal?.user.id).toBe(testPrincipal.user.id + 1);
+    expect(queryClient.getQueryData(["private-catalog"])).toBeUndefined();
+  });
+
+  it.each([false, true])(
+    "isolates renewal cache according to whether grants changed (%s)",
+    async (changed) => {
+      writeStoredSession({ token: "initial-token" });
+      server.use(
+        http.post("/api/auth/session/refresh", () =>
+          HttpResponse.json({
+            data: {
+              ...testPrincipal,
+              instanceAdmin: changed
+                ? !testPrincipal.instanceAdmin
+                : testPrincipal.instanceAdmin,
+              sessionToken: "successor-token",
+            },
+          }),
+        ),
+      );
+      const queryClient = new QueryClient();
+      const { result } = renderHook(() => useAuth(), {
+        wrapper: makeWrapper(queryClient),
+      });
+
+      await waitFor(() => expect(result.current.status).toBe("authenticated"));
+      const firstScope = result.current.authorizationScope;
+      queryClient.setQueryData(["private-catalog"], "retained permissions");
+
+      await act(async () => {
+        await expect(refreshAuthTokenOnce()).resolves.toBe("successor-token");
+      });
+
+      expect(firstScope?.signal.aborted).toBe(changed);
+      expect(queryClient.getQueryData(["private-catalog"])).toBe(
+        changed ? undefined : "retained permissions",
+      );
+    },
+  );
 
   it("logout tears down the session, clears storage, and clears the query cache", async () => {
     writeStoredSession({ token: "live-token" });
@@ -726,7 +792,10 @@ describe("auth-context", () => {
       expect(resolveT1Refresh).not.toBeNull();
     });
 
-    const t2 = { token: "refresh-success-T2" };
+    const t2 = {
+      token: "refresh-success-T2",
+      loginId: testPrincipal.session.id,
+    };
     act(() => {
       localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(t2));
       window.dispatchEvent(
@@ -806,52 +875,333 @@ describe("auth-context", () => {
     expect(getAuthToken()).toBeNull();
   });
 
-  it("preserves shared storage when refresh fails transiently", async () => {
-    writeStoredSession({ token: "refresh-transient-token" });
-    let refreshCalls = 0;
-    server.use(
-      http.post("/api/auth/session/refresh", () => {
-        refreshCalls += 1;
-        if (refreshCalls === 1) {
-          return HttpResponse.json(
-            { error: { code: 503, message: "unavailable" } },
-            { status: 503 },
-          );
-        }
-        return HttpResponse.json(
-          item({ ...testPrincipal, sessionToken: "recovered-token" }),
-        );
-      }),
+  it("retries renewal after storage recovers without a focus event", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    writeStoredSession({ token: "steady", loginId: testPrincipal.session.id });
+    const renew = vi.fn(() =>
+      HttpResponse.json(item({ ...testPrincipal, sessionToken: "renewed" })),
     );
-
-    const queryClient = new QueryClient();
+    server.use(http.post("/api/auth/session/refresh", renew));
     const { result } = renderHook(() => useAuth(), {
-      wrapper: makeWrapper(queryClient),
+      wrapper: makeWrapper(new QueryClient()),
     });
+    await vi.waitFor(() => expect(result.current.status).toBe("authenticated"));
 
-    await waitFor(() => {
-      expect(result.current.status).toBe("authenticated");
-    });
-
-    await expect(refreshAuthTokenOnce()).resolves.toBeNull();
-
-    await waitFor(() => {
-      expect(result.current.status).toBe("unauthenticated");
-    });
-    expect(readStoredSession()?.token).toBe("refresh-transient-token");
-    expect(getAuthToken()).toBeNull();
+    const blocked = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw new DOMException("Storage is full", "QuotaExceededError");
+      });
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(blocked).toHaveBeenCalledTimes(1);
+      expect(renew).not.toHaveBeenCalled();
+      expect(readStoredSession()).toMatchObject({ token: "steady" });
+      expect(getAuthToken()).toBe("steady");
+    } finally {
+      blocked.mockRestore();
+    }
 
     await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    await vi.waitFor(() => expect(result.current.token).toBe("renewed"));
+    expect(renew).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops retrying at sliding expiry while storage is still unwritable", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const startedAt = Date.now();
+    const stored = {
+      token: "expiring",
+      loginId: testPrincipal.session.id,
+      expiresAt: new Date(startedAt + 12_000).toISOString(),
+      absoluteExpiresAt: new Date(startedAt + 120_000).toISOString(),
+    };
+    writeStoredSession(stored);
+    const renew = vi.fn(() => HttpResponse.error());
+    server.use(http.post("/api/auth/session/refresh", renew));
+    const { result } = renderHook(() => useAuth(), {
+      wrapper: makeWrapper(new QueryClient()),
+    });
+    await vi.waitFor(() => expect(result.current.status).toBe("authenticated"));
+
+    const blocked = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw new DOMException("Storage is full", "QuotaExceededError");
+      });
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_000);
+      });
+      expect(result.current.status).toBe("unauthenticated");
+      expect(getAuthToken()).toBeNull();
+      expect(blocked).toHaveBeenCalledTimes(2);
+      expect(renew).not.toHaveBeenCalled();
+      expect(readStoredSession()).toEqual(stored);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(blocked).toHaveBeenCalledTimes(2);
+      expect(renew).not.toHaveBeenCalled();
+      expect(readStoredSession()).toEqual(stored);
+    } finally {
+      blocked.mockRestore();
+    }
+  });
+
+  it("keeps a replacement login when the previous one expires before its storage event", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const startedAt = Date.now();
+    const previous = {
+      token: "previous-login",
+      loginId: 1,
+      expiresAt: new Date(startedAt + 120_000).toISOString(),
+      absoluteExpiresAt: new Date(startedAt + 120_000).toISOString(),
+    };
+    const replacement = {
+      token: "replacement-login",
+      loginId: 2,
+      expiresAt: new Date(startedAt + 300_000).toISOString(),
+      absoluteExpiresAt: new Date(startedAt + 600_000).toISOString(),
+    };
+    writeStoredSession(previous);
+    const { result } = renderHook(() => useAuth(), {
+      wrapper: makeWrapper(new QueryClient()),
+    });
+    await waitFor(() => expect(result.current.status).toBe("authenticated"));
+    const scope = result.current.authorizationScope;
+
+    await act(async () => {
+      // Browser storage can already contain the new login when focus fires.
+      // Its storage event has not been delivered to this tab.
+      localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(replacement));
+      vi.setSystemTime(startedAt + 120_001);
       window.dispatchEvent(new Event("focus"));
     });
 
-    await waitFor(() => {
-      expect(result.current.status).toBe("authenticated");
+    expect(result.current.status).toBe("authenticated");
+    expect(scope?.signal.aborted).toBe(false);
+    expect(readStoredSession()).toEqual(replacement);
+
+    await act(async () => {
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: SESSION_STORAGE_KEY,
+          newValue: JSON.stringify(replacement),
+        }),
+      );
     });
-    expect(result.current.token).toBe("recovered-token");
-    expect(readStoredSession()?.token).toBe("recovered-token");
-    expect(getAuthToken()).toBe("recovered-token");
+    await waitFor(() => expect(result.current.token).toBe(replacement.token));
+    expect(result.current.status).toBe("authenticated");
+    expect(scope?.signal.aborted).toBe(true);
   });
+
+  it("skips a renewal admitted after the credential's sliding expiry", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const startedAt = Date.now();
+    const stored = {
+      token: "expires-while-queued",
+      loginId: testPrincipal.session.id,
+      expiresAt: new Date(startedAt + 30_000).toISOString(),
+      absoluteExpiresAt: new Date(startedAt + 120_000).toISOString(),
+    };
+    writeStoredSession(stored);
+    const renew = vi.fn(() => HttpResponse.error());
+    server.use(http.post("/api/auth/session/refresh", renew));
+    const { result } = renderHook(() => useAuth(), {
+      wrapper: makeWrapper(new QueryClient()),
+    });
+    await vi.waitFor(() => expect(result.current.status).toBe("authenticated"));
+
+    let grantLock = () => {};
+    const waitForStorage = new Promise<void>((resolve) => {
+      grantLock = resolve;
+    });
+    let onQueue = () => {};
+    const queued = new Promise<void>((resolve) => {
+      onQueue = resolve;
+    });
+    vi.stubGlobal("navigator", {
+      locks: {
+        request: async (
+          name: string,
+          options: LockOptions | (() => unknown),
+          run?: () => unknown,
+        ) => {
+          if (
+            name === "lit-ledger.session-storage" &&
+            typeof options === "function"
+          ) {
+            onQueue();
+            await waitForStorage;
+            return options();
+          }
+          return run?.();
+        },
+      },
+    });
+    const writes = vi.spyOn(Storage.prototype, "setItem");
+    try {
+      await act(async () => {
+        vi.setSystemTime(startedAt + 29_999);
+        const renewal = refreshAuthTokenOnce();
+        await queued;
+        vi.setSystemTime(startedAt + 30_001);
+        grantLock();
+        await expect(renewal).resolves.toBeNull();
+      });
+      expect(result.current.status).toBe("unauthenticated");
+      expect(getAuthToken()).toBeNull();
+      expect(writes).not.toHaveBeenCalled();
+      expect(renew).not.toHaveBeenCalled();
+      expect(readStoredSession()).toEqual(stored);
+    } finally {
+      grantLock();
+      writes.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    { code: 503, message: "session renewal did not start" },
+    { code: 429, message: "too many requests" },
+  ])(
+    "preserves shared storage after a known $code renewal rejection",
+    async ({ code, message }) => {
+      writeStoredSession({ token: "refresh-transient-token" });
+      let refreshCalls = 0;
+      server.use(
+        http.post("/api/auth/session/refresh", () => {
+          refreshCalls += 1;
+          if (refreshCalls === 1) {
+            return HttpResponse.json(
+              { error: { code, message } },
+              { status: code },
+            );
+          }
+          return HttpResponse.json(
+            item({ ...testPrincipal, sessionToken: "recovered-token" }),
+          );
+        }),
+      );
+
+      const queryClient = new QueryClient();
+      const { result } = renderHook(() => useAuth(), {
+        wrapper: makeWrapper(queryClient),
+      });
+
+      await waitFor(() => {
+        expect(result.current.status).toBe("authenticated");
+      });
+
+      await expect(refreshAuthTokenOnce()).resolves.toBeNull();
+
+      await waitFor(() => {
+        expect(result.current.status).toBe("unauthenticated");
+      });
+      expect(readStoredSession()).toMatchObject({
+        token: "refresh-transient-token",
+      });
+      expect(readStoredSession()?.renewing).toBeUndefined();
+      expect(getAuthToken()).toBeNull();
+
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+      });
+
+      await waitFor(() => {
+        expect(result.current.status).toBe("authenticated");
+      });
+      expect(result.current.token).toBe("recovered-token");
+      expect(readStoredSession()?.token).toBe("recovered-token");
+      expect(getAuthToken()).toBe("recovered-token");
+    },
+  );
+
+  it.each([
+    ["lost", () => HttpResponse.error()],
+    ["unreadable", () => HttpResponse.json({}, { status: 201 })],
+    [
+      "structured 500",
+      () =>
+        HttpResponse.json(
+          { error: { code: 500, message: "internal error" } },
+          { status: 500 },
+        ),
+    ],
+    [
+      "generic 503",
+      () =>
+        HttpResponse.json(
+          { error: { code: 503, message: "unavailable" } },
+          { status: 503 },
+        ),
+    ],
+    [
+      "unexpected 429",
+      () =>
+        HttpResponse.json(
+          { error: { code: 429, message: "proxy rate limit" } },
+          { status: 429 },
+        ),
+    ],
+    [
+      "invalid credential in the",
+      () =>
+        HttpResponse.json(item({ ...testPrincipal, sessionToken: 123 }), {
+          status: 201,
+        }),
+    ],
+  ] as const)(
+    "does not present the predecessor after a %s renewal response",
+    async (_, renewalResponse) => {
+      writeStoredSession({ token: "possibly-retired" });
+      const boot = vi.fn(() => HttpResponse.json(item(testPrincipal)));
+      const renew = vi.fn(() => {
+        expect(readStoredSession()).toMatchObject({
+          token: "possibly-retired",
+          renewing: true,
+        });
+        return renewalResponse();
+      });
+      server.use(
+        http.get("/api/auth/me", boot),
+        http.post("/api/auth/session/refresh", renew),
+      );
+      const queryClient = new QueryClient();
+      const first = renderHook(() => useAuth(), {
+        wrapper: makeWrapper(queryClient),
+      });
+
+      await waitFor(() =>
+        expect(first.result.current.status).toBe("authenticated"),
+      );
+      await act(async () => {
+        await expect(refreshAuthTokenOnce()).resolves.toBeNull();
+      });
+      expect(first.result.current.status).toBe("unauthenticated");
+      expect(getAuthToken()).toBeNull();
+      expect(readStoredSession()?.renewing).toBe(true);
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(renew).toHaveBeenCalledTimes(1);
+
+      first.unmount();
+      const next = renderHook(() => useAuth(), {
+        wrapper: makeWrapper(new QueryClient()),
+      });
+      await waitFor(() =>
+        expect(next.result.current.status).toBe("unauthenticated"),
+      );
+      expect(boot).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("tears down a near-absolute-cap session instead of scheduling a 0ms refresh", async () => {
     // The absolute cap is only ~500ms away: beforeAbsolute (cap - now - 1000ms)

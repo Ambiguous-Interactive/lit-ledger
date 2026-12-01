@@ -1,3 +1,4 @@
+import { setAuthToken } from "@/lib/auth-token";
 import type { ApiError } from "@lit-ledger/api-client";
 import type {
   AuthPrincipalPayload,
@@ -160,8 +161,9 @@ describe("auth-api", () => {
     const seen: SeenRequest[] = [];
     const fetch = jsonFetch({ data: invitationPayload }, seen);
 
+    setAuthToken("admin-session-token");
     await expect(
-      createInvitation("admin-session-token", invitationRequest, { fetch }),
+      createInvitation(invitationRequest, { fetch }),
     ).resolves.toEqual(invitationPayload);
 
     expect(seen).toHaveLength(1);
@@ -181,12 +183,9 @@ describe("auth-api", () => {
     const payload = { ...invitationPayload, requireOidc: true };
     const fetch = jsonFetch({ data: payload }, seen, 201);
 
+    setAuthToken("admin-session-token");
     await expect(
-      createInvitation(
-        "admin-session-token",
-        { ...invitationRequest, requireOidc: true },
-        { fetch },
-      ),
+      createInvitation({ ...invitationRequest, requireOidc: true }, { fetch }),
     ).resolves.toEqual(payload);
 
     expect(seen).toHaveLength(1);
@@ -210,9 +209,9 @@ describe("auth-api", () => {
       const seen: SeenRequest[] = [];
       const fetch = jsonFetch({ data }, seen, status);
 
+      setAuthToken("admin-session-token");
       await expect(
         createInvitation(
-          "admin-session-token",
           { ...invitationRequest, requireOidc: true },
           { fetch },
         ),

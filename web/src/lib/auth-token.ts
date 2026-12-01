@@ -1,3 +1,5 @@
+import type { StoredSession } from "./session-storage";
+
 /**
  * Non-React integration seam between the session layer and the fetch layer.
  *
@@ -25,14 +27,19 @@ export interface AuthHandlers {
 
 type TokenListener = (token: string | null) => void;
 
-let currentToken: string | null = null;
+let currentSession: StoredSession | null = null;
 let handlers: AuthHandlers | null = null;
 let inFlightRefresh: Promise<string | null> | null = null;
 const listeners = new Set<TokenListener>();
 
 /** Returns the current bearer token, or null when unauthenticated. */
 export function getAuthToken(): string | null {
-  return currentToken;
+  return currentSession?.token ?? null;
+}
+
+/** Captures the login a protected request belongs to. */
+export function getAuthSession(): StoredSession | null {
+  return currentSession;
 }
 
 /** Returns any ongoing refresh without starting a new one. */
@@ -41,8 +48,9 @@ export function getPendingAuthRefresh(): Promise<string | null> | null {
 }
 
 const SESSION_REFRESH_LOCK = "lit-ledger.session-refresh";
+const REFRESH_LOCK_WAIT_MS = 1_000;
 
-/** Serialize token rotation against event-stream handshakes in other tabs. */
+/** Serialize token rotation against protected requests in other tabs. */
 export async function withSessionRefreshLock<T>(
   mode: LockMode,
   run: () => Promise<T>,
@@ -54,14 +62,15 @@ export async function withSessionRefreshLock<T>(
 }
 
 /** Sets the current bearer token and notifies subscribers. */
-export function setAuthToken(token: string | null): void {
+export function setAuthToken(token: string | null, loginId?: number): void {
+  const previous = getAuthToken();
+  currentSession = token ? { token, loginId } : null;
   // Reference/value dedup to skip redundant notifications — NOT a secret
   // comparison, so the timing-attack heuristic is a false positive here.
   // eslint-disable-next-line security/detect-possible-timing-attacks -- in-memory dedup, not credential validation
-  if (currentToken === token) {
+  if (previous === token) {
     return;
   }
-  currentToken = token;
   for (const listener of listeners) {
     listener(token);
   }
@@ -81,6 +90,35 @@ export function registerAuthHandlers(next: AuthHandlers): () => void {
   };
 }
 
+async function refreshWithLock(handler: AuthHandlers): Promise<string | null> {
+  if (!globalThis.navigator?.locks) return handler.refresh();
+
+  const requestedToken = getAuthToken();
+  const isCurrent = () =>
+    handlers === handler && getAuthToken() === requestedToken;
+  while (isCurrent()) {
+    // A slow upload or download can hold a shared lock. Yield the exclusive
+    // queue position periodically so that other requests can still be admitted.
+    const admission = new AbortController();
+    const timer = setTimeout(() => admission.abort(), REFRESH_LOCK_WAIT_MS);
+    try {
+      return await withSessionRefreshLock(
+        "exclusive",
+        async () => (isCurrent() ? handler.refresh() : null),
+        admission.signal,
+      );
+    } catch (error) {
+      if (error !== admission.signal.reason) throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+    await new Promise<void>((resolve) =>
+      setTimeout(resolve, REFRESH_LOCK_WAIT_MS),
+    );
+  }
+  return null;
+}
+
 /**
  * Single-flight refresh. If a refresh is already in flight, returns the same
  * promise so concurrent 401s coalesce into one network call (avoids a thundering
@@ -97,14 +135,9 @@ export function refreshAuthTokenOnce(): Promise<string | null> {
   if (!handler) {
     return Promise.resolve(null);
   }
-  const requestedToken = currentToken;
   const flight = (async () => {
     try {
-      return await withSessionRefreshLock("exclusive", async () => {
-        // Another tab may have renewed or replaced the login during the wait.
-        if (currentToken !== requestedToken) return null;
-        return handler.refresh();
-      });
+      return await refreshWithLock(handler);
     } finally {
       inFlightRefresh = null;
     }
@@ -126,7 +159,7 @@ export function subscribe(listener: TokenListener): () => void {
  * provider lifecycle manages registration/teardown there.
  */
 export function __resetAuthTokenForTests(): void {
-  currentToken = null;
+  currentSession = null;
   handlers = null;
   inFlightRefresh = null;
   listeners.clear();

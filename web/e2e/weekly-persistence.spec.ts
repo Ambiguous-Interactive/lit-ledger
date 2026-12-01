@@ -244,6 +244,8 @@ test("weekly SQLite loan updates follow signed-in browser sessions", async ({
   let server: Awaited<ReturnType<typeof startWeeklyServer>> | undefined;
   const librarian = await browser.newPage();
   const secondTab = await page.context().newPage();
+  const exportTab = await page.context().newPage();
+  const openingTab = await page.context().newPage();
   try {
     server = await startWeeklyServer(binary, dir);
     const { origin } = server;
@@ -397,6 +399,12 @@ test("weekly SQLite loan updates follow signed-in browser sessions", async ({
           secondTabHistory.getByText("Active", { exact: true }),
         ).toHaveCount(3);
 
+        await exportTab.goto(origin + "/import-export");
+        const exportButton = exportTab.getByRole("button", {
+          name: "Download StoryGraph CSV",
+        });
+        await expect(exportButton).toBeEnabled();
+
         const rotatedOnServer = deferredSignal<GrantedSession>();
         const deliverSuccessor = deferredSignal();
         // Delay refresh delivery at the browser boundary after the Go server
@@ -422,12 +430,19 @@ test("weekly SQLite loan updates follow signed-in browser sessions", async ({
         );
         const reconnected = waitForLoanStream(page);
         const secondTabReconnected = waitForLoanStream(secondTab);
+        const newTabValidation = openingTab.waitForResponse("**/api/auth/me");
+        const binaryResponse = exportTab.waitForResponse(
+          "**/api/profile/export/storygraph",
+        );
+        const download = exportTab.waitForEvent("download");
         try {
           // Trigger the focus refresh without advancing unrelated polling timers
           // in the browser context or firing the other tab's scheduled refresh.
           await page.clock.setSystemTime(new Date(now + 70_000));
           await page.evaluate(() => window.dispatchEvent(new Event("focus")));
           await rotatedOnServer.promise;
+          await openingTab.goto(origin + "/import-export");
+          await exportButton.click();
           const oldStreamEnded = secondTab.waitForEvent("requestfinished", {
             predicate: (finished) => finished === secondTabStream.request(),
           });
@@ -449,6 +464,22 @@ test("weekly SQLite loan updates follow signed-in browser sessions", async ({
           deliverSuccessor.resolve();
         }
         const successor = await rotatedOnServer.promise;
+        for (const response of await Promise.all([
+          newTabValidation,
+          binaryResponse,
+        ])) {
+          expect(response.status(), new URL(response.url()).pathname).toBe(200);
+          const headers = await response.request().allHeaders();
+          expect(
+            headers.authorization === `Bearer ${successor.sessionToken}`,
+          ).toBe(true);
+        }
+        expect((await download).suggestedFilename()).toBe(
+          "lit-ledger-storygraph.csv",
+        );
+        await expect(
+          openingTab.getByRole("heading", { name: "Import / Export" }),
+        ).toBeVisible();
         for (const response of await Promise.all([
           reconnected,
           secondTabReconnected,
@@ -506,9 +537,187 @@ test("weekly SQLite loan updates follow signed-in browser sessions", async ({
       },
     );
   } finally {
-    await Promise.all([librarian.close(), secondTab.close()]);
+    await Promise.all([
+      librarian.close(),
+      secondTab.close(),
+      exportTab.close(),
+      openingTab.close(),
+    ]);
     try {
       await page.close();
+      await server?.stop();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("weekly SQLite queued writes stay with their original browser login", async ({
+  page,
+  request,
+}) => {
+  test.skip(!weekly, "Uses the isolated weekly Go server");
+  const binary = process.env.WEEKLY_SERVER_BINARY;
+  if (!binary)
+    throw new Error("Set WEEKLY_SERVER_BINARY to the built Go server");
+  const dir = await mkdtemp(join(tmpdir(), "lit-ledger-renewal-"));
+  let server: Awaited<ReturnType<typeof startWeeklyServer>> | undefined;
+  const accountSwitch = await page.context().newPage();
+  const deliverSuccessor = deferredSignal();
+  try {
+    server = await startWeeklyServer(binary, dir);
+    const { origin } = server;
+    const bootstrap = await request.post(origin + "/api/auth/bootstrap", {
+      data: { displayName: "Original Librarian" },
+    });
+    await expect(bootstrap).toBeOK();
+    type GrantedSession = AuthPrincipalPayload & { sessionToken: string };
+    const { data: original } = (await bootstrap.json()) as {
+      data: GrantedSession;
+    };
+    const headers = { Authorization: `Bearer ${original.sessionToken}` };
+    for (const key of ["wizard_completed", "library_seeded"]) {
+      await expect(
+        await request.put(`${origin}/api/config/${key}`, {
+          headers,
+          data: { value: "true" },
+        }),
+      ).toBeOK();
+    }
+    const libraries = await request.get(origin + "/api/libraries", { headers });
+    await expect(libraries).toBeOK();
+    const {
+      data: [library],
+    } = (await libraries.json()) as {
+      data: { id: number }[];
+    };
+    expect(library).toBeDefined();
+
+    const invitation = await request.post(origin + "/api/auth/invitations", {
+      headers,
+      data: {
+        role: "contributor",
+        label: "Replacement",
+        libraryScope: `library:${library.id}`,
+      },
+    });
+    await expect(invitation).toBeOK();
+    const {
+      data: { invitationToken },
+    } = (await invitation.json()) as {
+      data: { invitationToken: string };
+    };
+    const now = Date.now();
+    await page.clock.install({ time: new Date(now) });
+    await seedBrowserSession(
+      page,
+      original.sessionToken,
+      new Date(now + 120_000).toISOString(),
+      original.session.absoluteExpiresAt ?? "",
+    );
+    await page.goto(origin + "/books/new");
+    await accountSwitch.goto(
+      `${origin}/invite#token=${encodeURIComponent(invitationToken)}`,
+    );
+    await accountSwitch.getByLabel(/^Display name/).fill("Replacement Reader");
+    await page
+      .getByRole("textbox", { name: "Title required" })
+      .fill("Queued book");
+    const addBook = page
+      .getByRole("main")
+      .getByRole("button", { name: "Add Book", exact: true });
+    await expect(addBook).toBeEnabled();
+
+    const renewed = deferredSignal<GrantedSession>();
+    await page.route(
+      "**/api/auth/session/refresh",
+      async (route) => {
+        const response = await route.fetch();
+        if (response.status() !== 201) {
+          renewed.reject(
+            new Error(`Session renewal returned ${response.status()}`),
+          );
+          await route.fulfill({ response });
+          return;
+        }
+        const { data } = (await response.json()) as { data: GrantedSession };
+        renewed.resolve(data);
+        await deliverSuccessor.promise;
+        await route.fulfill({ response });
+      },
+      { times: 1 },
+    );
+
+    const writes: string[] = [];
+    page.on("request", (sent) => {
+      if (
+        sent.method() === "POST" &&
+        new URL(sent.url()).pathname === "/api/books"
+      ) {
+        writes.push(sent.method());
+      }
+    });
+    await page.clock.setSystemTime(new Date(now + 70_000));
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    const successor = await renewed.promise;
+    await addBook.click();
+    await expect(
+      page.getByRole("button", { name: "Adding..." }),
+    ).toBeDisabled();
+    await expect
+      .poll(() =>
+        page.evaluate(async () =>
+          (await navigator.locks.query()).pending?.some(
+            ({ name, mode }) =>
+              name === "lit-ledger.session-refresh" && mode === "shared",
+          ),
+        ),
+      )
+      .toBe(true);
+
+    const replacementValidated = page.waitForResponse("**/api/auth/me");
+    const [redeemed] = await Promise.all([
+      accountSwitch.waitForResponse("**/api/auth/invitations/redeem"),
+      accountSwitch.getByRole("button", { name: "Redeem invitation" }).click(),
+    ]);
+    expect(redeemed.status()).toBe(201);
+    const { data: replacement } = (await redeemed.json()) as {
+      data: GrantedSession;
+    };
+    expect(replacement.user.id).not.toBe(original.user.id);
+    await expect
+      .poll(() =>
+        accountSwitch.evaluate((replacementId) => {
+          const stored = localStorage.getItem("lit-ledger.session");
+          return (
+            stored !== null && JSON.parse(stored).loginId === replacementId
+          );
+        }, replacement.session.id),
+      )
+      .toBe(true);
+    deliverSuccessor.resolve();
+
+    const validation = await replacementValidated;
+    expect(validation.status()).toBe(200);
+    const { data: principal } = (await validation.json()) as {
+      data: AuthPrincipalPayload;
+    };
+    expect(principal.user.id).toBe(replacement.user.id);
+    expect(writes).toEqual([]);
+    await expect(
+      await request.get(origin + "/api/auth/me", {
+        headers: { Authorization: `Bearer ${successor.sessionToken}` },
+      }),
+    ).toBeOK();
+    const list = await request.get(origin + "/api/books", {
+      headers: { Authorization: `Bearer ${replacement.sessionToken}` },
+    });
+    await expect(list).toBeOK();
+    expect(((await list.json()) as { data: unknown[] }).data).toHaveLength(0);
+  } finally {
+    deliverSuccessor.resolve();
+    try {
+      await Promise.all([page.close(), accountSwitch.close()]);
       await server?.stop();
     } finally {
       await rm(dir, { recursive: true, force: true });

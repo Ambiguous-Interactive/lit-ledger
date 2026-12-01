@@ -1083,6 +1083,9 @@ func (h *AuthHandler) RefreshSession(c *echo.Context) error {
 		UserAgent: c.Request().UserAgent(),
 		IPAddress: requestAuditIPAddress(c.Request(), h.trustProxyHeaders, h.trustedProxyCIDRs),
 	})
+	if errors.Is(err, services.ErrSessionRefreshNotStarted) {
+		return respondSessionRefreshNotStarted(c, err)
+	}
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -1090,6 +1093,16 @@ func (h *AuthHandler) RefreshSession(c *echo.Context) error {
 		Data: refreshSessionPayload{
 			authPrincipalPayload: principalPayload(result.Principal),
 			SessionToken:         result.SessionToken,
+		},
+	})
+}
+
+func respondSessionRefreshNotStarted(c *echo.Context, err error) error {
+	c.Logger().ErrorContext(c.Request().Context(), "could not prepare session renewal", "error", err)
+	return c.JSON(http.StatusServiceUnavailable, ErrorResponse{
+		Error: ErrorDetail{
+			Code:    http.StatusServiceUnavailable,
+			Message: "session renewal did not start",
 		},
 	})
 }

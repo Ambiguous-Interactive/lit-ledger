@@ -58,6 +58,14 @@ editions and review settings after uploading it through StoryGraph's
 
 If session renewal fails because the server cannot load your roles, retry once the service recovers. Your current session remains usable until it expires or is revoked.
 
+On HTTPS and localhost, tabs sharing a Lit Ledger login can open pages,
+save changes, and start downloads while the session renews. The requests
+wait for the renewed credential. On plain HTTP at a LAN address, a new
+request can wait for renewal already in progress in its own tab. Use HTTPS
+when several tabs share a login on a network installation. If the browser
+loses the renewal response after the server may have rotated the credential,
+sign in again. [Browser requirements](https://www.w3.org/TR/web-locks/)
+
 Start and finish web single sign-on in the same browser, with cookies enabled. Open Lit Ledger at the same origin as `OIDC_REDIRECT_URL`, including its scheme, hostname, and port. Use HTTPS in production or loopback HTTP for local development. If you configure a callback alias, use a dedicated frontend path outside `/api`. The built-in server forwards that alias to `/auth/callback`. If you host the frontend separately, redirect the alias to `/auth/callback` on the same origin and preserve the query string. If regular web sign-in fails during a server upgrade, start it again after all instances have been updated.
 
 If the callback reports that single sign-on is temporarily unavailable, choose **Retry sign-in** after the service recovers. The current attempt can still return you to the requested book or page. If the attempt can no longer be verified, choose **Back to sign in** and start a new attempt.

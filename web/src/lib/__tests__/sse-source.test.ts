@@ -5,6 +5,8 @@ import {
   setAuthToken,
 } from "@/lib/auth-token";
 
+import { writeStoredSession } from "@/lib/session-storage";
+
 const { openEventSource } =
   await vi.importActual<typeof import("@/lib/sse-source")>("@/lib/sse-source");
 
@@ -61,14 +63,16 @@ it("uses the bearer fetch and delivers named SSE messages across chunks", async 
 });
 
 it("waits for an existing refresh and skips a closed connection", async () => {
-  setAuthToken("initial-stream-session");
+  writeStoredSession({ token: "initial-stream-session", loginId: 1 });
+  setAuthToken("initial-stream-session", 1);
   let resolve!: () => void;
   const promise = new Promise<void>((done) => {
     resolve = done;
   });
   const refresh = vi.fn(async () => {
     await promise;
-    setAuthToken("renewed-stream-session");
+    writeStoredSession({ token: "renewed-stream-session", loginId: 1 });
+    setAuthToken("renewed-stream-session", 1);
     return "renewed-stream-session";
   });
   registerAuthHandlers({ refresh });

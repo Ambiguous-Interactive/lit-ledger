@@ -18,15 +18,20 @@ import {
   refreshSession,
 } from "@/lib/auth-api";
 import {
+  getPendingAuthRefresh,
   refreshAuthTokenOnce,
   registerAuthHandlers,
   setAuthToken,
+  withSessionRefreshLock,
 } from "@/lib/auth-token";
 import {
   clearStoredSession,
+  markStoredSessionRenewing,
   readSessionAfterStorageEvent,
   readStoredSession,
   SESSION_STORAGE_KEY,
+  sameSessionLogin,
+  withSessionStorageLock,
   writeStoredSession,
   type StoredSession,
 } from "@/lib/session-storage";
@@ -51,7 +56,7 @@ export interface AuthContextValue {
   token: string | null;
   isInstanceAdmin: boolean;
   /** Persist + adopt a freshly-granted session and mark authenticated. */
-  applySession: (payload: SessionGrantPayload) => void;
+  applySession: (payload: SessionGrantPayload) => Promise<void>;
   /** Best-effort server logout + full local teardown. */
   logout: () => Promise<void>;
 }
@@ -88,13 +93,19 @@ function hasSameAuthorization(
 // expires. Clamped so we never schedule a negative / sub-second timer.
 const SKEW_MS = 60_000;
 const MIN_DELAY_MS = 5_000;
-const REFRESH_REQUEST_TIMEOUT_MS = 15_000;
+const AUTH_REQUEST_TIMEOUT_MS = 15_000;
 // `setTimeout` overflows past the 32-bit signed-int millisecond max (~24.8
 // days): Node clamps it to 1ms and fires immediately, which would hammer the
 // refresh endpoint. Cap scheduling at this bound; the visibilitychange/focus
 // listener re-evaluates on long-lived tabs, so a far-future expiry is still
 // handled correctly without ever exceeding the timer limit.
 const MAX_DELAY_MS = 2_147_483_647;
+
+function fetchAuthWithTimeout(signal?: AbortSignal): typeof fetch {
+  const timeout = AbortSignal.timeout(AUTH_REQUEST_TIMEOUT_MS);
+  const boundedSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  return (input, init) => fetch(input, { ...init, signal: boundedSignal });
+}
 
 function toStoredSession(payload: SessionGrantPayload): StoredSession {
   const stored: StoredSession = { token: payload.sessionToken };
@@ -115,15 +126,33 @@ function parseTime(value: string | undefined): number | null {
   return Number.isNaN(ms) ? null : ms;
 }
 
-/**
- * True only when the server *actively rejected the credential* — an `ApiError`
- * with a 401/403 status. Everything else (network failure, 5xx, timeout) is
- * treated as transient: the token may still be perfectly valid, so we must NOT
- * clear the SHARED localStorage session out from under other tabs on those.
- */
 function isDefinitiveAuthFailure(error: unknown): boolean {
   return (
     error instanceof ApiError && (error.status === 401 || error.status === 403)
+  );
+}
+
+// Only explicit rejections before rotation make the predecessor safe to reuse.
+function isKnownRenewalRejection(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  const body = error.body;
+  if (
+    typeof body !== "object" ||
+    body === null ||
+    !("error" in body) ||
+    typeof body.error !== "object" ||
+    body.error === null ||
+    !("code" in body.error) ||
+    body.error.code !== error.status ||
+    !("message" in body.error)
+  ) {
+    return false;
+  }
+
+  return (
+    (error.status === 429 && body.error.message === "too many requests") ||
+    (error.status === 503 &&
+      body.error.message === "session renewal did not start")
   );
 }
 
@@ -154,7 +183,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         next = { ...previous, principal };
       } else {
         // Invalidate requests before React commits the new identity.
-        previous?.controller.abort();
+        if (previous) {
+          previous.controller.abort();
+          queryClient.clear();
+        }
         if (principal) {
           const controller = new AbortController();
           next = {
@@ -170,7 +202,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       identityRef.current = next;
       if (mountedRef.current) setIdentity(next);
     },
-    [],
+    [queryClient],
   );
 
   const clearRefreshTimer = useCallback(() => {
@@ -180,32 +212,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  // Teardown shared by logout + failed-refresh + dead-session paths. Does NOT
-  // call the server (the caller decides whether the token is still alive).
-  //
-  // `clearStorage` gates whether we delete the SHARED localStorage session.
-  // Only pass `true` when the session is *definitively* dead (user logout, a
-  // server-rejected 401/403, family revocation, or absolute-cap expiry). For a
-  // transient/unknown failure pass `false`: the token may still be valid and
-  // another tab may legitimately own it — wiping the shared key would log out
-  // every tab (and a tab that just rotated the token would see its own write
-  // deleted). A local-only teardown drops just this tab's in-memory state.
-  const teardownSession = useCallback(
-    ({ clearStorage }: { clearStorage: boolean }) => {
-      clearRefreshTimer();
-      if (clearStorage) {
-        clearStoredSession();
-      }
-      storedRef.current = null;
-      setValidatedPrincipal(null);
-      setAuthToken(null);
-      if (!mountedRef.current) {
-        return;
-      }
-      setToken(null);
-      setStatus("unauthenticated");
-    },
-    [clearRefreshTimer, setValidatedPrincipal],
+  const suspendSession = useCallback(() => {
+    clearRefreshTimer();
+    setValidatedPrincipal(null);
+    setAuthToken(null);
+    if (!mountedRef.current) return;
+    setToken(null);
+    setStatus("unauthenticated");
+  }, [clearRefreshTimer, setValidatedPrincipal]);
+
+  const teardownSession = useCallback(() => {
+    storedRef.current = null;
+    suspendSession();
+  }, [suspendSession]);
+
+  const expireSession = useCallback(
+    (expected: StoredSession, clearShared = true) =>
+      withSessionStorageLock(() => {
+        if (storedRef.current?.token !== expected.token) return;
+        const shared = readStoredSession();
+        if (shared && shared.token !== expected.token) return;
+        if (clearShared && shared) clearStoredSession(expected.token);
+        teardownSession();
+      }),
+    [teardownSession],
   );
 
   // Forward-declared so `scheduleRefresh` and `applySession` can reference each
@@ -213,7 +243,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const runRefreshRef = useRef<() => void>(() => {});
 
   const scheduleRefresh = useCallback(
-    (stored: StoredSession) => {
+    (stored: StoredSession, retry = false) => {
       clearRefreshTimer();
       const now = Date.now();
       const expiresAt = parseTime(stored.expiresAt);
@@ -222,16 +252,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // If we've already blown past the absolute cap, the session is dead —
       // tear it down instead of scheduling a doomed refresh.
       if (absoluteExpiresAt !== null && absoluteExpiresAt <= now) {
-        teardownSession({ clearStorage: true });
+        void expireSession(stored);
         return;
       }
 
       let delay: number;
-      if (expiresAt === null) {
-        // No expiry info — refresh ASAP to learn the real lifetime.
+      if (retry || expiresAt === null) {
+        // A retry or unknown expiry uses the earliest safe refresh time.
         delay = MIN_DELAY_MS;
       } else {
         delay = Math.max(expiresAt - SKEW_MS - now, MIN_DELAY_MS);
+      }
+
+      if (
+        retry &&
+        expiresAt !== null &&
+        (absoluteExpiresAt === null || expiresAt < absoluteExpiresAt) &&
+        expiresAt - now <= delay
+      ) {
+        // A tab's clock may expire its bearer earlier than another tab's.
+        refreshTimerRef.current = setTimeout(
+          () => {
+            void expireSession(stored, false);
+          },
+          Math.max(0, expiresAt - now),
+        );
+        return;
       }
 
       // Never schedule past the absolute cap; if the skew-adjusted target
@@ -243,7 +289,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // ~0ms timer that fires an immediately-doomed refresh. The session is
         // effectively dead — tear it down, mirroring the `<= now` branch.
         if (beforeAbsolute < MIN_DELAY_MS) {
-          teardownSession({ clearStorage: true });
+          void expireSession(stored);
           return;
         }
         delay = Math.min(delay, beforeAbsolute);
@@ -257,24 +303,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         runRefreshRef.current();
       }, delay);
     },
-    [clearRefreshTimer, teardownSession],
+    [clearRefreshTimer, expireSession],
   );
 
-  const adoptSessionGrant = useCallback(
-    (payload: SessionGrantPayload, preserveScope: boolean) => {
-      const stored = toStoredSession(payload);
-      writeStoredSession(stored);
+  const acceptSession = useCallback(
+    (
+      stored: StoredSession,
+      principal: AuthPrincipalPayload,
+      preserveScope: boolean,
+    ) => {
       storedRef.current = stored;
-      setValidatedPrincipal(
-        {
-          user: payload.user,
-          session: payload.session,
-          instanceAdmin: payload.instanceAdmin,
-          libraryRoles: payload.libraryRoles ?? {},
-        },
-        preserveScope,
-      );
-      setAuthToken(stored.token);
+      setValidatedPrincipal(principal, preserveScope);
+      setAuthToken(stored.token, stored.loginId);
       if (!mountedRef.current) return;
       setToken(stored.token);
       setStatus("authenticated");
@@ -282,71 +322,114 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     },
     [scheduleRefresh, setValidatedPrincipal],
   );
+
+  const adoptSessionGrant = useCallback(
+    (payload: SessionGrantPayload, renewedLogin?: StoredSession) => {
+      const stored = {
+        ...toStoredSession(payload),
+        loginId: renewedLogin?.loginId ?? payload.session.id,
+      };
+      if (!writeStoredSession(stored, renewedLogin?.token)) return false;
+      acceptSession(
+        stored,
+        {
+          user: payload.user,
+          session: payload.session,
+          instanceAdmin: payload.instanceAdmin,
+          libraryRoles: payload.libraryRoles ?? {},
+        },
+        renewedLogin !== undefined,
+      );
+      return true;
+    },
+    [acceptSession],
+  );
   const applySession = useCallback(
-    (payload: SessionGrantPayload) => adoptSessionGrant(payload, false),
+    (payload: SessionGrantPayload) =>
+      withSessionStorageLock(() => {
+        adoptSessionGrant(payload);
+      }),
     [adoptSessionGrant],
   );
 
-  // The refresh handler registered with the token module. Returns the new
-  // token on success, or null after a local teardown on failure. Crucially it
-  // does NOT call the server logout with a dead/rotated token — a replay would
-  // trip reuse-detection and is pointless once the family is already revoked.
   const refreshHandler = useCallback(async (): Promise<string | null> => {
     const stored = storedRef.current;
-    if (!stored) {
-      return null;
-    }
-    // The refresh lock may have been held by another tab that already
-    // rotated this credential. Storage can be ahead of its event in this tab.
-    const shared = readStoredSession();
-    if (shared && shared.token !== stored.token) return null;
+    if (!stored) return null;
+    // Another tab may have renewed, signed out or switched accounts while
+    // this tab waited to refresh.
+    const isStillCurrent = (shared = readStoredSession()) =>
+      mountedRef.current &&
+      storedRef.current?.token === stored.token &&
+      shared?.token === stored.token;
+    const adoptedToken = () => {
+      const current = storedRef.current;
+      return current &&
+        current.token !== stored.token &&
+        sameSessionLogin(stored, current)
+        ? current.token
+        : null;
+    };
+    const marked = await withSessionStorageLock(() => {
+      const shared = readStoredSession();
+      if (!isStillCurrent(shared) || shared?.renewing) return false;
+
+      // Admission can be delayed by another request or a suspended tab.
+      const now = Date.now();
+      const absoluteExpiresAt = parseTime(stored.absoluteExpiresAt);
+      const expiresAt = parseTime(stored.expiresAt);
+      if (absoluteExpiresAt !== null && absoluteExpiresAt <= now) {
+        clearStoredSession(stored.token);
+        teardownSession();
+        return false;
+      }
+      if (expiresAt !== null && expiresAt <= now) {
+        teardownSession();
+        return false;
+      }
+      if (markStoredSessionRenewing(stored)) return true;
+
+      scheduleRefresh(stored, true);
+      return false;
+    });
+    if (!marked) return null;
+
     try {
-      const signal = AbortSignal.timeout(REFRESH_REQUEST_TIMEOUT_MS);
       const result = await refreshSession(stored.token, {
-        fetch: (input, init) => fetch(input, { ...init, signal }),
+        fetch: fetchAuthWithTimeout(),
       });
-      // A cross-tab adoption may have swapped the active session during the
-      // await; don't let this (older) refresh result clobber a newer adopted
-      // token by rewriting storage + rescheduling. Return the adopted token so
-      // the single-flight caller's 401 retry stays aligned with shared storage.
-      const current = storedRef.current;
-      if (current?.token !== stored.token) {
-        return current?.token ?? null;
+      if (
+        typeof result?.sessionToken !== "string" ||
+        result.sessionToken === "" ||
+        !Number.isSafeInteger(result.session?.id) ||
+        !Number.isSafeInteger(result.user?.id)
+      ) {
+        throw new Error("Unreadable session renewal response");
       }
-      adoptSessionGrant(result, true);
-      return result.sessionToken;
-    } catch (error) {
-      // If a cross-tab adoption swapped in a newer token during our await, this
-      // (older) refresh failure says nothing about the newer session — don't tear
-      // it down or wipe shared storage. Hand the caller the current token so the
-      // 401-retry can proceed against the live session.
-      const current = storedRef.current;
-      if (current && current.token !== stored.token) {
-        return current.token;
-      }
-      // Our token is still current. Only a 401/403 proves the shared session is
-      // dead; transient refresh failures should drop this tab's in-memory token
-      // without wiping storage or forgetting the stored session, so
-      // focus/visibility can retry the refresh without a full reload.
-      if (isDefinitiveAuthFailure(error)) {
-        teardownSession({ clearStorage: true });
-      } else {
-        clearRefreshTimer();
-        setValidatedPrincipal(null);
-        setAuthToken(null);
-        if (mountedRef.current) {
-          setToken(null);
-          setStatus("unauthenticated");
+      return await withSessionStorageLock(() => {
+        // Publish only if the original marked record still belongs to us.
+        if (!isStillCurrent() || !adoptSessionGrant(result, stored)) {
+          return adoptedToken();
         }
-      }
-      return null;
+        return result.sessionToken;
+      });
+    } catch (error) {
+      return withSessionStorageLock(() => {
+        if (!isStillCurrent()) return adoptedToken();
+        if (isDefinitiveAuthFailure(error)) {
+          clearStoredSession(stored.token);
+          teardownSession();
+        } else if (isKnownRenewalRejection(error)) {
+          // The bearer remains valid. Focus can retry a transient rejection.
+          if (writeStoredSession(stored, stored.token)) suspendSession();
+        } else {
+          // A committed successor might have been lost with the response.
+          // Leave the marker for other tabs and prompt for a new login.
+          teardownSession();
+        }
+        return null;
+      });
     }
-  }, [
-    adoptSessionGrant,
-    clearRefreshTimer,
-    setValidatedPrincipal,
-    teardownSession,
-  ]);
+  }, [adoptSessionGrant, scheduleRefresh, suspendSession, teardownSession]);
 
   // Keep the runRefresh ref pointed at the single-flight entry point.
   useEffect(() => {
@@ -361,84 +444,146 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refreshHandler]);
 
   const logout = useCallback(async () => {
-    const stored = storedRef.current;
-    if (stored) {
-      try {
-        await logoutRequest(stored.token);
-      } catch {
-        // Best effort — a 401 here just means the session was already gone.
+    const requested = storedRef.current;
+    if (!requested) return;
+    if (!globalThis.navigator?.locks) await getPendingAuthRefresh();
+    await withSessionRefreshLock("shared", async () => {
+      const current = storedRef.current;
+      if (!current || !sameSessionLogin(requested, current)) return;
+      const shared = readStoredSession();
+      if (shared && !shared.renewing && sameSessionLogin(requested, shared)) {
+        try {
+          await logoutRequest(shared.token, {
+            fetch: fetchAuthWithTimeout(),
+          });
+        } catch {
+          // Sign out locally even if the server is unreachable.
+        }
       }
-    }
-    // User-initiated logout is definitive: clear the shared storage so every
-    // tab signs out.
-    teardownSession({ clearStorage: true });
-    queryClient.clear();
-  }, [queryClient, teardownSession]);
 
-  // -------------------------------------------------------------------------
-  // Boot: read stored token, validate via getAuthMe, classify.
-  // -------------------------------------------------------------------------
+      await withSessionStorageLock(() => {
+        const localAfterLogout = storedRef.current;
+        if (!localAfterLogout || !sameSessionLogin(requested, localAfterLogout))
+          return;
+
+        const sharedAfterLogout = readStoredSession();
+        if (
+          sharedAfterLogout &&
+          sameSessionLogin(requested, sharedAfterLogout)
+        ) {
+          clearStoredSession(sharedAfterLogout.token);
+        }
+        teardownSession();
+      });
+    });
+  }, [teardownSession]);
+
+  // Boot and storage events both validate the latest token under the lock.
   useEffect(() => {
     mountedRef.current = true;
-    const stored = readStoredSession();
-    if (!stored) {
-      // Synchronizing initial auth state from localStorage (an external
-      // system) on boot — the canonical "subscribe to external state" effect.
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- boot-time sync from localStorage
-      setStatus("unauthenticated");
-      return;
-    }
-    storedRef.current = stored;
-    setAuthToken(stored.token);
-    setToken(stored.token);
+    const controller = new AbortController();
+    let validatingToken: string | null = null;
 
-    let cancelled = false;
-    void (async () => {
-      try {
-        const me = await getAuthMe(stored.token);
-        // Mirror the boot CATCH guard: a cross-tab `storage` event may have
-        // adopted a NEWER token while this boot validation was in flight. A
-        // stale boot success must not adopt the principal or schedule refresh for
-        // the old token and clobber the newer adopted principal.
-        if (
-          cancelled ||
-          !mountedRef.current ||
-          storedRef.current?.token !== stored.token
-        ) {
-          return;
-        }
-        setValidatedPrincipal(me);
-        setStatus("authenticated");
-        scheduleRefresh(stored);
-      } catch (error) {
-        // Bail if cancelled/unmounted, OR if a cross-tab event has since
-        // adopted a newer session: a stale boot-validation failure must not
-        // tear down (or, on a 401/403, wipe storage for) the token another
-        // tab just wrote and we adopted while this validation was in flight.
-        if (
-          cancelled ||
-          !mountedRef.current ||
-          storedRef.current?.token !== stored.token
-        ) {
-          return;
-        }
-        // Only a server-rejected credential (401/403) is definitive: clear the
-        // SHARED stored session. A transient failure (network/5xx) on a token
-        // that may still be valid must NOT wipe storage out from under other
-        // tabs — drop only this tab's in-memory state and the in-tab token, so
-        // no protected call uses a token we couldn't validate. A later reload
-        // retries against a possibly-recovered server.
-        teardownSession({ clearStorage: isDefinitiveAuthFailure(error) });
-      }
-    })();
+    const synchronize = (storageChanged = false) => {
+      void withSessionRefreshLock(
+        "shared",
+        async () => {
+          if (controller.signal.aborted) return;
+          const stored = storageChanged
+            ? readSessionAfterStorageEvent()
+            : readStoredSession();
+          const previous = storedRef.current;
+          if (!stored || stored.renewing) {
+            // A secure tab holds the shared admission lock here. A marker at
+            // this point means the renewal ended without a usable successor.
+            // On HTTP an existing tab can wait for the successor's event.
+            if (
+              !stored ||
+              navigator.locks ||
+              !previous ||
+              !sameSessionLogin(previous, stored)
+            ) {
+              teardownSession();
+            }
+            return;
+          }
+          if (
+            previous?.token === stored.token &&
+            (identityRef.current || validatingToken === stored.token)
+          )
+            return;
 
-    return () => {
-      cancelled = true;
+          const preserveScope =
+            previous !== null && sameSessionLogin(previous, stored);
+          storedRef.current = stored;
+          if (!preserveScope) {
+            clearRefreshTimer();
+            setValidatedPrincipal(null);
+            setAuthToken(null);
+            setStatus("loading");
+          }
+          setToken(stored.token);
+          validatingToken = stored.token;
+          const isStillCurrent = () => {
+            const shared = readStoredSession();
+            return (
+              !controller.signal.aborted &&
+              storedRef.current?.token === stored.token &&
+              shared?.token === stored.token &&
+              !shared.renewing
+            );
+          };
+          try {
+            const me = await getAuthMe(stored.token, {
+              fetch: fetchAuthWithTimeout(controller.signal),
+            });
+            await withSessionStorageLock(() => {
+              if (!isStillCurrent()) return;
+
+              const validated =
+                stored.loginId === undefined
+                  ? { ...stored, loginId: me.session.id }
+                  : stored;
+              if (validated !== stored) writeStoredSession(validated);
+              acceptSession(validated, me, preserveScope);
+            });
+          } catch (error) {
+            await withSessionStorageLock(() => {
+              if (!isStillCurrent()) return;
+              if (isDefinitiveAuthFailure(error))
+                clearStoredSession(stored.token);
+              teardownSession();
+            });
+          } finally {
+            if (validatingToken === stored.token) validatingToken = null;
+          }
+        },
+        controller.signal,
+      ).catch(() => {
+        if (!controller.signal.aborted) teardownSession();
+      });
     };
-    // Boot effect runs once. scheduleRefresh / teardownSession are stable
-    // (useCallback) and including them would not change boot semantics.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== SESSION_STORAGE_KEY) return;
+      synchronize(true);
+    };
+    window.addEventListener("storage", onStorage);
+    synchronize();
+    return () => {
+      controller.abort();
+      mountedRef.current = false;
+      identityRef.current?.controller.abort();
+      identityRef.current = null;
+      clearRefreshTimer();
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [
+    acceptSession,
+    clearRefreshTimer,
+    setValidatedPrincipal,
+    teardownSession,
+  ]);
 
   // -------------------------------------------------------------------------
   // Proactive recovery: a backgrounded tab's setTimeout can drift, so on
@@ -454,7 +599,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const now = Date.now();
       const absoluteExpiresAt = parseTime(stored.absoluteExpiresAt);
       if (absoluteExpiresAt !== null && absoluteExpiresAt <= now) {
-        teardownSession({ clearStorage: true });
+        void expireSession(stored);
         return;
       }
       const expiresAt = parseTime(stored.expiresAt);
@@ -476,90 +621,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("focus", maybeRefresh);
     };
-  }, [teardownSession]);
-
-  // -------------------------------------------------------------------------
-  // Cross-tab sync: another tab clearing or rotating the token must reflect
-  // here without a reload. `storage` events fire only in OTHER tabs.
-  // -------------------------------------------------------------------------
-  useEffect(() => {
-    const onStorage = (event: StorageEvent) => {
-      if (event.key !== null && event.key !== SESSION_STORAGE_KEY) {
-        return;
-      }
-      const next = readSessionAfterStorageEvent();
-      if (!next) {
-        // Cleared elsewhere (logout in another tab) → local teardown only.
-        clearRefreshTimer();
-        storedRef.current = null;
-        setValidatedPrincipal(null);
-        setAuthToken(null);
-        if (mountedRef.current) {
-          setToken(null);
-          setStatus("unauthenticated");
-        }
-        return;
-      }
-      if (next.token === storedRef.current?.token) {
-        return;
-      }
-      // Adopted a new token from another tab → refetch the principal so this
-      // tab's state matches the new session.
-      storedRef.current = next;
-      setValidatedPrincipal(null);
-      setAuthToken(next.token);
-      if (mountedRef.current) {
-        setToken(next.token);
-      }
-      void (async () => {
-        try {
-          const me = await getAuthMe(next.token);
-          // Two rapid rotations can resolve out of order: only commit if the
-          // token we validated is still the current one, otherwise a stale
-          // principal would clobber a newer adoption.
-          if (!mountedRef.current || storedRef.current?.token !== next.token) {
-            return;
-          }
-          setValidatedPrincipal(me);
-          setStatus("authenticated");
-          scheduleRefresh(next);
-        } catch (error) {
-          // Mirror the success path's staleness guard: a slower validation
-          // that REJECTS must not tear down a NEWER session adopted in the
-          // meantime (and, on a 401/403, wipe the shared key the newer tab
-          // just wrote). Bail if a newer token was adopted or we unmounted.
-          if (!mountedRef.current || storedRef.current?.token !== next.token) {
-            return; // a newer session was adopted meanwhile; don't clobber it
-          }
-          // Same rule as boot: only a definitive 401/403 clears the SHARED
-          // storage. On a transient failure do a local-only teardown so the
-          // tab that owns the rotated token keeps the session alive — never
-          // wipe the key another tab just wrote.
-          teardownSession({ clearStorage: isDefinitiveAuthFailure(error) });
-        }
-      })();
-    };
-
-    window.addEventListener("storage", onStorage);
-    return () => {
-      window.removeEventListener("storage", onStorage);
-    };
-  }, [
-    clearRefreshTimer,
-    scheduleRefresh,
-    setValidatedPrincipal,
-    teardownSession,
-  ]);
-
-  // Cleanup all timers on unmount.
-  useEffect(() => {
-    return () => {
-      mountedRef.current = false;
-      identityRef.current?.controller.abort();
-      identityRef.current = null;
-      clearRefreshTimer();
-    };
-  }, [clearRefreshTimer]);
+  }, [expireSession]);
 
   const value = useMemo<AuthContextValue>(
     () => ({

@@ -54,6 +54,12 @@ var ErrOIDCStateStoreUnavailable = errors.New("oidc state store unavailable")
 // sessions, or legacy sessions created before refresh support).
 var ErrSessionNotRefreshable = errors.New("session is not refreshable")
 
+// ErrSessionAuthenticationReadFailed indicates a bearer lookup or active principal read failed.
+var ErrSessionAuthenticationReadFailed = errors.New("session authentication read failed")
+
+// ErrSessionRefreshNotStarted indicates preparation failed before the session rotation was attempted.
+var ErrSessionRefreshNotStarted = errors.New("session renewal did not start")
+
 // BootstrapAdminInput carries the first-admin profile and request metadata.
 type BootstrapAdminInput struct {
 	DisplayName string
@@ -486,7 +492,10 @@ func (s *IdentityService) AuthenticateBearerToken(ctx context.Context, rawToken 
 	}
 	session, err := s.sessionByHash(ctx, hash)
 	if err != nil {
-		return nil, err
+		if errors.Is(err, ErrUnauthenticated) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w", ErrSessionAuthenticationReadFailed, err)
 	}
 	if session.RevokedAt != nil {
 		// Reuse of a revoked credential. If the rotation family still has an
@@ -502,7 +511,11 @@ func (s *IdentityService) AuthenticateBearerToken(ctx context.Context, rawToken 
 		}
 		return nil, ErrUnauthenticated
 	}
-	return s.activeSessionPrincipal(ctx, session)
+	principal, err := s.activeSessionPrincipal(ctx, session)
+	if err != nil && !errors.Is(err, ErrUnauthenticated) {
+		return nil, fmt.Errorf("%w: %w", ErrSessionAuthenticationReadFailed, err)
+	}
+	return principal, err
 }
 
 // RevalidateSession checks the credential bound to an authenticated
@@ -708,7 +721,7 @@ func (s *IdentityService) RefreshSession(ctx context.Context, principal *AuthPri
 	// A principal read failure must leave the caller's current bearer usable.
 	p, err := s.principalForUser(ctx, user)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrSessionRefreshNotStarted, err)
 	}
 	rotated, err := s.sessionRepo.RotateWithAudit(ctx, current.ID, successor, now)
 	if err != nil {

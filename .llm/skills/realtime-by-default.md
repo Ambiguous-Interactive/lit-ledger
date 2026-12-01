@@ -30,7 +30,10 @@ the singleton lives at
 [`web/src/lib/realtime.ts`](../../web/src/lib/realtime.ts).
 Authenticated streams use the bearer-session fetch in
 [`web/src/lib/sse-source.ts`](../../web/src/lib/sse-source.ts). Exercise
-an actual signed-in browser when changing the transport or session lifecycle.
+a signed-in browser when changing the transport or session lifecycle. Hold
+a successful renewal response and exercise a new tab, a buffered download,
+and a write queued before an account switch. Protected requests use the
+shared fetch path so they can check their login after the renewal wait.
 
 Enforced by `web/src/__tests__/no-refetch-interval.contract.test.ts`,
 which scans `web/src/pages/**/*.tsx` and

@@ -112,7 +112,7 @@ export function LoginPage() {
           displayName: trimmedName,
           ...(trimmedEmail !== "" ? { email: trimmedEmail } : {}),
         });
-        applySession(payload);
+        await applySession(payload);
         void navigate(destination, { replace: true });
       } catch (caught) {
         setError(bootstrapErrorMessage(caught));

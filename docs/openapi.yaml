@@ -128,7 +128,9 @@ paths:
         "429":
           description: Session refresh attempts are rate-limited.
         "500":
-          description: Internal server error during session refresh.
+          description: Internal server error during session refresh. The client cannot infer whether rotation committed.
+        "503":
+          description: Session rotation was never attempted when the error message is "session renewal did not start".
   /api/auth/status:
     get:
       operationId: getAuthStatus

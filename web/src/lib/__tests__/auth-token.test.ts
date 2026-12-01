@@ -7,6 +7,7 @@ import {
   registerAuthHandlers,
   setAuthToken,
   subscribe,
+  withSessionRefreshLock,
 } from "@/lib/auth-token";
 
 describe("auth-token", () => {
@@ -112,6 +113,68 @@ describe("auth-token", () => {
     } finally {
       grantLock();
       vi.unstubAllGlobals();
+    }
+  });
+
+  it("lets another shared request run when a slow transfer delays renewal", async () => {
+    vi.useFakeTimers();
+    let finishTransfer!: () => void;
+    const transfer = new Promise<void>((resolve) => {
+      finishTransfer = resolve;
+    });
+    let sharedHolder = false;
+    let renewalWaiting = false;
+    const request = async <T>(
+      _name: string,
+      options: LockOptions,
+      callback: () => Promise<T>,
+    ): Promise<T> => {
+      if (options.mode === "exclusive" && sharedHolder) {
+        renewalWaiting = true;
+        try {
+          return await new Promise<T>((_, reject) => {
+            options.signal?.addEventListener(
+              "abort",
+              () => reject(options.signal?.reason),
+              { once: true },
+            );
+          });
+        } finally {
+          renewalWaiting = false;
+        }
+      }
+      if (options.mode === "shared" && renewalWaiting) {
+        throw new Error("Renewal is still blocking the queue");
+      }
+      return callback();
+    };
+    vi.stubGlobal("navigator", { locks: { request } });
+
+    try {
+      const refresh = vi.fn().mockResolvedValue("renewed");
+      registerAuthHandlers({ refresh });
+      const response = withSessionRefreshLock("shared", async () => {
+        sharedHolder = true;
+        await transfer;
+        sharedHolder = false;
+      });
+      const renewal = refreshAuthTokenOnce();
+      expect(renewalWaiting).toBe(true);
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      await expect(
+        withSessionRefreshLock("shared", async () => "another response"),
+      ).resolves.toBe("another response");
+      expect(refresh).not.toHaveBeenCalled();
+      finishTransfer();
+      await response;
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(renewal).resolves.toBe("renewed");
+      expect(refresh).toHaveBeenCalledOnce();
+    } finally {
+      finishTransfer();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
     }
   });
 

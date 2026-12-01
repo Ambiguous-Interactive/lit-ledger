@@ -14,7 +14,7 @@
  * not here, so a panel can be reused outside the dashboard without
  * re-implementing its data fetch.
  */
-import { fetchApi } from "@/lib/api";
+import { fetchApi, fetchApiRaw } from "@/lib/api";
 import type { ListResponse } from "@/lib/types";
 
 /**
@@ -281,7 +281,7 @@ async function fetchExportBlob(
   params: RangeQueryInput,
 ): Promise<Blob> {
   const qs = buildRangeQuery(params);
-  const response = await fetch(`/api/otel/${kind}/export${qs}`);
+  const response = await fetchApiRaw(`/otel/${kind}/export${qs}`);
   if (!response.ok) {
     throw new Error(`Export failed: ${response.status} ${response.statusText}`);
   }

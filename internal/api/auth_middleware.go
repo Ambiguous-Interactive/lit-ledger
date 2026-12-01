@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -27,6 +28,11 @@ func routeAuthenticationMiddleware(svc *services.IdentityService) echo.Middlewar
 
 			principal, err := svc.AuthenticateBearerToken(c.Request().Context(), bearerToken(c))
 			if err != nil {
+				if c.Request().Method == http.MethodPost &&
+					c.Path() == "/api/auth/session/refresh" &&
+					errors.Is(err, services.ErrSessionAuthenticationReadFailed) {
+					return respondSessionRefreshNotStarted(c, err)
+				}
 				return handleError(c, err)
 			}
 			c.Set(authPrincipalContextKey, principal)

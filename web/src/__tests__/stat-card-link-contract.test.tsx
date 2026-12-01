@@ -50,6 +50,14 @@ describe("stat-card link contract", () => {
       http.get("/api/authors", () => HttpResponse.json(listWithTotal(3))),
       http.get("/api/loans", () => HttpResponse.json(listWithTotal(2))),
       http.get("/api/contacts", () => HttpResponse.json(listWithTotal(5))),
+      http.get("/api/books/source-counts", () =>
+        HttpResponse.json({
+          data: [{ source: "calibre", count: 10 }],
+          meta: { total: 1, limit: 20, offset: 0 },
+          totalBooks: 10,
+          sum: 10,
+        }),
+      ),
       http.get("/api/books/media-type-counts", () =>
         HttpResponse.json({
           digital: 4,
@@ -66,8 +74,8 @@ describe("stat-card link contract", () => {
     await waitFor(() => {
       expect(screen.getByTestId("stat-card-books")).toBeInTheDocument();
     });
-    // Allow the source / media strips to materialize too.
-    await screen.findByTestId("dashboard-source-strip");
+    // Wait for the populated source strip rather than its loading skeleton.
+    await screen.findByTestId("stat-card-source-calibre");
 
     const cards = Array.from(
       document.querySelectorAll<HTMLElement>('[data-testid^="stat-card"]'),

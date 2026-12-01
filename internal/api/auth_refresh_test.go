@@ -78,6 +78,53 @@ func TestAuthRefreshSessionRotatesToken(t *testing.T) {
 	}
 }
 
+func TestAuthRefreshSessionAuthenticationFailureReportsNoRotation(t *testing.T) {
+	t.Parallel()
+
+	e, database := setupTestServer(t)
+	token := bootstrapAdminSessionToken(t, e, "Refresh unavailable admin")
+	if err := database.Reader().Close(); err != nil {
+		t.Fatalf("closing reader: %v", err)
+	}
+
+	rec := doRequestWithHeaders(t, e, http.MethodPost, "/api/auth/session/refresh", "", map[string]string{
+		echo.HeaderAuthorization: "Bearer " + token,
+	})
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("refresh status = %d, want 503. body=%s", rec.Code, rec.Body.String())
+	}
+	var response struct {
+		Error struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	parseJSON(t, rec.Body, &response)
+	if response.Error.Code != http.StatusServiceUnavailable || response.Error.Message != "session renewal did not start" {
+		t.Fatalf("refresh error = %+v, want explicit pre-rotation failure", response.Error)
+	}
+}
+
+func TestAuthRefreshSessionReplayCleanupFailureIsNotRecoverable(t *testing.T) {
+	t.Parallel()
+
+	e, database := setupTestServer(t)
+	original := bootstrapAdminSessionToken(t, e, "Refresh replay admin")
+	headers := map[string]string{echo.HeaderAuthorization: "Bearer " + original}
+	rotation := doRequestWithHeaders(t, e, http.MethodPost, "/api/auth/session/refresh", "", headers)
+	if rotation.Code != http.StatusCreated {
+		t.Fatalf("initial rotation status = %d, want 201. body=%s", rotation.Code, rotation.Body.String())
+	}
+	if err := database.Writer().Close(); err != nil {
+		t.Fatalf("closing writer: %v", err)
+	}
+
+	replay := doRequestWithHeaders(t, e, http.MethodPost, "/api/auth/session/refresh", "", headers)
+	if replay.Code != http.StatusInternalServerError {
+		t.Fatalf("replay with unavailable family cleanup status = %d, want 500. body=%s", replay.Code, replay.Body.String())
+	}
+}
+
 func TestAuthRefreshSessionMissingBearerReturnsUnauthorized(t *testing.T) {
 	t.Parallel()
 

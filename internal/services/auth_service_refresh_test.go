@@ -143,7 +143,7 @@ func TestIdentityServiceRefreshSessionPreservesBearerOnPrincipalReadFailure(t *t
 	svc.WithMemberships(db.NewLibraryMembershipRepository(unavailable))
 	svc.token = func() (string, error) { return "refresh-reader-successor", nil }
 	result, err := svc.RefreshSession(ctx, current, RefreshSessionInput{})
-	if result != nil || err == nil || errors.Is(err, ErrUnauthenticated) || !strings.Contains(err.Error(), "loading library memberships") {
+	if result != nil || !errors.Is(err, ErrSessionRefreshNotStarted) || !strings.Contains(err.Error(), "loading library memberships") {
 		t.Fatalf("RefreshSession with unavailable memberships returned result=%+v, err=%v, want membership read failure", result, err)
 	}
 

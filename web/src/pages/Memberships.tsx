@@ -222,12 +222,7 @@ function Memberships() {
       libraryScope: string;
       role: InvitationRole;
       requireOidc?: boolean;
-    }) => {
-      if (!auth.token) {
-        throw new Error("You must be signed in to create invitations.");
-      }
-      return createInvitation(auth.token, variables);
-    },
+    }) => createInvitation(variables),
     onSuccess: (result, variables) => {
       setCreatedInviteToken({
         token: result.invitationToken,
