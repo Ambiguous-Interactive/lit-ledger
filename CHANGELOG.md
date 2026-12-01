@@ -365,6 +365,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Security
 
+- Update Expo's Windows development tooling to use `cross-spawn` 7.1.2, which includes the fix for CVE-2026-137199.
+
 - Bind regular web single sign-on to the browser that started it. A callback without the matching cookie leaves the pending sign-in usable in its original browser. A temporary state-store error preserves the cookie for retry.
 
 - Move the Go toolchain to 1.26.7, resolving seven called stdlib
