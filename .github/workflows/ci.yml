@@ -574,47 +574,7 @@ jobs:
 
       - name: Install dependencies
         shell: bash
-        run: |
-          set +e
-          npm ci 2>&1 | tee npm-ci-install.log
-          pipestatus=("${PIPESTATUS[@]}")
-          npm_ci_rc=${pipestatus[0]}
-          tee_rc=${pipestatus[1]}
-          set -e
-
-          if [[ "$npm_ci_rc" -eq 0 ]]; then
-            npm_ci_succeeded=true
-          else
-            npm_ci_succeeded=false
-          fi
-
-          {
-            echo "{"
-            echo "  \"npmCiExitCode\": ${npm_ci_rc},"
-            echo "  \"teeExitCode\": ${tee_rc},"
-            echo "  \"succeeded\": ${npm_ci_succeeded},"
-            echo "  \"logPath\": \"npm-ci-install.log\""
-            echo "}"
-          } > npm-ci-install-diagnostics.json
-
-          {
-            echo "### Frontend npm ci diagnostics"
-            echo ""
-            echo "- npm_ci_exit_code=${npm_ci_rc}"
-            echo "- tee_exit_code=${tee_rc}"
-            echo "- diagnostics_file=npm-ci-install-diagnostics.json"
-            echo "- install_log=npm-ci-install.log"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          if [[ "$tee_rc" -ne 0 ]]; then
-            echo "::error::npm ci diagnostics capture failed (tee exit code ${tee_rc})"
-            exit "$tee_rc"
-          fi
-
-          if [[ "$npm_ci_rc" -ne 0 ]]; then
-            echo "::error::npm ci failed (see npm-ci-install.log and npm-ci-install-diagnostics.json)"
-            exit "$npm_ci_rc"
-          fi
+        run: bash scripts/npm-ci-with-diagnostics.sh
 
       - name: Build shared frontend packages
         run: npm run build:packages

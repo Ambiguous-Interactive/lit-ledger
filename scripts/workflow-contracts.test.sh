@@ -100,10 +100,9 @@ bash scripts/ensure-go-lint-tool\.sh honnef\.co/go/tools/cmd/staticcheck@v0\.8\.
 bash scripts/ensure-go-lint-tool\.sh golang\.org/x/tools/cmd/goimports@v0\.53\.0|ci workflow must install goimports via pinned go install
 go install golang\.org/x/vuln/cmd/govulncheck@ef4cb2f7cae47fe3e21fc596455f694951867b29|ci workflow must install govulncheck pinned to its immutable commit SHA
 XDG_CACHE_HOME=.*\.cache/staticcheck|ci workflow backend lint must pin staticcheck cache path for deterministic runner behavior
-pipestatus=\("\$\{PIPESTATUS\[@\]\}"\)|ci workflow must snapshot PIPESTATUS in one statement before reading individual indices (covers staticcheck + npm ci sites)
+pipestatus=\("\$\{PIPESTATUS\[@\]\}"\)|ci workflow must snapshot PIPESTATUS in one statement before reading individual indices
 staticcheck_rc=\$\{pipestatus\[0\]\}|staticcheck step must read its rc from the local pipestatus snapshot
-tee_rc=\$\{pipestatus\[1\]\}|staticcheck/npm ci steps must read tee rc from the local pipestatus snapshot
-npm_ci_rc=\$\{pipestatus\[0\]\}|frontend npm ci diagnostics step must read npm ci rc from the local pipestatus snapshot
+tee_rc=\$\{pipestatus\[1\]\}|staticcheck step must read tee rc from the local pipestatus snapshot
 ^[[:space:]]*name:[[:space:]]+Test Backend \(\$\{\{ matrix\.os \}\}, \$\{\{ matrix\.shard \}\}\)[[:space:]]*$|backend test job name must include matrix os interpolation
 ^[[:space:]]*name:[[:space:]]+Test Frontend \(\$\{\{ matrix\.os \}\}, \$\{\{ matrix\.shard \}\}\)[[:space:]]*$|frontend test job name must include matrix os interpolation
 ^[[:space:]]*-[[:space:]]*name:[[:space:]]+Dependency major guard \(pre-install\)[[:space:]]*$|frontend lint job must declare an eslint major guard step (ordering enforced separately by the lint-frontend step-ordering scanner)
@@ -113,7 +112,6 @@ web/peer-deps-report\.json|frontend lint artifact upload must include peer depen
 web/eslint-stack-report\.json|frontend lint artifact upload must include eslint stack diagnostics
 npm-ci-install\.log|frontend lint artifact upload must include npm ci install log diagnostics
 npm-ci-install-diagnostics\.json|frontend lint artifact upload must include npm ci diagnostics json
-npm ci failed \(see npm-ci-install\.log and npm-ci-install-diagnostics\.json\)|frontend npm ci failures must reference persisted diagnostics artifacts
 ^[[:space:]]*-[[:space:]]*target:[[:space:]]*linux-amd64[[:space:]]*$|build matrix must include linux-amd64 target
 ^[[:space:]]*-[[:space:]]*target:[[:space:]]*linux-arm64[[:space:]]*$|build matrix must include linux-arm64 target
 ^[[:space:]]*-[[:space:]]*target:[[:space:]]*darwin-amd64[[:space:]]*$|build matrix must include darwin-amd64 target
@@ -2181,65 +2179,6 @@ fi
 
 # The Node workflow contracts above compare each job's parsed tool-cache key
 # and paths with the actual install commands, including the govulncheck SHA.
-
-# The lint-frontend npm ci diagnostics step relies on bash-specific
-# PIPESTATUS; lock shell: bash to avoid cross-shell regressions.
-if [[ -f "$CI_WORKFLOW" ]]; then
-    frontend_install_shell_status="$(awk '
-        BEGIN { in_step=0; seen_shell=0; saw_target=0; saw_marker=0; missing_shell=0 }
-        { sub(/\r$/, "", $0) }
-        /^[[:space:]]*-[[:space:]]*name:[[:space:]]+Install dependencies[[:space:]]*$/ {
-            if (in_step == 1 && saw_marker == 1 && seen_shell == 0) {
-                missing_shell=1
-            }
-            in_step=1
-            seen_shell=0
-            saw_marker=0
-            next
-        }
-        in_step == 1 && /^[[:space:]]*-[[:space:]]*name:/ {
-            if (saw_marker == 1 && seen_shell == 0) {
-                missing_shell=1
-            }
-            in_step=0
-            next
-        }
-        in_step == 1 && /npm-ci-install\.log/ {
-            saw_target=1
-            saw_marker=1
-        }
-        in_step == 1 && /^[[:space:]]*shell:[[:space:]]*bash[[:space:]]*$/ {
-            seen_shell=1
-        }
-        END {
-            if (in_step == 1 && saw_marker == 1 && seen_shell == 0) {
-                missing_shell=1
-            }
-            if (saw_target == 0) {
-                print "MISSING:frontend-install-step"
-            } else if (missing_shell == 1) {
-                print "MISSING:frontend-install-shell-bash"
-            }
-        }
-    ' "$CI_WORKFLOW")"
-
-    case "$frontend_install_shell_status" in
-        MISSING:frontend-install-step)
-            contract_record_failure \
-                "CI workflow must define lint-frontend npm ci diagnostics step" \
-                "$CI_WORKFLOW" \
-                "frontend-install-step" \
-                "npm-ci-install.log"
-            ;;
-        MISSING:frontend-install-shell-bash)
-            contract_record_failure \
-                "lint-frontend npm ci diagnostics step must pin shell: bash for PIPESTATUS reliability" \
-                "$CI_WORKFLOW" \
-                "frontend-install-step-shell" \
-                "shell: bash"
-            ;;
-    esac
-fi
 
 # Step-ordering scanner: the `Dependency major guard (pre-install)` step in
 # the lint-frontend job MUST appear strictly BEFORE the `Install dependencies`

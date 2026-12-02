@@ -256,6 +256,10 @@ CI, release builds, and the devcontainer use Node.js 26 with npm 12.2.3.
 For a local checkout, install the npm version declared in `package.json`
 before running `npm ci`.
 
+To capture the same dependency-install diagnostics as frontend CI, run
+`bash scripts/npm-ci-with-diagnostics.sh` from the repository root. It writes
+`npm-ci-install.log` and `npm-ci-install-diagnostics.json`.
+
 The web, mobile, and shared workspace build scripts use the native
 TypeScript 7 compiler. To run the same compiler from the repository root,
 use `npm run tsc -- <arguments>`. ESLint and source-analysis tests use the

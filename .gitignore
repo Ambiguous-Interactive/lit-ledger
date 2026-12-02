@@ -74,6 +74,8 @@ pr-description.md
 
 # Defense-in-depth against stray lint-script logs at repo root.
 lint.log
+/npm-ci-install.log
+/npm-ci-install-diagnostics.json
 
 logs_*.zip
 dev.txt

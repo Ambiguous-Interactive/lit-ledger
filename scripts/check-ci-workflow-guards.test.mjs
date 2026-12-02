@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 import test from "node:test";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { parse } from "yaml";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
   API_CONTRACTS_JOB_ID,
@@ -1814,6 +1817,97 @@ test("Go tool caches belong to the job and exact install pins they restore", () 
     assert.AssertionError,
   );
 });
+
+test("frontend CI runs the shared npm install diagnostics script", () => {
+  const { jobs } = parse(
+    readFileSync(
+      new URL("../.github/workflows/ci.yml", import.meta.url),
+      "utf8",
+    ),
+  );
+  const install = jobs[LINT_FRONTEND_JOB_ID].steps.find(
+    (step) => step.name === "Install dependencies",
+  );
+  assert.equal(install.shell, "bash");
+  assert.equal(install.run, "bash scripts/npm-ci-with-diagnostics.sh");
+  const report = jobs[LINT_FRONTEND_JOB_ID].steps.find(
+    (step) => step.name === "Upload ESLint report",
+  );
+  assert.equal(report.if, "${{ !cancelled() }}");
+  const artifactPaths = report.with.path.trim().split("\n");
+  assert.ok(artifactPaths.includes("npm-ci-install.log"));
+  assert.ok(artifactPaths.includes("npm-ci-install-diagnostics.json"));
+});
+
+for (const [name, npmStatus, teeStatus, summary, expected] of [
+  ["successful install", 0, 0, true, 0],
+  ["npm failure", 42, 0, true, 42],
+  ["log capture failure", 0, 17, true, 17],
+  ["npm and log capture failure", 42, 17, true, 17],
+  ["local install without a job summary", 0, 0, false, 0],
+]) {
+  test(`frontend npm install diagnostics record ${name}`, (t) => {
+    const cwd = mkdtempSync(join(tmpdir(), "lit-ledger-npm-ci-"));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    writeFileSync(
+      join(cwd, "npm"),
+      '#!/usr/bin/env bash\n[[ "$*" == ci ]] || exit 3\nprintf "npm fixture output\\n"\nexit "$TEST_NPM_EXIT"\n',
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(cwd, "tee"),
+      '#!/usr/bin/env bash\ncat > "$1"\ncat "$1"\nexit "$TEST_TEE_EXIT"\n',
+      { mode: 0o755 },
+    );
+    const env = {
+      ...process.env,
+      PATH: `${cwd}${delimiter}${process.env.PATH}`,
+      TEST_NPM_EXIT: String(npmStatus),
+      TEST_TEE_EXIT: String(teeStatus),
+    };
+    delete env.GITHUB_STEP_SUMMARY;
+    const summaryPath = join(cwd, "summary.md");
+    if (summary) env.GITHUB_STEP_SUMMARY = summaryPath;
+    const script = fileURLToPath(
+      new URL("./npm-ci-with-diagnostics.sh", import.meta.url),
+    );
+    const result = spawnSync("bash", [script], { cwd, env, encoding: "utf8" });
+    assert.ifError(result.error);
+    assert.equal(result.status, expected, result.stderr || result.stdout);
+    assert.equal(
+      readFileSync(join(cwd, "npm-ci-install.log"), "utf8"),
+      "npm fixture output\n",
+    );
+    assert.deepEqual(
+      JSON.parse(
+        readFileSync(join(cwd, "npm-ci-install-diagnostics.json"), "utf8"),
+      ),
+      {
+        npmCiExitCode: npmStatus,
+        teeExitCode: teeStatus,
+        succeeded: npmStatus === 0,
+        logPath: "npm-ci-install.log",
+      },
+    );
+    if (summary) {
+      const report = readFileSync(summaryPath, "utf8");
+      assert.ok(report.includes(`- npm_ci_exit_code=${npmStatus}\n`));
+      assert.ok(report.includes(`- tee_exit_code=${teeStatus}\n`));
+      assert.ok(
+        report.includes("- diagnostics_file=npm-ci-install-diagnostics.json\n"),
+      );
+      assert.ok(report.includes("- install_log=npm-ci-install.log\n"));
+    }
+    if (teeStatus) {
+      assert.match(result.stdout, /npm ci diagnostics capture failed/);
+    } else if (npmStatus) {
+      assert.match(
+        result.stdout,
+        /npm ci failed \(see npm-ci-install\.log and npm-ci-install-diagnostics\.json\)/,
+      );
+    }
+  });
+}
 
 test("Postgres contracts cache their own Go builds against the module inputs", () => {
   const { jobs } = parse(
