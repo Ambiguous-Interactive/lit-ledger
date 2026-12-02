@@ -336,6 +336,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Changed
 
+- Update the web HTML sanitizer to DOMPurify 3.5.1 and the mobile workspace to Expo 58.1.1 and Expo Router 58.0.34.
+
 - Update Vite's React plugin to 6.3.1.
 
 - Update the web workspace to Lucide React 1.86.0.

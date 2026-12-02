@@ -988,33 +988,17 @@ jobs:
       - name: Set up project npm
         uses: ./.github/actions/setup-npm
 
-      - name: Build frontend
+      - name: Install dependencies and build shared packages
         run: |
           set -euo pipefail
           npm ci
           npm run build:packages
-          echo "::group::Frontend build diagnostics"
-          trap 'echo "::endgroup::"' EXIT
-          typescript_version="$(node scripts/tsc.mjs --version)"
-          echo "typescript=$typescript_version"
-          if [[ "$typescript_version" != "Version 7."* ]]; then
-            echo "::error::Expected the native TypeScript 7 compiler"
-            exit 1
-          fi
-          # tsc --showConfig emits resolved JSON (without comments); use it to
-          # surface the effective target/strict settings that shaped the build.
-          node scripts/tsc.mjs --showConfig -p web/tsconfig.app.json > "${RUNNER_TEMP}/tsconfig.resolved.json"
-          node --input-type=module -e '
-            import fs from "node:fs";
-            const c = JSON.parse(
-              fs.readFileSync(process.env.RUNNER_TEMP + "/tsconfig.resolved.json", "utf8"),
-            ).compilerOptions || {};
-            console.log("tsconfig.app.compilerOptions.target=" + c.target);
-            console.log("tsconfig.app.compilerOptions.strict=" + c.strict);
-          '
-          trap - EXIT
-          echo "::endgroup::"
-          npm run build --workspace web
+
+      - name: Report frontend compiler configuration
+        run: node scripts/report-frontend-compiler.mjs
+
+      - name: Build frontend
+        run: npm run build --workspace web
 
       - name: Verify frontend assets
         run: python3 scripts/verify-frontend-dist.py web/dist
