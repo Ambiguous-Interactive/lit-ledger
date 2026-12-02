@@ -7,10 +7,13 @@ two missed picker matches and is now used by the picker.
 
 ## Run the evaluation
 
-Run from the repository root with the Go toolchain from `go.mod`, Node 22
-or newer, the workspace dependencies, and Playwright Chromium installed.
+Run from the repository root with the Go toolchain from `go.mod` and Node.js
+26, as in CI. Install the workspace dependencies and the Chromium version used
+by the web workspace before generating the report.
 
 ```bash
+npm ci --workspaces --include-workspace-root
+npm exec --workspace web -- playwright install chromium
 node scripts/evaluate-metadata-matching.mjs > /tmp/metadata-matching-evaluation.json
 ```
 

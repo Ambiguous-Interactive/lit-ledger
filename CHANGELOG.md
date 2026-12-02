@@ -336,6 +336,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Changed
 
+- Use GitHub's setup-node 7.2.0 in CI and release workflows.
+
 - Use one native TypeScript 7 compiler for workspace builds and type checks.
   Update the SQLite driver to 1.64.0, Lucide React to 1.85.0, and the web
   event stream and Tailwind class merging dependencies.
@@ -395,6 +397,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   (GO-2026-6061, xDS RBAC and HTTP/2 transport server vulnerabilities).
 
 ### Fixed
+
+- The metadata-matching evaluation runs after a clean workspace install, including when npm installs Playwright under the web workspace.
 
 - Tabs sharing a web login on HTTPS or localhost stay signed in during session renewal. New tabs and downloads wait for the renewed credential, and a queued change stops if the account switches. An expiry check keeps a replacement login that the browser has already stored. Operator exports and dependency controls send the signed-in credential.
 

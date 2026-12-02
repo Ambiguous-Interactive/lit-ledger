@@ -1,8 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { createRequire, stripTypeScriptTypes } from "node:module";
 import { fileURLToPath } from "node:url";
-import { chromium } from "@playwright/test";
-import ts from "typescript";
+
+// npm can install Playwright under web/node_modules instead of hoisting it.
+const requireFromWeb = createRequire(
+  new URL("../web/package.json", import.meta.url),
+);
+const { chromium } = requireFromWeb("@playwright/test");
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const fixture = JSON.parse(
@@ -44,12 +49,7 @@ const pickerSource = readFileSync(
   new URL("../web/src/lib/candidates.ts", import.meta.url),
   "utf8",
 );
-const pickerModule = ts.transpileModule(pickerSource, {
-  compilerOptions: {
-    module: ts.ModuleKind.ESNext,
-    target: ts.ScriptTarget.ES2022,
-  },
-}).outputText;
+const pickerModule = stripTypeScriptTypes(pickerSource);
 
 const browser = await chromium.launch();
 let evaluated;

@@ -257,6 +257,9 @@ TypeScript 7 compiler. To run the same compiler from the repository root,
 use `npm run tsc -- <arguments>`. ESLint and source-analysis tests use the
 TypeScript 6 JavaScript API.
 
+Use the [metadata-matching evaluation](docs/metadata-matching-evaluation.md)
+to compare the backend scorer with the candidate picker running in Chromium.
+
 For a warm edit loop under one second, start with the smallest test that exercises the behavior you are changing. Keep Vitest open between saves and use `-t` to select a test by name.
 
 ```bash
