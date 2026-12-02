@@ -1011,6 +1011,26 @@ test("PLAN.md contracts job must not allow advisory low-cost AWS checks", () => 
   }
 });
 
+test("api-contracts job checks installed Expo dependencies before mobile typechecking", () => {
+  const { jobs } = parse(
+    readFileSync(
+      new URL("../.github/workflows/ci.yml", import.meta.url),
+      "utf8",
+    ),
+  );
+  const steps = jobs[API_CONTRACTS_JOB_ID].steps;
+  const command =
+    "EXPO_OFFLINE=1 npm exec --offline --workspace @lit-ledger/mobile -- expo install --check";
+  const install = steps.findIndex((step) => step.run === "npm ci");
+  const check = steps.findIndex((step) => step.run === command);
+  const typecheck = steps.findIndex(
+    (step) => step.run === "npm run typecheck:mobile",
+  );
+  assert.ok(install >= 0 && check > install && typecheck > check);
+  assert.equal(steps[check].if, undefined);
+  assert.equal(steps[check]["continue-on-error"], undefined);
+});
+
 test("api-contracts job must gate mobile unused export checks", () => {
   const cases = [
     {

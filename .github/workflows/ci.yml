@@ -751,6 +751,10 @@ jobs:
       - name: Install workspace dependencies
         run: npm ci
 
+      - name: Check Expo SDK dependency compatibility
+        # Validate against the dependency map bundled with the installed SDK.
+        run: EXPO_OFFLINE=1 npm exec --offline --workspace @lit-ledger/mobile -- expo install --check
+
       - name: Check generated API client freshness
         run: npm run check:api-client
 
