@@ -589,6 +589,10 @@ combined_packages="$(printf '%s\n' "$first_shard" "$second_shard" | LC_ALL=C sor
 if [[ -z "$first_shard" || -z "$second_shard" || "$combined_packages" != "$all_packages" ]]; then
   contract_record_failure "Windows Go shards must partition the full package inventory" "$MAKEFILE" "shard-coverage" "$combined_packages"
 fi
+if [[ "$first_shard" != ./internal/services ]]; then
+  contract_record_failure "The first Windows Go shard must run services on its own runner" \
+    "$SCRIPT_DIR/list-backend-packages.sh" "shard-balance" "$first_shard"
+fi
 
 groups=""
 for entry in test-scripts dev-reliability; do

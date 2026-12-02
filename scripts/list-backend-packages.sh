@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Windows timings (CI run 45088631722): api + services took 215 package-
-# seconds; db + calibre + the remaining packages took about 190. Assign
-# every new package to the second group until fresh timings warrant a rebalance.
+# On Windows (CI run 46822497418), services took 312s alongside api. The
+# second shard finished in 206s. Give services a runner to itself and keep
+# new packages in the second shard until hosted timings warrant a rebalance.
 shard="${1:-1/1}"
 case "$shard" in
     1/1|1/2|2/2) ;;
@@ -20,7 +20,7 @@ git ls-files -z -- '*.go' \
             *) dir=. ;;
         esac
         case "$dir" in
-            ./internal/api|./internal/services) group=1/2 ;;
+            ./internal/services) group=1/2 ;;
             *) group=2/2 ;;
         esac
         if [[ "$shard" == 1/1 || "$shard" == "$group" ]]; then

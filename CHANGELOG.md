@@ -336,6 +336,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Changed
 
+- Update the web workspace to Lucide React 1.86.0.
+
 - Update Vite to 8.4.1 for development, production builds, and Vitest.
 
 - Use npm 12.2.3 for workspace installs in CI, release builds, and the devcontainer.
