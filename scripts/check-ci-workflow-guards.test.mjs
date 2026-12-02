@@ -176,6 +176,7 @@ const baseWorkflow = () => ({
         {
           name: "Run tests",
           if: "${{ matrix.os != 'ubuntu-latest' }}",
+          shell: "bash",
           run: "npm run test --workspace web -- --shard=${{ matrix.shard }}",
         },
         {
@@ -763,6 +764,17 @@ test("frontend jobs must gate lint, typecheck, coverage, and e2e checks", () => 
         ].steps.filter((step) => step.name !== "Typecheck test sources");
       },
       want: [`jobs.${TEST_FRONTEND_JOB_ID} must typecheck web test sources`],
+    },
+    {
+      name: "sharded frontend tests use the Windows default shell",
+      mutate: (workflow) => {
+        delete workflow.jobs[TEST_FRONTEND_JOB_ID].steps.find(
+          (step) => step.name === "Run tests",
+        ).shell;
+      },
+      want: [
+        `jobs.${TEST_FRONTEND_JOB_ID} Run tests step must use Bash to forward the Vitest shard flag`,
+      ],
     },
     {
       name: "coverage replaced with normal tests",

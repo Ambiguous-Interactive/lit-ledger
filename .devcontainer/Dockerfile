@@ -23,8 +23,9 @@
 # clean the apt lists cache so every subsequent `apt-get update` starts from
 # a known-good state.
 #
-# Node.js (node/npm/npx/corepack) is installed below from the official
-# nodejs.org tarball, so removing the Yarn apt source has no functional impact.
+# Node.js is installed from the verified official nodejs.org tarball, with
+# pinned npm and Corepack versions installed afterward. These tools do not
+# depend on the Yarn apt source.
 # =============================================================================
 
 # Keep the Go version segment in major.minor form (for example 1.26):
@@ -43,6 +44,8 @@ FROM mcr.microsoft.com/devcontainers/go:2.3.7-1.27-bookworm
 # shell initialization or environment variables.
 # Bump NODE_VERSION to move Node lines; the SHA256 verification is mandatory.
 ARG NODE_VERSION=26.14.0
+# Keep in sync with the root package.json packageManager field.
+ARG NPM_VERSION=12.2.3
 # Node 25 and newer ship npm and npx without Corepack.
 ARG COREPACK_VERSION=0.36.0
 RUN set -eu; \
@@ -67,7 +70,8 @@ RUN set -eu; \
 	ln -sfn "$node_dir/bin/node" /usr/local/bin/node; \
 	ln -sfn "$node_dir/bin/npm" /usr/local/bin/npm; \
 	ln -sfn "$node_dir/bin/npx" /usr/local/bin/npx; \
-	PATH="$node_dir/bin:$PATH" npm install --global --prefix "$node_dir" --no-audit --no-fund "corepack@${COREPACK_VERSION}"; \
+	PATH="$node_dir/bin:$PATH" npm install --global --prefix "$node_dir" --no-audit --no-fund "npm@${NPM_VERSION}" "corepack@${COREPACK_VERSION}"; \
+	test "$(npm --version)" = "$NPM_VERSION"; \
 	ln -sfn "$node_dir/bin/corepack" /usr/local/bin/corepack; \
 	rm -f "${work_dir}/${tarball_name}" "${work_dir}/SHASUMS256.txt"; \
 	rmdir "$work_dir"; \

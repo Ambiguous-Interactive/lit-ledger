@@ -252,6 +252,10 @@ waits 30 seconds between attempts. Queued work resumes after repair succeeds.
 
 ## Focused development checks
 
+CI, release builds, and the devcontainer use Node.js 26 with npm 12.2.3.
+For a local checkout, install the npm version declared in `package.json`
+before running `npm ci`.
+
 The web, mobile, and shared workspace build scripts use the native
 TypeScript 7 compiler. To run the same compiler from the repository root,
 use `npm run tsc -- <arguments>`. ESLint and source-analysis tests use the

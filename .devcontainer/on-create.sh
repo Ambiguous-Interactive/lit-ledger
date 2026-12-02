@@ -64,6 +64,7 @@ install_npm_cli_latest() {
 	local version=""
 	local latest_version=""
 	local installed_version=""
+	local install_args=(--global --no-audit --no-fund "${NPM_NETWORK_ARGS[@]}")
 
 	echo ">> Installing ${label}..."
 
@@ -93,7 +94,14 @@ install_npm_cli_latest() {
 		return 0
 	fi
 
-	if npm install --global --no-audit --no-fund "${NPM_NETWORK_ARGS[@]}" "${package_name}@${latest_version}"; then
+	# These launchers need their own postinstall scripts under npm 12.
+	case "$package_name" in
+		@anthropic-ai/claude-code | opencode-ai)
+			install_args+=("--allow-scripts=$package_name")
+			;;
+	esac
+
+	if npm install "${install_args[@]}" "${package_name}@${latest_version}"; then
 		installed_version="$(installed_npm_cli_version "$package_name")"
 		if [[ "$installed_version" == "$latest_version" ]] && npm_cli_is_usable "$binary_name" "$installed_version"; then
 			version="$($binary_name --version 2>/dev/null | head -n1 || true)"

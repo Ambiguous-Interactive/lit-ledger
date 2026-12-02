@@ -99,6 +99,18 @@ install)
 	if [[ "${FAKE_NPM_MODE:-unavailable}" == "moving-tag" ]]; then
 		package_spec="${!#}"
 		printf '%s\n' "$package_spec" >>"${FAKE_NPM_INSTALL_LOG:?}"
+		approvals=()
+		for arg in "$@"; do
+			[[ "$arg" != --allow-scripts* ]] || approvals+=("$arg")
+		done
+		case "$package_spec" in
+		"@anthropic-ai/claude-code@"* | "opencode-ai@"*)
+			[[ "${approvals[*]}" == "--allow-scripts=${package_spec%@*}" ]] || exit 1
+			;;
+		*)
+			((${#approvals[@]} == 0)) || exit 1
+			;;
+		esac
 		case "$package_spec" in
 		"@anthropic-ai/claude-code@1.0.0") package_key="claude"; version="1.0.0" ;;
 		"@openai/codex@1.0.0") package_key="codex"; version="1.0.0" ;;
@@ -2018,6 +2030,16 @@ assert_absent_pattern_in_file '^FROM mcr\.microsoft\.com/devcontainers/go:[0-9]+
 
 assert_pattern_in_file '^ARG NODE_VERSION=[0-9]+\.[0-9]+\.[0-9]+$' \
 	"devcontainer Dockerfile must pin an exact Node.js version" "$DEVCONTAINER_DOCKERFILE"
+
+project_npm="$(node -p 'require("./package.json").packageManager ?? ""')"
+devcontainer_npm="$(sed -n 's/^ARG NPM_VERSION=//p' "$DEVCONTAINER_DOCKERFILE")"
+if [[ ! "$project_npm" =~ ^npm@[0-9]+\.[0-9]+\.[0-9]+$ || "$project_npm" != "npm@$devcontainer_npm" ]]; then
+	contract_record_failure \
+		"devcontainer Dockerfile must use the exact npm version declared by package.json" \
+		"$DEVCONTAINER_DOCKERFILE" \
+		"npm-version-mismatch" \
+		"packageManager=$project_npm, NPM_VERSION=$devcontainer_npm"
+fi
 
 assert_fixed_string_in_file 'nodejs.org/dist' \
 	"devcontainer Dockerfile must install Node.js from the official nodejs.org distribution" "$DEVCONTAINER_DOCKERFILE"

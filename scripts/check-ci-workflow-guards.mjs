@@ -323,15 +323,22 @@ const validateFrontendJobs = (jobs, errors) => {
       line: "npm run test --workspace web -- --shard=${{ matrix.shard }}",
       message: `jobs.${TEST_FRONTEND_JOB_ID} must run Vitest on non-Linux matrix legs`,
     });
-    if (
-      unitTestIndex !== -1 &&
-      normalizeExpression(asArray(testJob.steps)[unitTestIndex]?.if) !==
-        "matrix.os != 'ubuntu-latest'"
-    ) {
-      record(
-        errors,
-        `jobs.${TEST_FRONTEND_JOB_ID} Run tests step must be limited to non-Linux matrix legs`,
-      );
+    if (unitTestIndex !== -1) {
+      const unitTestStep = asArray(testJob.steps)[unitTestIndex];
+      if (
+        normalizeExpression(unitTestStep.if) !== "matrix.os != 'ubuntu-latest'"
+      ) {
+        record(
+          errors,
+          `jobs.${TEST_FRONTEND_JOB_ID} Run tests step must be limited to non-Linux matrix legs`,
+        );
+      }
+      if (unitTestStep.shell !== "bash") {
+        record(
+          errors,
+          `jobs.${TEST_FRONTEND_JOB_ID} Run tests step must use Bash to forward the Vitest shard flag`,
+        );
+      }
     }
     const coverageIndex = requireRunStep(testJob, errors, {
       jobId: TEST_FRONTEND_JOB_ID,

@@ -336,6 +336,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Changed
 
+- Use npm 12.2.3 for workspace installs in CI, release builds, and the devcontainer.
+
 - Use GitHub's setup-node 7.2.0 in CI and release workflows.
 
 - Use one native TypeScript 7 compiler for workspace builds and type checks.

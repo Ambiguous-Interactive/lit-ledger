@@ -40,6 +40,9 @@ jobs:
           cache: "npm"
           cache-dependency-path: package-lock.json
 
+      - name: Set up project npm
+        uses: ./.github/actions/setup-npm
+
       - name: Enforce changelog release policy
         run: bash scripts/check-changelog.sh --release-tag "${{ github.ref_name }}"
 
