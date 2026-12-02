@@ -336,6 +336,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Changed
 
+- Update Vite's React plugin to 6.3.1.
+
 - Update the web workspace to Lucide React 1.86.0.
 
 - Update Vite to 8.4.1 for development, production builds, and Vitest.
