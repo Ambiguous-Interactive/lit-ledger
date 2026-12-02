@@ -58,12 +58,17 @@ npm run preflight:all-early && bash scripts/check-go-format.sh && bash scripts/c
 ### Tier 2: Preflight-Fast / Pre-Push
 
 The hook itself stays diff-scoped and lightweight. When no relevant files
-changed, preflight-fast should finish in <5s warm. Before pushing meaningful
-backend/workflow/LLM/dev-sensitive changes:
+changed, preflight-fast should finish in <5s warm. Use the checks below before
+pushing meaningful backend, workflow, LLM, or dev-sensitive changes.
+
+Use the [nightly race workflow](../../.github/workflows/ci-nightly-race.yml)
+as the reference for the FTS5 build tag and the 50-minute per-package timeout.
+The default Go timeout is ten minutes, and `internal/api`, `internal/db`, and
+`internal/services` can exceed it under the race detector.
 
 - [ ] All Tier 1 checks pass
 - [ ] `npm run check:agent-workflow` passes for backend-sensitive changes
-- [ ] `go test -race -count=1 ./...` passes (full tests with race detector)
+- [ ] `go test -race -timeout=50m -count=1 -tags fts5 ./...` passes (full tests with race detector)
 - [ ] `staticcheck ./...` passes (advanced static analysis)
 - [ ] `golangci-lint run` passes (if configured)
 - [ ] No new `TODO`/`FIXME` without linked issue number
@@ -72,7 +77,9 @@ backend/workflow/LLM/dev-sensitive changes:
 
 ```bash
 # Run all pre-push checks
-npm run check:agent-workflow && go test -race -count=1 ./... && staticcheck ./...
+npm run check:agent-workflow && \
+  go test -race -timeout=50m -count=1 -tags fts5 ./... && \
+  staticcheck ./...
 ```
 
 ### Tier 3: Full-Verify / Pre-Merge
@@ -114,16 +121,16 @@ approval. Recheck the gates if the revision changes. Verify the merge through
 
 ## Go-Specific Gates
 
-| Gate        | Command                                 | When        |
-| ----------- | --------------------------------------- | ----------- |
-| Format      | `bash scripts/check-go-format.sh`       | Pre-commit  |
-| Imports     | `bash scripts/check-go-imports.sh`      | Pre-commit  |
-| Vet         | `go vet ./...`                          | Full-verify |
-| Build       | `go build ./...`                        | Full-verify |
-| Test        | `go test -race -count=1 ./...`          | Full-verify |
-| Staticcheck | `staticcheck ./...`                     | Full-verify |
-| Lint        | `golangci-lint run`                     | Full-verify |
-| Coverage    | `go test -coverprofile=cover.out ./...` | Pre-merge   |
+| Gate        | Command                                                | When        |
+| ----------- | ------------------------------------------------------ | ----------- |
+| Format      | `bash scripts/check-go-format.sh`                      | Pre-commit  |
+| Imports     | `bash scripts/check-go-imports.sh`                     | Pre-commit  |
+| Vet         | `go vet ./...`                                         | Full-verify |
+| Build       | `go build ./...`                                       | Full-verify |
+| Test        | `go test -race -timeout=50m -count=1 -tags fts5 ./...` | Full-verify |
+| Staticcheck | `staticcheck ./...`                                    | Full-verify |
+| Lint        | `golangci-lint run`                                    | Full-verify |
+| Coverage    | `go test -coverprofile=cover.out ./...`                | Pre-merge   |
 
 ## SQLite-Specific Gates
 
