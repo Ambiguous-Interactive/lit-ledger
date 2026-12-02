@@ -97,9 +97,6 @@ export const API_CONTRACTS_JOB_ID = "api-contracts";
 // the sibling `test-backend-coverage` job (ubuntu-only, no -race).
 export const TEST_BACKEND_JOB_ID = "test-backend";
 export const TEST_BACKEND_COVERAGE_JOB_ID = "test-backend-coverage";
-export const TEST_BACKEND_FORBIDDEN_GO_TEST_FLAGS = ["-race", "-coverprofile"];
-export const TEST_BACKEND_COVERAGE_REQUIRED_GO_TEST_FLAG = "-coverprofile";
-export const TEST_BACKEND_COVERAGE_FORBIDDEN_GO_TEST_FLAG = "-race";
 export const TEST_BACKEND_COVERAGE_RUNS_ON = "ubuntu-latest";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -675,49 +672,14 @@ const validateTestBackendShape = (jobs, errors) => {
     record(errors, `jobs.${TEST_BACKEND_JOB_ID} must exist`);
     return;
   }
-  const steps = asArray(job.steps);
-  const runStep = steps.find(
-    (step) =>
-      step && typeof step === "object" && stepName(step) === "Run tests",
-  );
-  if (!runStep) {
-    record(
-      errors,
-      `jobs.${TEST_BACKEND_JOB_ID} must include a 'Run tests' step`,
-    );
-    return;
-  }
-  if (
-    !runContainsLine(
-      stepRun(runStep),
-      'if ! backend_packages_raw="$(bash scripts/list-backend-packages.sh "${{ matrix.shard }}")"; then',
-    )
-  ) {
-    record(
-      errors,
-      `jobs.${TEST_BACKEND_JOB_ID} must select packages for matrix.shard`,
-    );
-  }
-  // Only inspect the actual `go test ...` invocation lines (comments in the
-  // run-block legitimately mention these flags to explain the policy). We
-  // inspect EVERY `go test` line so a second invocation cannot smuggle a
-  // forbidden flag past the first clean line.
-  const goTestLines = extractGoTestInvocations(stepRun(runStep));
-  if (goTestLines.length === 0) {
-    record(
-      errors,
-      `jobs.${TEST_BACKEND_JOB_ID} 'Run tests' step must invoke \`go test\``,
-    );
-    return;
-  }
-  for (const flag of TEST_BACKEND_FORBIDDEN_GO_TEST_FLAGS) {
-    if (goTestLines.some((line) => goTestLineHasFlag(line, flag))) {
-      record(
-        errors,
-        `jobs.${TEST_BACKEND_JOB_ID} 'Run tests' step must not pass ${flag}: per .llm/context.md rule 53 the PR/push/merge_group cadence runs WITHOUT -race and WITHOUT -coverprofile so feedback is fast; ${flag === "-race" ? "race detection lives in ci-nightly-race.yml" : "coverage lives in the test-backend-coverage job"}`,
-      );
-    }
-  }
+  const line =
+    'bash scripts/run-backend-ci-tests.sh shard "${{ matrix.shard }}"';
+  requireStrictRunStep(job, errors, {
+    jobId: TEST_BACKEND_JOB_ID,
+    name: "Run tests",
+    line,
+    message: `jobs.${TEST_BACKEND_JOB_ID} must include a 'Run tests' step running ${line}`,
+  });
 };
 
 const validateTestBackendCoverageShape = (jobs, errors) => {
@@ -736,66 +698,21 @@ const validateTestBackendCoverageShape = (jobs, errors) => {
       `jobs.${TEST_BACKEND_COVERAGE_JOB_ID} must run on ${TEST_BACKEND_COVERAGE_RUNS_ON} (CGO/test variability on macOS + Windows artificially lowers coverage)`,
     );
   }
-  const steps = asArray(job.steps);
-  const runStep = steps.find(
-    (step) =>
-      step &&
-      typeof step === "object" &&
-      stepName(step) === "Run tests with coverage",
-  );
-  if (!runStep) {
-    record(
-      errors,
-      `jobs.${TEST_BACKEND_COVERAGE_JOB_ID} must include a 'Run tests with coverage' step`,
-    );
-    return;
-  }
-  const goTestLines = extractGoTestInvocations(stepRun(runStep));
-  if (goTestLines.length === 0) {
-    record(
-      errors,
-      `jobs.${TEST_BACKEND_COVERAGE_JOB_ID} 'Run tests with coverage' step must invoke \`go test\``,
-    );
-    return;
-  }
-  if (
-    !goTestLines.some((line) =>
-      goTestLineHasFlag(line, TEST_BACKEND_COVERAGE_REQUIRED_GO_TEST_FLAG),
-    )
-  ) {
-    record(
-      errors,
-      `jobs.${TEST_BACKEND_COVERAGE_JOB_ID} 'Run tests with coverage' step must pass ${TEST_BACKEND_COVERAGE_REQUIRED_GO_TEST_FLAG} (otherwise the coverage gate has no input)`,
-    );
-  }
-  if (
-    goTestLines.some((line) =>
-      goTestLineHasFlag(line, TEST_BACKEND_COVERAGE_FORBIDDEN_GO_TEST_FLAG),
-    )
-  ) {
-    record(
-      errors,
-      `jobs.${TEST_BACKEND_COVERAGE_JOB_ID} 'Run tests with coverage' step must not pass ${TEST_BACKEND_COVERAGE_FORBIDDEN_GO_TEST_FLAG}: race detection lives in ci-nightly-race.yml so the PR coverage path stays fast (.llm/context.md rule 53)`,
-    );
-  }
-  // Coverage gate step must still invoke check-coverage.sh.
-  const gateStep = steps.find(
-    (step) =>
-      step &&
-      typeof step === "object" &&
-      stepName(step) === "Backend coverage gate",
-  );
-  if (!gateStep) {
-    record(
-      errors,
-      `jobs.${TEST_BACKEND_COVERAGE_JOB_ID} must include a 'Backend coverage gate' step that runs scripts/check-coverage.sh`,
-    );
-  } else if (!stepRun(gateStep).includes("scripts/check-coverage.sh")) {
-    record(
-      errors,
-      `jobs.${TEST_BACKEND_COVERAGE_JOB_ID} 'Backend coverage gate' step must invoke scripts/check-coverage.sh`,
-    );
-  }
+  const runLine =
+    "bash scripts/run-backend-ci-tests.sh coverage coverage-ubuntu-latest.out";
+  requireStrictRunStep(job, errors, {
+    jobId: TEST_BACKEND_COVERAGE_JOB_ID,
+    name: "Run tests with coverage",
+    line: runLine,
+    message: `jobs.${TEST_BACKEND_COVERAGE_JOB_ID} must include a 'Run tests with coverage' step running ${runLine}`,
+  });
+  const gateLine = "bash scripts/check-coverage.sh coverage-ubuntu-latest.out";
+  requireStrictRunStep(job, errors, {
+    jobId: TEST_BACKEND_COVERAGE_JOB_ID,
+    name: "Backend coverage gate",
+    line: gateLine,
+    message: `jobs.${TEST_BACKEND_COVERAGE_JOB_ID} must include a 'Backend coverage gate' step running ${gateLine}`,
+  });
 };
 
 const validateGateJob = (jobs, errors) => {
@@ -1098,10 +1015,7 @@ export const checkCiWorkflowGuards = (workflow) => {
   validateWindowsDevReliabilityJob(jobs, errors);
   validateApiContractsJob(jobs, errors);
 
-  // Race/coverage cadence (.llm/context.md rule 53): the PR/push/merge_group
-  // test-backend job MUST run without -race and -coverprofile (those moved to
-  // ci-nightly-race.yml + the test-backend-coverage job respectively) so the
-  // required gate stays fast.
+  // Keep PR test and coverage jobs routed through the tested script modes.
   validateTestBackendShape(jobs, errors);
   validateTestBackendCoverageShape(jobs, errors);
 
