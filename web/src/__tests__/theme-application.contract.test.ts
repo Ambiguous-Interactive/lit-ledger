@@ -1,38 +1,16 @@
-import { readFileSync, readdirSync, statSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
-import ts from "typescript";
+import { readFileSync } from "node:fs";
+import { relative, resolve } from "node:path";
+import { type ESTree, Visitor } from "rolldown/utils";
 import { describe, expect, it } from "vitest";
 
-const REPO_ROOT = resolve(__dirname, "..", "..", "..");
-const SRC_ROOT = resolve(__dirname, "..");
-const SKIP_DIRS = new Set([".cache", "build", "dist", "node_modules"]);
+import {
+  listTypeScriptFiles,
+  parseSource,
+  sourceLocation,
+  sourceRoot,
+} from "@/test/source-contracts";
 
-function listApplicationTypeScriptFiles(dir: string): string[] {
-  const out: string[] = [];
-  for (const entry of readdirSync(dir)) {
-    const abs = join(dir, entry);
-    const stat = statSync(abs);
-    if (stat.isDirectory()) {
-      if (SKIP_DIRS.has(entry) || entry === "__tests__") {
-        continue;
-      }
-      out.push(...listApplicationTypeScriptFiles(abs));
-      continue;
-    }
-    if (!stat.isFile()) {
-      continue;
-    }
-    if (entry.endsWith(".ts") || entry.endsWith(".tsx")) {
-      out.push(abs);
-    }
-  }
-  return out;
-}
-
-interface ThemeImports {
-  callNames: Set<string>;
-  namespaceNames: Set<string>;
-}
+const REPO_ROOT = resolve(sourceRoot, "..", "..");
 
 function isThemesModuleSpecifier(value: string): boolean {
   return (
@@ -42,110 +20,76 @@ function isThemesModuleSpecifier(value: string): boolean {
   );
 }
 
-function applyThemeImports(sourceFile: ts.SourceFile): ThemeImports {
+function colorOnlyApplyThemeCalls(source: string, repoRel: string): string[] {
+  const program = parseSource(repoRel, source);
   const callNames = new Set<string>();
   const namespaceNames = new Set<string>();
-  for (const statement of sourceFile.statements) {
-    if (!ts.isImportDeclaration(statement)) {
-      continue;
-    }
+  for (const statement of program.body) {
     if (
-      !ts.isStringLiteral(statement.moduleSpecifier) ||
-      !isThemesModuleSpecifier(statement.moduleSpecifier.text)
+      statement.type !== "ImportDeclaration" ||
+      !isThemesModuleSpecifier(statement.source.value)
     ) {
       continue;
     }
-    const namedBindings = statement.importClause?.namedBindings;
-    if (!namedBindings) {
-      continue;
-    }
-    if (ts.isNamespaceImport(namedBindings)) {
-      namespaceNames.add(namedBindings.name.text);
-      continue;
-    }
-    if (!ts.isNamedImports(namedBindings)) {
-      continue;
-    }
-    for (const element of namedBindings.elements) {
-      const importedName = element.propertyName?.text ?? element.name.text;
-      if (importedName === "applyTheme") {
-        callNames.add(element.name.text);
+    for (const specifier of statement.specifiers) {
+      if (specifier.type === "ImportNamespaceSpecifier") {
+        namespaceNames.add(specifier.local.name);
+      }
+      if (specifier.type === "ImportSpecifier") {
+        const imported = specifier.imported;
+        const name =
+          imported.type === "Identifier" ? imported.name : imported.value;
+        if (name === "applyTheme") {
+          callNames.add(specifier.local.name);
+        }
       }
     }
   }
-  return { callNames, namespaceNames };
-}
-
-function colorOnlyApplyThemeCalls(
-  sourceFile: ts.SourceFile,
-  repoRel: string,
-): string[] {
-  const { callNames, namespaceNames } = applyThemeImports(sourceFile);
   if (callNames.size === 0 && namespaceNames.size === 0) {
     return [];
   }
 
   const violations: string[] = [];
-  const visit = (node: ts.Node) => {
-    if (!ts.isCallExpression(node)) {
-      ts.forEachChild(node, visit);
-      return;
-    }
-
-    const omitsAppearance =
-      node.arguments.length < 2 ||
-      isExplicitUndefinedExpression(node.arguments[1]);
-    if (!omitsAppearance) {
-      ts.forEachChild(node, visit);
-      return;
-    }
-
-    const expression = node.expression;
-    const callsApplyTheme =
-      (ts.isIdentifier(expression) && callNames.has(expression.text)) ||
-      (ts.isPropertyAccessExpression(expression) &&
-        expression.name.text === "applyTheme" &&
-        ts.isIdentifier(expression.expression) &&
-        namespaceNames.has(expression.expression.text));
-
-    if (callsApplyTheme) {
-      const { line, character } = sourceFile.getLineAndCharacterOfPosition(
-        node.getStart(sourceFile),
-      );
-      violations.push(`${repoRel}:${line + 1}:${character + 1}`);
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(sourceFile);
+  new Visitor({
+    CallExpression(node) {
+      const { callee } = node;
+      const callsApplyTheme =
+        (callee.type === "Identifier" && callNames.has(callee.name)) ||
+        (callee.type === "MemberExpression" &&
+          !callee.computed &&
+          callee.property.type === "Identifier" &&
+          callee.property.name === "applyTheme" &&
+          callee.object.type === "Identifier" &&
+          namespaceNames.has(callee.object.name));
+      const appearance = node.arguments[1];
+      if (callsApplyTheme && (!appearance || isExplicitUndefined(appearance))) {
+        violations.push(sourceLocation(repoRel, source, node.start));
+      }
+    },
+  }).visit(program);
   return violations;
 }
 
-function isExplicitUndefinedExpression(expression: ts.Expression): boolean {
-  if (ts.isIdentifier(expression)) {
-    return expression.text === "undefined";
+function isExplicitUndefined(expression: ESTree.Argument): boolean {
+  switch (expression.type) {
+    case "Identifier":
+      return expression.name === "undefined";
+    case "UnaryExpression":
+      return expression.operator === "void";
+    case "ParenthesizedExpression":
+    case "TSAsExpression":
+    case "TSTypeAssertion":
+    case "TSSatisfiesExpression":
+    case "TSNonNullExpression":
+      return isExplicitUndefined(expression.expression);
+    default:
+      return false;
   }
-  if (ts.isVoidExpression(expression)) {
-    return true;
-  }
-  if (ts.isParenthesizedExpression(expression)) {
-    return isExplicitUndefinedExpression(expression.expression);
-  }
-  if (
-    ts.isAsExpression(expression) ||
-    ts.isTypeAssertionExpression(expression) ||
-    ts.isSatisfiesExpression(expression) ||
-    ts.isNonNullExpression(expression)
-  ) {
-    return isExplicitUndefinedExpression(expression.expression);
-  }
-  return false;
 }
 
 describe("theme application contract", () => {
   it("detects applyTheme calls that omit an explicit appearance", () => {
-    const sourceFile = ts.createSourceFile(
-      "sample.tsx",
-      `
+    const source = `
         import * as themes from "../lib/themes";
         import { applyTheme, applyTheme as setTheme } from "@/lib/themes";
         applyTheme(colors);
@@ -157,13 +101,12 @@ describe("theme application contract", () => {
         setTheme(colors, undefined as ThemeAppearance | undefined);
         themes.applyTheme(colors, (undefined));
         themes.applyTheme(colors, theme.appearance);
-      `,
-      ts.ScriptTarget.Latest,
-      true,
-      ts.ScriptKind.TSX,
-    );
+        themes?.applyTheme(colors, undefined!);
+        setTheme(colors, undefined satisfies undefined);
+        themes["applyTheme"](colors, undefined);
+      `;
 
-    expect(colorOnlyApplyThemeCalls(sourceFile, "sample.tsx")).toEqual([
+    expect(colorOnlyApplyThemeCalls(source, "sample.tsx")).toEqual([
       "sample.tsx:4:9",
       "sample.tsx:5:9",
       "sample.tsx:6:9",
@@ -171,25 +114,20 @@ describe("theme application contract", () => {
       "sample.tsx:9:9",
       "sample.tsx:10:9",
       "sample.tsx:11:9",
+      "sample.tsx:13:9",
+      "sample.tsx:14:9",
     ]);
   });
 
   it("keeps application applyTheme calls explicit about appearance", () => {
     const violations: string[] = [];
-    for (const abs of listApplicationTypeScriptFiles(SRC_ROOT)) {
+    for (const abs of listTypeScriptFiles(sourceRoot)) {
       const repoRel = relative(REPO_ROOT, abs).split("\\").join("/");
       const source = readFileSync(abs, "utf8");
       if (!source.includes("applyTheme") || !source.includes("themes")) {
         continue;
       }
-      const sourceFile = ts.createSourceFile(
-        abs,
-        source,
-        ts.ScriptTarget.Latest,
-        true,
-        abs.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-      );
-      violations.push(...colorOnlyApplyThemeCalls(sourceFile, repoRel));
+      violations.push(...colorOnlyApplyThemeCalls(source, repoRel));
     }
 
     expect(violations.sort()).toEqual([]);
