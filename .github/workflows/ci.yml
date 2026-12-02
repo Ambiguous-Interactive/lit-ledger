@@ -518,6 +518,12 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          # Store the compiled PostgreSQL test packages under this job's key.
+          # The default shared key is already populated by another Go job.
+          cache-dependency-path: |
+            go.mod
+            go.sum
+            cmd/generate-postgres-contract-step/gen.go
 
       - name: Run Postgres migration-up and repository contracts
         shell: bash

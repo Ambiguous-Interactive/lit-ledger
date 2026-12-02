@@ -1815,6 +1815,25 @@ test("Go tool caches belong to the job and exact install pins they restore", () 
   );
 });
 
+test("Postgres contracts cache their own Go builds against the module inputs", () => {
+  const { jobs } = parse(
+    readFileSync(
+      new URL("../.github/workflows/ci.yml", import.meta.url),
+      "utf8",
+    ),
+  );
+  const setup = jobs["postgres-migrations"].steps.find((step) =>
+    step.uses?.startsWith("actions/setup-go@"),
+  );
+  assert.ok(setup, "Postgres contracts must set up Go");
+  assert.equal(String(setup.with.cache ?? true), "true");
+  assert.deepEqual(setup.with["cache-dependency-path"].trim().split("\n"), [
+    "go.mod",
+    "go.sum",
+    "cmd/generate-postgres-contract-step/gen.go",
+  ]);
+});
+
 test("CI starts independent checks immediately and shares one same-run frontend build", () => {
   const { jobs } = parse(
     readFileSync(
