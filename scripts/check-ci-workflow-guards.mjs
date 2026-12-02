@@ -1194,7 +1194,7 @@ export const checkCiNightlyRaceWorkflow = (workflow) => {
     requireStrictRunStep(recovery, errors, {
       jobId: WINDOWS_NIGHTLY_RECOVERY_JOB_ID,
       name: "Exercise full workspace recovery",
-      line: "./scripts/test-windows-workspace-recovery.ps1 -Full",
+      line: "./scripts/test-windows-workspace-recovery.ps1 -Full -FixtureParent $env:GITHUB_WORKSPACE",
     });
   }
   const job = jobs[CI_NIGHTLY_RACE_JOB_ID];

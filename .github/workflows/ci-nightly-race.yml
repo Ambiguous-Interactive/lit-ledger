@@ -113,4 +113,5 @@ jobs:
         uses: ./.github/actions/setup-npm
       - name: Exercise full workspace recovery
         shell: pwsh
-        run: ./scripts/test-windows-workspace-recovery.ps1 -Full
+        # Checkout and npm extraction are much faster on the hosted workspace drive.
+        run: ./scripts/test-windows-workspace-recovery.ps1 -Full -FixtureParent $env:GITHUB_WORKSPACE

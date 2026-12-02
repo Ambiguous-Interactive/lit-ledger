@@ -1,7 +1,14 @@
 #Requires -Version 7.0
-param([switch]$Full)
+param(
+    [switch]$Full,
+    [string]$FixtureParent = [System.IO.Path]::GetTempPath()
+)
 
 $ErrorActionPreference = 'Stop'
+$fixtureParentDirectory = Get-Item -Force -LiteralPath $FixtureParent
+if ($fixtureParentDirectory.PSProvider.Name -ne 'FileSystem' -or -not $fixtureParentDirectory.PSIsContainer) {
+    throw "Fixture parent must be an existing filesystem directory: $FixtureParent"
+}
 $sourceRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).ProviderPath
 $env:LIT_LEDGER_DEV_PS1_SKIP_MAIN = '1'
 $env:npm_config_audit = 'false'
@@ -11,7 +18,7 @@ $env:npm_config_prefer_offline = 'true'
 
 # Both modes deliberately break workspace links. Use a disposable repository
 # so the production cleaner resolves the fixture root even on a developer PC.
-$testRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("lit-workspace-recovery-" + [guid]::NewGuid())
+$testRoot = Join-Path $fixtureParentDirectory.FullName ("lit-workspace-recovery-" + [guid]::NewGuid())
 $null = New-Item -ItemType Directory -Path $testRoot
 Push-Location -LiteralPath $testRoot
 try {

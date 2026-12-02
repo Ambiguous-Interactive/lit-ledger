@@ -1376,7 +1376,7 @@ const baseNightlyWorkflow = () => ({
       steps: [
         {
           name: "Exercise full workspace recovery",
-          run: "./scripts/test-windows-workspace-recovery.ps1 -Full",
+          run: "./scripts/test-windows-workspace-recovery.ps1 -Full -FixtureParent $env:GITHUB_WORKSPACE",
         },
       ],
     },
@@ -1950,6 +1950,29 @@ test("nightly full Windows recovery cannot skip or ignore failures", () => {
     mutate(workflow);
     assert.ok(checkCiNightlyRaceWorkflow(workflow).length, mutate.toString());
   }
+});
+
+test("nightly Windows recovery uses the hosted checkout workspace", () => {
+  const workflow = parse(
+    readFileSync(
+      new URL("../.github/workflows/ci-nightly-race.yml", import.meta.url),
+      "utf8",
+    ),
+  );
+  const step = workflow.jobs["windows-workspace-recovery"].steps.find(
+    ({ name }) => name === "Exercise full workspace recovery",
+  );
+  assert.ok(step);
+  assert.equal(
+    step.run,
+    "./scripts/test-windows-workspace-recovery.ps1 -Full -FixtureParent $env:GITHUB_WORKSPACE",
+  );
+  assert.deepEqual(checkCiNightlyRaceWorkflow(workflow), []);
+
+  step.run = "./scripts/test-windows-workspace-recovery.ps1 -Full";
+  assert.deepEqual(checkCiNightlyRaceWorkflow(workflow), [
+    "jobs.windows-workspace-recovery must include step 'Exercise full workspace recovery'",
+  ]);
 });
 
 test("Go matrix dispatch rejects a fixed package shard", () => {
