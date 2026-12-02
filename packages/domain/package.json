@@ -16,10 +16,7 @@
     "src"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
-  },
-  "devDependencies": {
-    "typescript": "~7.0.2"
+    "build": "node ../../scripts/tsc.mjs -p tsconfig.json",
+    "typecheck": "node ../../scripts/tsc.mjs -p tsconfig.json --noEmit"
   }
 }

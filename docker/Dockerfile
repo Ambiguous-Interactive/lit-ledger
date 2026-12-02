@@ -8,6 +8,7 @@ COPY packages/domain/package.json ./packages/domain/package.json
 COPY packages/api-client/package.json ./packages/api-client/package.json
 COPY apps/mobile/package.json ./apps/mobile/package.json
 RUN npm ci --include-workspace-root --workspace web --workspace @lit-ledger/domain --workspace @lit-ledger/api-client
+COPY scripts/tsc.mjs ./scripts/tsc.mjs
 COPY packages/ ./packages/
 RUN npm run build:packages
 COPY web/ ./web/

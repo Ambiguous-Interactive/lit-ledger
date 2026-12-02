@@ -246,6 +246,11 @@ waits 30 seconds between attempts. Queued work resumes after repair succeeds.
 
 ## Focused development checks
 
+The web, mobile, and shared workspace build scripts use the native
+TypeScript 7 compiler. To run the same compiler from the repository root,
+use `npm run tsc -- <arguments>`. ESLint and source-analysis tests use the
+TypeScript 6 JavaScript API.
+
 For a warm edit loop under one second, start with the smallest test that exercises the behavior you are changing. Keep Vitest open between saves and use `-t` to select a test by name.
 
 ```bash
@@ -341,7 +346,7 @@ To install the same binary in an existing devcontainer without rebuilding:
 bash .devcontainer/install-github-mcp.sh "$HOME/.local/bin"
 ```
 
-[GitHub MCP authentication](https://github.com/github/github-mcp-server/blob/v2.1.0/docs/oauth-login.md)
+[GitHub MCP authentication](https://github.com/github/github-mcp-server/blob/v2.3.0/docs/oauth-login.md)
 
 ## Docker app data (named volume)
 

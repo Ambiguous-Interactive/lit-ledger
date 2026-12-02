@@ -334,6 +334,10 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Changed
 
+- Use one native TypeScript 7 compiler for workspace builds and type checks.
+  Update the SQLite driver to 1.64.0, Lucide React to 1.85.0, and the web
+  event stream and Tailwind class merging dependencies.
+- Update the devcontainer to Node.js 26.14.0 and GitHub MCP Server 2.3.0.
 - Refresh web, mobile, and Go dependencies, including Lucide React 1.84,
   Vite 8.4, Vitest 5.1.2, Expo 58.1, and the backend JWT library 5.4.
 - Update the supervised and standalone Ollama images to 0.40.19 and the

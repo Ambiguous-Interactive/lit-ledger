@@ -1,5 +1,18 @@
 import { describe, it, expect } from "vitest";
-import { normalizeLibraryPath } from "./utils";
+import { cn, normalizeLibraryPath } from "./utils";
+
+describe("cn", () => {
+  it.each([
+    ["leading-none", "text-lg", "leading-none text-lg"],
+    ["sm:leading-tight", "sm:text-2xl", "sm:leading-tight sm:text-2xl"],
+    ["leading-tight", "text-lg/7", "text-lg/7"],
+  ])(
+    "merges %s and %s using Tailwind 4 line height rules",
+    (base, added, expected) => {
+      expect(cn(base, added)).toBe(expected);
+    },
+  );
+});
 
 describe("normalizeLibraryPath", () => {
   it("returns the input unchanged when already canonical", () => {

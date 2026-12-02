@@ -1,9 +1,15 @@
 import type { MutableRefObject, Ref } from 'react'
 import { type ClassValue, clsx } from 'clsx'
-import { twMerge } from 'tailwind-merge'
+import { extendTailwindMerge } from 'tailwind-merge'
+
+// Tailwind 4 font sizes respect an explicit leading-* utility unless the size
+// has its own line-height modifier, such as text-lg/7.
+const mergeTailwindClasses = extendTailwindMerge({
+  override: { conflictingClassGroups: { 'font-size': [] } },
+})
 
 export function cn(...inputs: ClassValue[]) {
-  return twMerge(clsx(inputs))
+  return mergeTailwindClasses(clsx(inputs))
 }
 
 /**

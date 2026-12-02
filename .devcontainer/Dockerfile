@@ -42,7 +42,7 @@ FROM mcr.microsoft.com/devcontainers/go:2.3.7-1.27-bookworm
 # node/npm/npx/corepack resolvable in every execution context, independent of
 # shell initialization or environment variables.
 # Bump NODE_VERSION to move Node lines; the SHA256 verification is mandatory.
-ARG NODE_VERSION=26.13.1
+ARG NODE_VERSION=26.14.0
 # Node 25 and newer ship npm and npx without Corepack.
 ARG COREPACK_VERSION=0.36.0
 RUN set -eu; \

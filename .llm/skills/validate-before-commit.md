@@ -186,9 +186,9 @@ npx prettier --write -- <files>
 ### Frontend (TypeScript/React) Changed
 
 ```bash
-cd web && npm run lint
-cd web && npm run test
-cd web && npx tsc --noEmit -p tsconfig.app.json
+npm run lint --workspace web
+npm run test --workspace web
+npm run tsc -- --noEmit -p web/tsconfig.app.json
 ```
 
 `npm run lint` chains `guard:eslint-major` + `guard:peer-deps` then

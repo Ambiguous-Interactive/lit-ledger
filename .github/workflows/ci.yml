@@ -1001,10 +1001,15 @@ jobs:
           npm run build:packages
           echo "::group::Frontend build diagnostics"
           trap 'echo "::endgroup::"' EXIT
-          echo "typescript=$(npm exec --workspace web -- tsc --version)"
+          typescript_version="$(node scripts/tsc.mjs --version)"
+          echo "typescript=$typescript_version"
+          if [[ "$typescript_version" != "Version 7."* ]]; then
+            echo "::error::Expected the native TypeScript 7 compiler"
+            exit 1
+          fi
           # tsc --showConfig emits resolved JSON (without comments); use it to
           # surface the effective target/strict settings that shaped the build.
-          npm exec --workspace web -- tsc --showConfig -p tsconfig.app.json > "${RUNNER_TEMP}/tsconfig.resolved.json"
+          node scripts/tsc.mjs --showConfig -p web/tsconfig.app.json > "${RUNNER_TEMP}/tsconfig.resolved.json"
           node --input-type=module -e '
             import fs from "node:fs";
             const c = JSON.parse(

@@ -9,6 +9,7 @@
     "apps/*"
   ],
   "scripts": {
+    "tsc": "node scripts/tsc.mjs",
     "build:packages": "npm run build --workspace @lit-ledger/domain && npm run build --workspace @lit-ledger/api-client",
     "typecheck:packages": "npm run build --workspace @lit-ledger/domain && npm run typecheck --workspace @lit-ledger/api-client",
     "typecheck:mobile": "npm run typecheck --workspace @lit-ledger/mobile",
@@ -66,6 +67,7 @@
     "prettier": "^3.10.1",
     "rimraf": "^6.1.4",
     "typescript": "~6.0.3",
+    "typescript-cli": "npm:typescript@^7.0.2",
     "vitest": "^5.1.2",
     "yaml": "^2.9.1"
   },

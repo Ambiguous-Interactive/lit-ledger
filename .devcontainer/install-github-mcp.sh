@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly version=2.1.0
+readonly version=2.3.0
 case "$(dpkg --print-architecture)" in
 	amd64)
 		architecture=x86_64
-		checksum=a442f9db287cea01008bcb55fe6bc0292270301046c3edbd1a8b22d6e4157b2b
+		checksum=c420926e6a59bf29b18eb80c36f0f48fafb733c3c008bb1d487c294f4d3c6fd7
 		;;
 	arm64)
 		architecture=arm64
-		checksum=34d5a268f65cd1e9b7107fa976f3571ccd575f9df00cec489fec79a039923a22
+		checksum=6f79d97406ab6ac5a19f418f25ad5eca2a739f8d651d3b59595cbb90c0b8b648
 		;;
 	*)
 		echo 'GitHub MCP Server requires an amd64 or arm64 devcontainer.' >&2
