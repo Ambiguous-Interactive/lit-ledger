@@ -43,11 +43,27 @@ jobs:
       - name: Enforce changelog release policy
         run: bash scripts/check-changelog.sh --release-tag "${{ github.ref_name }}"
 
+      - name: Install Syft
+        id: syft
+        # Anchore SBOM Action v0.24.4
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56
+        with:
+          syft-version: "v1.57.2"
+
+      - name: Prepare release tools and image name
+        id: release
+        env:
+          SYFT_PATH: ${{ steps.syft.outputs.cmd }}
+        run: |
+          test -x "$SYFT_PATH"
+          dirname "$SYFT_PATH" >> "$GITHUB_PATH"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser
-          version: "~> v2"
+          version: "v2.20.3"
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -59,11 +75,11 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
 
       - name: Build and push Docker image
         id: docker-build
@@ -74,8 +90,8 @@ jobs:
           push: true
           platforms: linux/amd64,linux/arm64
           tags: |
-            ghcr.io/${{ github.repository }}:${{ github.ref_name }}
-            ghcr.io/${{ github.repository }}:latest
+            ${{ steps.release.outputs.image }}:${{ github.ref_name }}
+            ${{ steps.release.outputs.image }}:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -87,6 +103,6 @@ jobs:
       - name: Generate container image attestation
         uses: actions/attest@v4
         with:
-          subject-name: ghcr.io/${{ github.repository }}
+          subject-name: ${{ steps.release.outputs.image }}
           subject-digest: ${{ steps.docker-build.outputs.digest }}
           push-to-registry: true

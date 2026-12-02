@@ -72,6 +72,12 @@ If the callback reports that single sign-on is temporarily unavailable, choose *
 
 ## Setup / First Run
 
+When a tagged release is available, Windows users can download the ZIP for
+their processor, AMD64 for x64 or ARM64 for ARM. Compare the output of
+`Get-FileHash` for the ZIP with its entry in `checksums.txt`. Extract the ZIP
+and run `lit-ledger.exe`, then open `http://localhost:8080`.
+[Lit Ledger releases](https://github.com/Ambiguous-Interactive/lit-ledger/releases)
+
 On first launch, the app presents a setup wizard that lets operators:
 
 - Pick the data directory for lit-ledger (via the in-app file picker).

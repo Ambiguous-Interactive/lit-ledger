@@ -6,6 +6,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib/contract-assertions.sh"
 
 readonly RELEASE_WORKFLOW=".github/workflows/release.yml"
+readonly CI_WORKFLOW=".github/workflows/ci.yml"
 readonly GORELEASER_CONFIG=".goreleaser.yml"
 readonly DOCKERFILE="docker/Dockerfile"
 
@@ -25,6 +26,12 @@ assert_pattern_in_file '^[[:space:]]*attestations:[[:space:]]*write' \
     "release workflow must grant attestations: write" "$RELEASE_WORKFLOW"
 assert_fixed_string_in_file 'linux/amd64,linux/arm64' \
     "release workflow must push multi-arch docker images" "$RELEASE_WORKFLOW"
+assert_fixed_string_in_file "\${GITHUB_REPOSITORY,,}" \
+    "release workflow must lowercase the GHCR image path" "$RELEASE_WORKFLOW"
+assert_fixed_string_in_file 'dist/*_windows_arm64.zip' \
+    "CI must verify and upload a Windows ARM64 release archive" "$CI_WORKFLOW"
+assert_fixed_string_in_file './release-snapshot/unpacked/lit-ledger.exe' \
+    "native Windows smoke test must start the executable from the release archive" "$CI_WORKFLOW"
 assert_fixed_string_in_file 'cache-dependency-path: package-lock.json' \
     "release workflow npm cache must key from root workspace lockfile" "$RELEASE_WORKFLOW"
 assert_absent_fixed_string_in_file 'cache-dependency-path: web/package-lock.json' \
