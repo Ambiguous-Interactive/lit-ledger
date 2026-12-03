@@ -285,6 +285,16 @@ after a GoReleaser snapshot build. Keep `checksums.txt` and the archives it
 lists together. The check uses GNU `sha256sum`, `unzip`, and Go to verify the
 checksums and confirm the architecture of both Windows executables.
 
+On Windows ARM64, run the native startup check from the repository root with
+PowerShell 7.4 or newer. Supply the directory containing the snapshot's
+Windows ARM64 ZIP. The check starts the extracted server with temporary
+SQLite data and waits for its health endpoint. The server uses its default
+local storage and does not inherit deployment settings from your shell.
+
+```powershell
+./scripts/smoke-release-binary.ps1 -ArchiveDirectory ./dist
+```
+
 The web, mobile, and shared workspace build scripts use the native
 TypeScript 7 compiler. To run the same compiler from the repository root,
 use `npm run tsc -- <arguments>`. Mobile unused-export analysis uses

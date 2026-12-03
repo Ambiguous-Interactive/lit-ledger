@@ -969,6 +969,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Test release archive smoke input handling
+        shell: pwsh
+        run: ./scripts/smoke-release-binary.test.ps1
+
       - name: Check snapshot artifact ID
         shell: pwsh
         env:
@@ -987,10 +991,10 @@ jobs:
 
       - name: Start server and check readiness
         shell: pwsh
-        run: |
-          $archive = Get-Item -Path './release-snapshot/*_windows_arm64.zip'
-          Expand-Archive -LiteralPath $archive.FullName -DestinationPath ./release-snapshot/unpacked
-          ./scripts/smoke-release-binary.ps1 ./release-snapshot/unpacked/lit-ledger.exe
+        env:
+          # The script must discard deployment configuration from its parent shell.
+          STORAGE_PROVIDER: smoke-test-invalid
+        run: ./scripts/smoke-release-binary.ps1 -ArchiveDirectory ./release-snapshot
 
   lint-llm:
     name: Validate LLM Instructions

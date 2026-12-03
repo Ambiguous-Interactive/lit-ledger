@@ -35,8 +35,10 @@ assert_fixed_string_in_file 'run: bash scripts/verify-windows-release-archives.s
     "CI must verify Windows release archives with the checkout script" "$CI_WORKFLOW"
 contract_assert_file_exists "$WINDOWS_ARCHIVE_VERIFIER" \
     "Windows release archive verification script must exist"
-assert_fixed_string_in_file './release-snapshot/unpacked/lit-ledger.exe' \
-    "native Windows smoke test must start the executable from the release archive" "$CI_WORKFLOW"
+assert_fixed_string_in_file 'run: ./scripts/smoke-release-binary.ps1 -ArchiveDirectory ./release-snapshot' \
+    "native Windows smoke test must run against the downloaded release archive" "$CI_WORKFLOW"
+assert_fixed_string_in_file 'run: ./scripts/smoke-release-binary.test.ps1' \
+    "Windows CI must exercise the release archive smoke script's input checks" "$CI_WORKFLOW"
 assert_fixed_string_in_file "path: \${{ runner.temp }}/lit-ledger-release-build" \
     "release snapshot must save a dedicated Go build cache" "$CI_WORKFLOW"
 assert_fixed_string_in_file "GOCACHE: \${{ runner.temp }}/lit-ledger-release-build" \
