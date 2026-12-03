@@ -260,6 +260,12 @@ To capture the same dependency-install diagnostics as frontend CI, run
 `bash scripts/npm-ci-with-diagnostics.sh` from the repository root. It writes
 `npm-ci-install.log` and `npm-ci-install-diagnostics.json`.
 
+To reproduce the Linux CI check for Windows release archives, run
+`bash scripts/verify-windows-release-archives.sh dist` from the repository root
+after a GoReleaser snapshot build. Keep `checksums.txt` and the archives it
+lists together. The check uses GNU `sha256sum`, `unzip`, and Go to verify the
+checksums and confirm the architecture of both Windows executables.
+
 The web, mobile, and shared workspace build scripts use the native
 TypeScript 7 compiler. To run the same compiler from the repository root,
 use `npm run tsc -- <arguments>`. ESLint and source-analysis tests use the

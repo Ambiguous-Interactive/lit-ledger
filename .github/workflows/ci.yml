@@ -1051,24 +1051,7 @@ jobs:
           args: release --snapshot --clean --skip=before,sbom,publish
 
       - name: Verify Windows release archives
-        run: |
-          set -euo pipefail
-          cd dist
-          sha256sum --strict --check checksums.txt
-          for architecture in amd64 arm64; do
-            archives=(*_windows_"${architecture}".zip)
-            test "${#archives[@]}" -eq 1
-            # GNU checksum lines start with 64 hex digits and two mode characters.
-            if ! awk -v archive="${archives[0]}" 'substr($0, 67) == archive { count++ } END { exit count != 1 }' checksums.txt; then
-              echo "::error::Expected one checksum entry for ${archives[0]}"
-              exit 1
-            fi
-            binary="${RUNNER_TEMP}/lit-ledger-${architecture}.exe"
-            unzip -p "${archives[0]}" lit-ledger.exe > "$binary"
-            metadata="$(go version -m "$binary")"
-            grep -Fx $'\tbuild\tGOOS=windows' <<< "$metadata"
-            grep -Fx $'\tbuild\tGOARCH='"$architecture" <<< "$metadata"
-          done
+        run: bash scripts/verify-windows-release-archives.sh dist
 
       - name: Upload Windows ARM64 release archive
         id: archive

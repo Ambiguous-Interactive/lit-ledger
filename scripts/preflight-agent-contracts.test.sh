@@ -480,6 +480,10 @@ EOF
 cat > "$tmp_repo/.github/workflows/release.yml" <<'EOF'
 name: Release
 EOF
+cat > "$tmp_repo/scripts/verify-windows-release-archives.sh" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
 cat > "$tmp_repo/.yamllint" <<'EOF'
 extends: default
 EOF
@@ -871,6 +875,13 @@ EOF
     assert_log_contains "$contract_log" "release-contracts.test.sh" "preflight agent contracts must run release contracts for release workflow changes"
 
     git reset --hard HEAD >/dev/null 2>&1
+
+    echo "# verifier update" >> scripts/verify-windows-release-archives.sh
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for archive verifier changes"
+    assert_log_contains "$contract_log" "release-contracts.test.sh" "preflight agent contracts must run release contracts for archive verifier changes"
+
+    git restore -- scripts/verify-windows-release-archives.sh
 
     echo "# lint config update" >> .yamllint
     : > "$contract_log"

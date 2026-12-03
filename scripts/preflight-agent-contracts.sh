@@ -168,7 +168,7 @@ is_release_contract_path() {
     local path="$1"
     # check-changelog.sh intentionally appears in both changelog/release matchers.
     case "$path" in
-        .github/workflows/release.yml|.goreleaser.yml|docker/Dockerfile|scripts/release-contracts.test.sh|scripts/check-changelog.sh)
+        .github/workflows/release.yml|.goreleaser.yml|docker/Dockerfile|scripts/release-contracts.test.sh|scripts/verify-windows-release-archives.sh|scripts/check-changelog.sh)
             return 0
             ;;
         *)

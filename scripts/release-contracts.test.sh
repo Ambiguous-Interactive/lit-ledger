@@ -9,6 +9,7 @@ readonly RELEASE_WORKFLOW=".github/workflows/release.yml"
 readonly CI_WORKFLOW=".github/workflows/ci.yml"
 readonly GORELEASER_CONFIG=".goreleaser.yml"
 readonly DOCKERFILE="docker/Dockerfile"
+readonly WINDOWS_ARCHIVE_VERIFIER="$SCRIPT_DIR/verify-windows-release-archives.sh"
 
 contract_init "release contracts"
 
@@ -30,6 +31,10 @@ assert_fixed_string_in_file "\${GITHUB_REPOSITORY,,}" \
     "release workflow must lowercase the GHCR image path" "$RELEASE_WORKFLOW"
 assert_fixed_string_in_file 'dist/*_windows_arm64.zip' \
     "CI must verify and upload a Windows ARM64 release archive" "$CI_WORKFLOW"
+assert_fixed_string_in_file 'run: bash scripts/verify-windows-release-archives.sh dist' \
+    "CI must verify Windows release archives with the checkout script" "$CI_WORKFLOW"
+contract_assert_file_exists "$WINDOWS_ARCHIVE_VERIFIER" \
+    "Windows release archive verification script must exist"
 assert_fixed_string_in_file './release-snapshot/unpacked/lit-ledger.exe' \
     "native Windows smoke test must start the executable from the release archive" "$CI_WORKFLOW"
 assert_fixed_string_in_file "path: \${{ runner.temp }}/lit-ledger-release-build" \
@@ -66,5 +71,36 @@ assert_absent_fixed_string_in_file 'npm --prefix web ci' \
     "GoReleaser must not use web-local npm ci" "$GORELEASER_CONFIG"
 assert_absent_fixed_string_in_file 'npm --prefix web run build' \
     "GoReleaser must not use web-local npm build" "$GORELEASER_CONFIG"
+
+contract_assign_temp_dir archive_fixture "could not create archive path fixture" "$WINDOWS_ARCHIVE_VERIFIER" || contract_finish
+archive_fixture="$(CDPATH='' cd -- "$archive_fixture" && pwd -P)"
+trap 'rm -f -- "$archive_fixture/sha256sum"; rmdir -- "$archive_fixture/redirect/dist" "$archive_fixture/redirect" "$archive_fixture/dist" "$archive_fixture/-" "$archive_fixture"' EXIT
+mkdir -p -- "$archive_fixture/dist" "$archive_fixture/-" "$archive_fixture/redirect/dist"
+
+# Record where verification starts without requiring Go or release archives.
+cat > "$archive_fixture/sha256sum" <<'EOF'
+#!/usr/bin/env bash
+pwd -P
+exit 23
+EOF
+chmod +x "$archive_fixture/sha256sum"
+
+assert_archive_directory() {
+    local argument="$1" expected_directory="$2"
+    local output status=0
+    output="$(
+        cd -- "$archive_fixture" &&
+            PATH="$archive_fixture:$PATH" CDPATH="$archive_fixture/redirect" OLDPWD="$archive_fixture/redirect" \
+                bash "$WINDOWS_ARCHIVE_VERIFIER" "$argument"
+    )" || status=$?
+    if [[ "$output" != "$expected_directory" || "$status" != 23 ]]; then
+        contract_record_failure "Windows archive verification must use the supplied directory" \
+            "$WINDOWS_ARCHIVE_VERIFIER" "directory" "argument=$argument expected=$expected_directory output=$output exit=$status"
+    fi
+}
+
+assert_archive_directory dist "$archive_fixture/dist"
+assert_archive_directory - "$archive_fixture/-"
+assert_archive_directory "$archive_fixture/dist" "$archive_fixture/dist"
 
 contract_finish
