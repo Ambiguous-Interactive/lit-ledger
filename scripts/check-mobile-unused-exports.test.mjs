@@ -1,6 +1,12 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -1326,6 +1332,135 @@ test("collectUnusedValueExports resolves tsconfig path alias imports", () => {
   } finally {
     rmSync(repoRoot, { recursive: true, force: true });
   }
+});
+
+test("collectUnusedValueExports audits explicit roots with inherited aliases without writing a config", (t) => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
+  writeProjectFile(
+    repoRoot,
+    "configs/mobile.json",
+    JSON.stringify({
+      compilerOptions: { paths: { "@src/*": ["../apps/mobile/src/*"] } },
+    }),
+  );
+  writeProjectFile(
+    repoRoot,
+    "apps/mobile/tsconfig.json",
+    JSON.stringify({ extends: "../../configs/mobile.json", include: ["app"] }),
+  );
+  writeProjectFile(
+    repoRoot,
+    "apps/mobile/src/api.ts",
+    "export const used = 1; export const unused = 2;",
+  );
+  writeProjectFile(
+    repoRoot,
+    "apps/mobile/app/index.ts",
+    'import { used } from "@src/api"; console.log(used);',
+  );
+  const entries = readdirSync(repoRoot, { recursive: true }).sort();
+  assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+    { file: "apps/mobile/src/api.ts", name: "unused" },
+  ]);
+  assert.deepEqual(readdirSync(repoRoot, { recursive: true }).sort(), entries);
+});
+
+test("collectUnusedValueExports follows the runtime file for an alias with an ambient declaration", (t) => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
+  writeProjectFile(
+    repoRoot,
+    "apps/mobile/tsconfig.json",
+    JSON.stringify({
+      compilerOptions: { paths: { "@api": ["./src/api.ts"] } },
+    }),
+  );
+  writeProjectFile(
+    repoRoot,
+    "apps/mobile/src/api.ts",
+    "export const used = 1; export const unused = 2;",
+  );
+  writeProjectFile(
+    repoRoot,
+    "apps/mobile/src/ambient.ts",
+    'declare module "@api" { export const used = 5; }',
+  );
+  writeProjectFile(
+    repoRoot,
+    "apps/mobile/app/index.ts",
+    'import { used } from "@api"; console.log(used);',
+  );
+  assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+    { file: "apps/mobile/src/api.ts", name: "unused" },
+  ]);
+});
+
+test("collectUnusedValueExports reports star exports from an ambient module declared in a scanned file", (t) => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
+  writeProjectFile(
+    repoRoot,
+    "apps/mobile/src/ambient.ts",
+    'declare module "declared" { export const ambientValue: number; }',
+  );
+  writeProjectFile(
+    repoRoot,
+    "apps/mobile/src/barrel.ts",
+    'export * from "declared";',
+  );
+
+  assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+    { file: "apps/mobile/src/barrel.ts", name: "ambientValue" },
+  ]);
+});
+
+test("collectUnusedValueExports uses bundler resolution even when the app specifies Node16", (t) => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
+  writeProjectFile(repoRoot, "apps/mobile/package.json", '{"type":"module"}');
+  writeProjectFile(
+    repoRoot,
+    "apps/mobile/tsconfig.json",
+    JSON.stringify({
+      compilerOptions: {
+        module: "node16",
+        moduleResolution: "node16",
+        paths: { "@ext": ["./external"] },
+      },
+    }),
+  );
+  writeProjectFile(
+    repoRoot,
+    "apps/mobile/external.d.ts",
+    "export declare const visible: number;",
+  );
+  writeProjectFile(
+    repoRoot,
+    "apps/mobile/src/barrel.ts",
+    'export * from "@ext";',
+  );
+
+  assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+    { file: "apps/mobile/src/barrel.ts", name: "visible" },
+  ]);
+});
+
+test("collectUnusedValueExports follows a physical star target without a module symbol", (t) => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
+  writeProjectFile(
+    repoRoot,
+    "apps/mobile/src/global.ts",
+    "const globalValue = 1;",
+  );
+  writeProjectFile(
+    repoRoot,
+    "apps/mobile/src/barrel.ts",
+    'export * from "./global";',
+  );
+
+  assert.deepEqual(collectUnusedValueExports({ repoRoot }), []);
 });
 
 test("collectUnusedValueExports resolves tsconfig path alias direct re-exports", () => {

@@ -1,13 +1,32 @@
 #!/usr/bin/env node
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, extname, join, relative, resolve, sep } from "node:path";
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
+import {
+  dirname,
+  extname,
+  join,
+  normalize,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import { fileURLToPath } from "node:url";
 
-import ts from "typescript";
+import * as ts from "typescript-cli/unstable/ast";
+import { API, SymbolFlags } from "typescript-cli/unstable/sync";
 
 import { isMainModule } from "./lib/esm-entrypoint.mjs";
 
 const defaultRepoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const auditCompilerOptions = {
+  allowSyntheticDefaultImports: true,
+  jsx: "react-jsx",
+  module: "esnext",
+  moduleResolution: "bundler",
+  noEmit: true,
+  skipLibCheck: true,
+  target: "esnext",
+};
 const sourceExtensions = new Set([".ts", ".tsx"]);
 const ignoredDirectories = new Set([
   ".expo",
@@ -24,6 +43,9 @@ export function collectUnusedValueExports({
 } = {}) {
   const absoluteRepoRoot = resolve(repoRoot);
   const checkedFiles = sourceFilesUnder(absoluteRepoRoot, [checkedRoot]);
+  if (checkedFiles.size === 0) {
+    return [];
+  }
   const importFiles = sourceFilesUnder(absoluteRepoRoot, importRoots);
 
   for (const file of extraImportFiles) {
@@ -34,8 +56,25 @@ export function collectUnusedValueExports({
   }
 
   const allFiles = new Set([...checkedFiles, ...importFiles]);
-  const program = createTypeScriptProgram(allFiles, absoluteRepoRoot);
-  const checker = program.getTypeChecker();
+  return withTypeScriptProject(allFiles, absoluteRepoRoot, (project) =>
+    analyzeExports(
+      project,
+      allFiles,
+      checkedFiles,
+      importFiles,
+      absoluteRepoRoot,
+    ),
+  );
+}
+
+function analyzeExports(
+  { program, checker },
+  allFiles,
+  checkedFiles,
+  importFiles,
+  absoluteRepoRoot,
+) {
+  const resolveModuleFile = createModuleResolver(absoluteRepoRoot);
   const exportsByFile = new Map();
   const explicitExportsByFile = new Map();
   const directStarExportTargetsByFile = new Map();
@@ -48,6 +87,7 @@ export function collectUnusedValueExports({
       unsupportedStarReexportsByFile,
       program,
       checker,
+      resolveModuleFile,
     );
     explicitExportsByFile.set(file, new Set(valueExports));
     if (valueExports.size > 0) {
@@ -72,8 +112,8 @@ export function collectUnusedValueExports({
       file,
       parsed,
       allFiles,
-      program,
       checker,
+      resolveModuleFile,
       importedNamesByFile,
       namespaceWholeImports,
       namespaceMemberUsagesByFile,
@@ -124,51 +164,82 @@ export function collectUnusedValueExports({
   );
 }
 
-function createTypeScriptProgram(allFiles, repoRoot) {
-  return ts.createProgram({
-    rootNames: [...allFiles],
-    options: mobileCompilerOptions(repoRoot),
-  });
-}
-
-function mobileCompilerOptions(repoRoot) {
-  const fallbackOptions = fallbackCompilerOptions();
-  const configPath = join(repoRoot, "apps/mobile/tsconfig.json");
-  const config = ts.readConfigFile(configPath, ts.sys.readFile);
-  if (config.error) {
-    return fallbackOptions;
-  }
-
-  const parsed = ts.parseJsonConfigFileContent(
-    config.config,
-    ts.sys,
-    dirname(configPath),
-    fallbackOptions,
-    configPath,
+function createModuleResolver(repoRoot) {
+  // The audit follows physical files, including scripts and paths shadowed by
+  // ambient declarations. Use the mobile workspace's standalone resolver.
+  const mobileRequire = createRequire(
+    new URL("../apps/mobile/package.json", import.meta.url),
   );
+  const legacyTs = mobileRequire("typescript");
+  const configPath = join(repoRoot, "apps/mobile/tsconfig.json");
+  const configDir = dirname(configPath);
+  const fallbackOptions = legacyTs.convertCompilerOptionsFromJson(
+    auditCompilerOptions,
+    configDir,
+  ).options;
+  const config = legacyTs.readConfigFile(configPath, legacyTs.sys.readFile);
+  const options = config.error
+    ? fallbackOptions
+    : legacyTs.parseJsonConfigFileContent(
+        config.config,
+        legacyTs.sys,
+        configDir,
+        fallbackOptions,
+        configPath,
+      ).options;
 
-  return {
-    ...fallbackOptions,
-    ...parsed.options,
-    noEmit: true,
-    skipLibCheck: true,
+  return (importer, moduleSpecifier) => {
+    if (!moduleSpecifier || !ts.isStringLiteral(moduleSpecifier)) {
+      return undefined;
+    }
+    return legacyTs.resolveModuleName(
+      moduleSpecifier.text,
+      importer,
+      options,
+      legacyTs.sys,
+    ).resolvedModule?.resolvedFileName;
   };
 }
 
-function fallbackCompilerOptions() {
-  return {
-    allowSyntheticDefaultImports: true,
-    jsx: ts.JsxEmit.ReactJSX,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    noEmit: true,
-    skipLibCheck: true,
-    target: ts.ScriptTarget.Latest,
-  };
+function withTypeScriptProject(allFiles, repoRoot, analyze) {
+  // Select explicit audit roots without editing the app's config or the checkout.
+  // Extending the app config preserves paths relative to their declaring config.
+  const mobileConfig = join(repoRoot, "apps/mobile/tsconfig.json");
+  const projectPath = join(repoRoot, ".lit-ledger-mobile-export-project.json");
+  const config = JSON.stringify({
+    extends: existsSync(mobileConfig) ? mobileConfig : undefined,
+    compilerOptions: auditCompilerOptions,
+    files: [...allFiles],
+    include: [],
+  });
+  const api = new API({
+    cwd: repoRoot,
+    fs: {
+      readFile: (file) =>
+        normalize(file) === projectPath ? config : undefined,
+      fileExists: (file) => normalize(file) === projectPath || undefined,
+    },
+  });
+  try {
+    const snapshot = api.updateSnapshot({ openProjects: [projectPath] });
+    try {
+      const project = snapshot.getProject(projectPath);
+      if (!project)
+        throw new Error("TypeScript could not create a mobile export project");
+      return analyze(project);
+    } finally {
+      snapshot.dispose();
+    }
+  } finally {
+    api.close();
+  }
 }
 
 function sourceFileFor(program, file) {
-  return program.getSourceFile(file) ?? parseSourceFile(file);
+  const source = program.getSourceFile(file);
+  if (!source)
+    throw new Error(`TypeScript could not load mobile source ${file}`);
+  return source;
 }
 
 function sourceFilesUnder(repoRoot, roots) {
@@ -234,16 +305,6 @@ function isExistingTypeScriptSourceFile(path) {
   }
 }
 
-function parseSourceFile(file) {
-  return ts.createSourceFile(
-    file,
-    readFileSync(file, "utf8"),
-    ts.ScriptTarget.Latest,
-    true,
-    file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-  );
-}
-
 function exportedValues(
   file,
   allFiles,
@@ -251,6 +312,7 @@ function exportedValues(
   unsupportedStarReexportsByFile,
   program,
   checker,
+  resolveModuleFile,
 ) {
   const names = new Set();
   const parsed = sourceFileFor(program, file);
@@ -262,12 +324,8 @@ function exportedValues(
       }
       if (node.moduleSpecifier) {
         if (!node.exportClause) {
-          const target = resolveImportTarget(
-            file,
-            node.moduleSpecifier,
-            allFiles,
-            program,
-          );
+          const resolvedFile = resolveModuleFile(file, node.moduleSpecifier);
+          const target = auditedModuleFile(resolvedFile, allFiles);
           if (target) {
             addDirectStarExportTarget(
               directStarExportTargetsByFile,
@@ -277,7 +335,8 @@ function exportedValues(
             return;
           }
           const externalNames = externalStarReexportedValueNames(
-            node,
+            node.moduleSpecifier,
+            resolvedFile,
             program,
             checker,
           );
@@ -358,8 +417,12 @@ function moduleSpecifierText(moduleSpecifier) {
   return moduleSpecifier.text;
 }
 
-function externalStarReexportedValueNames(node, program, checker) {
-  const moduleSpecifier = node.moduleSpecifier;
+function externalStarReexportedValueNames(
+  moduleSpecifier,
+  resolvedFile,
+  program,
+  checker,
+) {
   if (!moduleSpecifier || !ts.isStringLiteral(moduleSpecifier)) {
     return null;
   }
@@ -367,12 +430,13 @@ function externalStarReexportedValueNames(node, program, checker) {
     return null;
   }
 
-  const moduleSymbol = moduleSymbolForSpecifier(
-    moduleSpecifier,
-    node.getSourceFile().fileName,
-    program,
-    checker,
-  );
+  let moduleSymbol = checker.getSymbolAtLocation(moduleSpecifier);
+  if (!moduleSymbol && resolvedFile) {
+    const sourceFile = program.getSourceFile(resolvedFile);
+    if (sourceFile) {
+      moduleSymbol = checker.getSymbolAtLocation(sourceFile);
+    }
+  }
   if (!moduleSymbol) {
     return null;
   }
@@ -389,44 +453,16 @@ function externalStarReexportedValueNames(node, program, checker) {
   return names;
 }
 
-function moduleSymbolForSpecifier(
-  moduleSpecifier,
-  containingFile,
-  program,
-  checker,
-) {
-  const directSymbol = checker.getSymbolAtLocation(moduleSpecifier);
-  if (directSymbol) {
-    return directSymbol;
-  }
-
-  const resolved = ts.resolveModuleName(
-    moduleSpecifier.text,
-    containingFile,
-    program.getCompilerOptions(),
-    ts.sys,
-  ).resolvedModule;
-  if (!resolved) {
-    return null;
-  }
-
-  const sourceFile = program.getSourceFile(resolved.resolvedFileName);
-  if (!sourceFile) {
-    return null;
-  }
-  return checker.getSymbolAtLocation(sourceFile) ?? null;
-}
-
 function isValueExportSymbol(symbol, checker) {
   let resolved = symbol;
-  if ((resolved.flags & ts.SymbolFlags.Alias) !== 0) {
+  if ((resolved.flags & SymbolFlags.Alias) !== 0) {
     try {
       resolved = checker.getAliasedSymbol(resolved);
     } catch {
       return false;
     }
   }
-  return (resolved.flags & ts.SymbolFlags.Value) !== 0;
+  return (resolved.flags & SymbolFlags.Value) !== 0;
 }
 
 function addUnsupportedStarReexport(
@@ -567,8 +603,8 @@ function collectModuleUsage(
   file,
   parsed,
   allFiles,
-  program,
   checker,
+  resolveModuleFile,
   importedNamesByFile,
   namespaceWholeImports,
   namespaceMemberUsagesByFile,
@@ -581,34 +617,36 @@ function collectModuleUsage(
   const localReexports = [];
 
   parsed.forEachChild((node) => {
-    if (ts.isImportDeclaration(node)) {
-      collectImportedBindings(
-        file,
-        node,
-        allFiles,
-        program,
-        checker,
-        importedBindings,
-        namespaceBindings,
-      );
+    const isImport = ts.isImportDeclaration(node);
+    if (!isImport && !ts.isExportDeclaration(node)) {
       return;
     }
-    if (!ts.isExportDeclaration(node)) {
-      return;
-    }
-    if (node.moduleSpecifier) {
+    const target = auditedModuleFile(
+      resolveModuleFile(file, node.moduleSpecifier),
+      allFiles,
+    );
+    if (isImport) {
+      if (target) {
+        collectImportedBindings(
+          node,
+          target,
+          checker,
+          importedBindings,
+          namespaceBindings,
+        );
+      }
+    } else if (target) {
       collectDirectReexportEdges(
         file,
         node,
-        allFiles,
-        program,
+        target,
         namedReexportsByFile,
         namespaceReexportsByFile,
         starReexportsByFile,
       );
-      return;
+    } else if (!node.moduleSpecifier) {
+      collectLocalReexports(node, localReexports);
     }
-    collectLocalReexports(node, localReexports);
   });
 
   const runtimeReferences = runtimeIdentifierReferences(parsed, checker);
@@ -670,21 +708,13 @@ function collectModuleUsage(
 }
 
 function collectImportedBindings(
-  file,
   node,
-  allFiles,
-  program,
+  target,
   checker,
   importedBindings,
   namespaceBindings,
 ) {
-  const target = resolveImportTarget(
-    file,
-    node.moduleSpecifier,
-    allFiles,
-    program,
-  );
-  if (!target || !node.importClause || node.importClause.isTypeOnly) {
+  if (!node.importClause || node.importClause.isTypeOnly) {
     return;
   }
 
@@ -713,19 +743,12 @@ function collectImportedBindings(
 function collectDirectReexportEdges(
   file,
   node,
-  allFiles,
-  program,
+  target,
   namedReexportsByFile,
   namespaceReexportsByFile,
   starReexportsByFile,
 ) {
-  const target = resolveImportTarget(
-    file,
-    node.moduleSpecifier,
-    allFiles,
-    program,
-  );
-  if (!target || node.isTypeOnly) {
+  if (node.isTypeOnly) {
     return;
   }
   if (!node.exportClause) {
@@ -804,9 +827,9 @@ function runtimeIdentifierReferences(parsed, checker) {
         addRuntimeReference(references, symbol, node);
       }
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
-  ts.forEachChild(parsed, visit);
+  parsed.forEachChild(visit);
   return references;
 }
 
@@ -888,7 +911,7 @@ function isRuntimeIdentifierReference(node) {
   if (ts.isVariableDeclaration(parent) && parent.name === node) {
     return false;
   }
-  if (ts.isParameter(parent) && parent.name === node) {
+  if (ts.isParameterDeclaration(parent) && parent.name === node) {
     return false;
   }
   if (
@@ -905,9 +928,9 @@ function isRuntimeIdentifierReference(node) {
   }
   if (
     (ts.isMethodDeclaration(parent) ||
-      ts.isMethodSignature(parent) ||
+      parent.kind === ts.SyntaxKind.MethodSignature ||
       ts.isPropertyDeclaration(parent) ||
-      ts.isPropertySignature(parent) ||
+      parent.kind === ts.SyntaxKind.PropertySignature ||
       ts.isGetAccessorDeclaration(parent) ||
       ts.isSetAccessorDeclaration(parent) ||
       ts.isEnumMember(parent)) &&
@@ -1096,9 +1119,7 @@ function namespaceReferenceUsages(reference) {
     ) {
       const name = staticStringLiteralValue(parent.argumentExpression);
       if (!name) {
-        return path.length > 0
-          ? [{ kind: "path", path }]
-          : [{ kind: "whole" }];
+        return path.length > 0 ? [{ kind: "path", path }] : [{ kind: "whole" }];
       }
       path.push(name);
       expression = parent;
@@ -1152,9 +1173,7 @@ function namespaceObjectBindingUsages(pattern, prefix) {
 }
 
 function wholeNamespaceUsage(prefix) {
-  return prefix.length > 0
-    ? { kind: "path", path: prefix }
-    : { kind: "whole" };
+  return prefix.length > 0 ? { kind: "path", path: prefix } : { kind: "whole" };
 }
 
 function staticBindingElementName(element) {
@@ -1466,23 +1485,12 @@ function setsEqual(left, right) {
   return true;
 }
 
-function resolveImportTarget(importer, moduleSpecifier, allFiles, program) {
-  if (!moduleSpecifier || !ts.isStringLiteral(moduleSpecifier)) {
+function auditedModuleFile(resolvedFile, allFiles) {
+  if (!resolvedFile) {
     return null;
   }
-  const specifier = moduleSpecifier.text;
-  const resolved = ts.resolveModuleName(
-    specifier,
-    importer,
-    program.getCompilerOptions(),
-    ts.sys,
-  ).resolvedModule;
-  if (!resolved) {
-    return null;
-  }
-
-  const resolvedFile = resolve(resolved.resolvedFileName);
-  return allFiles.has(resolvedFile) ? resolvedFile : null;
+  const file = resolve(resolvedFile);
+  return allFiles.has(file) ? file : null;
 }
 
 function toRepoPath(repoRoot, file) {

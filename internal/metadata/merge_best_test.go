@@ -25,7 +25,7 @@ func TestMergeBestCandidate_PicksHighestConfidenceAcrossProviders(t *testing.T) 
 			},
 		},
 	}
-	merged, top, _, _ := mergeBestCandidate(sources)
+	merged, top, _, _, _ := mergeBestCandidate(sources)
 	if merged.Title != "Foo: A Novel" {
 		t.Errorf("Title = %q, want %q", merged.Title, "Foo: A Novel")
 	}
@@ -55,7 +55,7 @@ func TestMergeBestCandidate_RejectsOtherEditionFields(t *testing.T) {
 			}},
 		},
 	}
-	merged, _, _, _ := mergeBestCandidate(sources)
+	merged, _, _, _, _ := mergeBestCandidate(sources)
 	if merged.OCLC != "" {
 		t.Errorf("OCLC = %q, want empty because the runner-up has a different ISBN", merged.OCLC)
 	}
@@ -79,7 +79,7 @@ func TestMergeBestCandidate_DedupesByISBN13(t *testing.T) {
 			}},
 		},
 	}
-	merged, top, sources2, _ := mergeBestCandidate(sources)
+	merged, top, sources2, _, _ := mergeBestCandidate(sources)
 	if merged.Title != "Same Book (Diff Edition)" {
 		t.Errorf("Title = %q, want higher-confidence representative", merged.Title)
 	}
@@ -102,7 +102,7 @@ func TestMergeBestCandidate_ReturnsTopConfidence(t *testing.T) {
 			}},
 		},
 	}
-	_, top, _, _ := mergeBestCandidate(sources)
+	_, top, _, _, _ := mergeBestCandidate(sources)
 	if top != 0.87 {
 		t.Errorf("topConfidence = %v, want 0.87", top)
 	}
@@ -110,7 +110,7 @@ func TestMergeBestCandidate_ReturnsTopConfidence(t *testing.T) {
 
 func TestMergeBestCandidate_EmptyInput(t *testing.T) {
 	t.Parallel()
-	merged, top, sources, byField := mergeBestCandidate(nil)
+	merged, top, sources, byField, _ := mergeBestCandidate(nil)
 	if !reflect.DeepEqual(merged, BookMetadata{}) {
 		t.Errorf("merged = %+v, want zero value", merged)
 	}
@@ -143,7 +143,7 @@ func TestMergeBestCandidate_TieBreakDeterministic(t *testing.T) {
 			}},
 		},
 	}
-	merged, _, contribs, _ := mergeBestCandidate(sources)
+	merged, _, contribs, _, _ := mergeBestCandidate(sources)
 	// Two distinct dedup groups (different title-author keys); both
 	// remain but the lexicographically-smaller source wins the top
 	// slot, so the merged skeleton is "alpha"'s candidate.
@@ -182,7 +182,7 @@ func TestMergeBestCandidate_SliceReplacementUpdatesProvenance(t *testing.T) {
 			}},
 		},
 	}
-	merged, _, contribs, byField := mergeBestCandidate(sources)
+	merged, _, contribs, byField, _ := mergeBestCandidate(sources)
 	wantAuthors := []string{"A", "B", "C"}
 	if !reflect.DeepEqual(merged.Authors, wantAuthors) {
 		t.Errorf("Authors = %v, want %v (longer slice from runner-up)", merged.Authors, wantAuthors)
@@ -234,7 +234,7 @@ func TestMergeBestCandidate_ContributingSources(t *testing.T) {
 			}},
 		},
 	}
-	merged, _, contribs, fields := mergeBestCandidate(sources)
+	merged, _, contribs, fields, _ := mergeBestCandidate(sources)
 	if merged.OCLC != "oc-42" || merged.LCCN != "lc-99" || fields["oclc"] != 0.80 || fields["lccn"] != 0.70 {
 		t.Errorf("compatible editions should contribute identifiers with their own confidence, got %+v (%v)", merged, fields)
 	}
@@ -305,7 +305,7 @@ func TestMergeBestCandidate_RequiresEvidenceForEditionFields(t *testing.T) {
 			if runnerUp.OpenLibraryID == "" {
 				runnerUp.OpenLibraryID = "OL123M"
 			}
-			merged, confidence, _, fields := mergeBestCandidate([]SourceResult{
+			merged, confidence, _, fields, _ := mergeBestCandidate([]SourceResult{
 				{Source: "winner", Candidates: []Candidate{{Metadata: tc.winner, Confidence: 0.95}}},
 				{Source: "runner-up", Candidates: []Candidate{{Metadata: runnerUp, Confidence: 0.90}}},
 			})
@@ -339,7 +339,7 @@ func TestMergeBestCandidate_WinningUnsupportedEditionFields(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			merged, score, _, fields := mergeBestCandidate([]SourceResult{{
+			merged, score, _, fields, _ := mergeBestCandidate([]SourceResult{{
 				Source: "source",
 				Candidates: []Candidate{{
 					Metadata: BookMetadata{

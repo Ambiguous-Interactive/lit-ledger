@@ -498,6 +498,7 @@ exit 0
 EOF
     chmod +x "$tmp_repo/scripts/$backend_script"
 done
+printf '%s\n' 'export {};' > "$tmp_repo/scripts/check-expo-sdk-dependencies.mjs"
 cat > "$tmp_repo/scripts/check-db-portability-policy.sh" <<'EOF'
 #!/usr/bin/env bash
 exit 0
@@ -935,6 +936,13 @@ EOF
         assert_log_not_contains "$contract_log" "lint-workflows" "preflight agent contracts should not run workflow YAML lint for $backend_script changes"
         git restore -- "$backend_script"
     done
+
+    echo "// Expo SDK check update" >> scripts/check-expo-sdk-dependencies.mjs
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for Expo SDK check changes"
+    assert_log_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts must run workflow contracts for Expo SDK check changes"
+    assert_log_not_contains "$contract_log" "lint-workflows" "preflight agent contracts should not run workflow YAML lint for Expo SDK check changes"
+    git restore -- scripts/check-expo-sdk-dependencies.mjs
 
     echo "// live ruleset guard update" >> scripts/check-live-required-check.mjs
     : > "$contract_log"

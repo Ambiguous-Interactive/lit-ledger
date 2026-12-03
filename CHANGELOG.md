@@ -340,6 +340,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 - Update Vite's React plugin to 6.3.1.
 
+- Update the web workspace to Lucide React 1.87.0.
+
 - Update the web workspace to Lucide React 1.86.0.
 
 - Update Vite to 8.4.1 for development, production builds, and Vitest.
@@ -407,6 +409,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   (GO-2026-6061, xDS RBAC and HTTP/2 transport server vulnerabilities).
 
 ### Fixed
+
+- Bulk metadata enrichment sends competing cover matches to review before saving them to a catalog book, including when provider titles differ only by labels such as Large Print Edition or 2nd ed. The job audit lists those books under Skipped so librarians can compare covers on the book page.
 
 - The metadata-matching evaluation runs after a clean workspace install, including when npm installs Playwright under the web workspace.
 

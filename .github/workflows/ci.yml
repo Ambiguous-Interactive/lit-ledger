@@ -412,7 +412,8 @@ jobs:
         run: make lint-design-system-contracts
 
       - name: Dependency guard
-        run: npm run guard:peer-deps --workspace web
+        working-directory: .
+        run: npm run guard:workspace-deps
 
       - name: Lint
         run: npm run lint:eslint --workspace web -- --format json --output-file
@@ -566,8 +567,7 @@ jobs:
         run: npm ci
 
       - name: Check Expo SDK dependency compatibility
-        # Validate against the dependency map bundled with the installed SDK.
-        run: EXPO_OFFLINE=1 npm exec --offline --workspace @lit-ledger/mobile -- expo install --check
+        run: node scripts/check-expo-sdk-dependencies.mjs
 
       - name: Check generated API client freshness
         run: npm run check:api-client

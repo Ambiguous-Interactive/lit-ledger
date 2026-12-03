@@ -241,8 +241,11 @@ If saving fails, the preview stays in place and you can select **Save Custom The
 In **Enrichment Jobs**, open a completed run and inspect **Skipped** books
 for conflicts. For example, a book with a blank publication date and one
 recorded author can go to review if a title match adds a coauthor and no
-provider verifies the catalog ISBN. Open the book and choose **Enrich from External Sources** to
-compare candidates and apply the fields you want.
+provider verifies the catalog ISBN. Bulk enrichment also leaves the cover
+unchanged when plausible title and author matches disagree about it and the
+edition cannot be confirmed. Open the book and choose **Enrich from External
+Sources** to compare the candidates, select the correct cover, and apply
+the fields you want.
 
 ### Bulk enrichment startup
 
@@ -259,6 +262,12 @@ before running `npm ci`.
 To capture the same dependency-install diagnostics as frontend CI, run
 `bash scripts/npm-ci-with-diagnostics.sh` from the repository root. It writes
 `npm-ci-install.log` and `npm-ci-install-diagnostics.json`.
+
+After a clean workspace install, run
+`node scripts/check-expo-sdk-dependencies.mjs` to reproduce the mobile
+dependency check from CI. The check contacts Expo's SDK version service.
+Exit code 1 reports a dependency mismatch. Exit code 2 reports incomplete
+validation, including a network failure or fallback to Expo's bundled map.
 
 Put the Go toolchain specified in `go.mod` on your PATH so `go` and `gofmt`
 use the same version. Run `make lint-backend` to use the same package
@@ -278,8 +287,9 @@ checksums and confirm the architecture of both Windows executables.
 
 The web, mobile, and shared workspace build scripts use the native
 TypeScript 7 compiler. To run the same compiler from the repository root,
-use `npm run tsc -- <arguments>`. ESLint and source-analysis tests use the
-TypeScript 6 JavaScript API.
+use `npm run tsc -- <arguments>`. Mobile unused-export analysis uses
+TypeScript 7's native API and the mobile workspace's TypeScript 6 module
+resolver. Web ESLint uses the TypeScript 6 JavaScript API.
 
 Use the [metadata-matching evaluation](docs/metadata-matching-evaluation.md)
 to compare the backend scorer with the candidate picker running in Chromium.

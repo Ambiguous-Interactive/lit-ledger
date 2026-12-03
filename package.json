@@ -58,6 +58,7 @@
     "preflight:tools": "bash scripts/tools/tool-dispatch.sh warm actionlint yamllint",
     "preflight:all-early": "npm run preflight:changelog && npm run preflight:agent-workflow && npm run lint:skill-sizes",
     "doctor": "make doctor",
+    "guard:workspace-deps": "node web/scripts/guard-peer-deps.mjs --workspaces",
     "stage:safe": "bash scripts/stage-safe.sh",
     "check:dev-reliability": "make dev-reliability",
     "validate:prepush": "make lint-llm-instructions && make lint-skill-sizes"
@@ -67,12 +68,15 @@
     "@babel/traverse": "^8.1.4",
     "prettier": "^3.10.1",
     "rimraf": "^6.1.4",
-    "typescript": "~6.0.3",
+    "semver": "^7.8.6",
     "typescript-cli": "npm:typescript@^7.0.2",
     "vitest": "^5.1.2",
     "yaml": "^2.9.1"
   },
   "overrides": {
+    "eslint-plugin-jsx-a11y@6.10.2": {
+      "eslint": "^10.0.0"
+    },
     "@expo/fingerprint": {
       "minimatch": "^11.0.9"
     }

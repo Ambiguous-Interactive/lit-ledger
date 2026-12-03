@@ -302,6 +302,19 @@ const validateFrontendJobs = (jobs, errors) => {
         message: `jobs.${LINT_FRONTEND_JOB_ID} must run ${line}`,
       });
     }
+    const dependencyGuardIndex = requireStrictRunStep(lintJob, errors, {
+      jobId: LINT_FRONTEND_JOB_ID,
+      name: "Dependency guard",
+      line: "npm run guard:workspace-deps",
+      message: `jobs.${LINT_FRONTEND_JOB_ID} must run npm run guard:workspace-deps`,
+    });
+    const dependencyGuard = asArray(lintJob.steps)[dependencyGuardIndex];
+    if (dependencyGuard && dependencyGuard["working-directory"] !== ".") {
+      record(
+        errors,
+        `jobs.${LINT_FRONTEND_JOB_ID} Dependency guard step must run from the repository root`,
+      );
+    }
   }
 
   const testJob = jobs[TEST_FRONTEND_JOB_ID];

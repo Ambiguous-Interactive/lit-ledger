@@ -84,7 +84,6 @@ func (s *EnrichmentService) ApplyMergedToBook(ctx context.Context, bookID int64,
 	coverPath, coverURL := book.CoverImagePath, book.CoverImageURL
 
 	merged := result.Merged
-	changed := false
 
 	// fieldConfident reports whether policy.Strategy permits overwriting
 	// a non-empty book value for fieldTag. Under blank-wins this is
@@ -105,6 +104,35 @@ func (s *EnrichmentService) ApplyMergedToBook(ctx context.Context, bookID int64,
 		conf, ok := result.ContributingByField[fieldTag]
 		return ok && conf >= policy.Floor
 	}
+
+	hasCover := strings.TrimSpace(coverURL) != "" || strings.TrimSpace(coverPath) != ""
+	applyCover := strings.TrimSpace(merged.CoverURL) != "" && (!hasCover || fieldConfident("coverUrl"))
+	if applyCover {
+		coverValue := merged.CoverURL
+		emptyURL := ""
+		// Preserve a curated remote cover when applying a local cover path.
+		if isURLShapedForCover(coverValue) {
+			book.CoverImageURL = ""
+		}
+		book.CoverImagePath = coverValue
+		RouteCoverFields(book, CoverFieldUpdate{
+			CoverImageURL:  &emptyURL,
+			CoverImagePath: &coverValue,
+		})
+	}
+	coverChanged := book.CoverImagePath != coverPath || book.CoverImageURL != coverURL
+	if coverChanged {
+		needsReview, err := metadata.BulkCoverNeedsReview(result, book.Title, func() ([]string, error) {
+			return s.catalogCoauthors(ctx, bookID)
+		})
+		if err != nil {
+			return false, err
+		}
+		if needsReview {
+			return false, ErrConflictingEdition
+		}
+	}
+	changed := applyCover
 
 	// applyString consolidates the "blank wins, with optional confident
 	// overwrite" pattern for scalar string fields.
@@ -140,36 +168,6 @@ func (s *EnrichmentService) ApplyMergedToBook(ctx context.Context, bookID int64,
 		}
 	}
 
-	// Cover routing mirrors the EnrichmentPanel apply: a single
-	// `coverUrl` metadata field splits across coverImageUrl (URL-shaped)
-	// vs coverImagePath (everything else). Confident-overwrite extends
-	// the rule from "no cover at all" to "no cover at all OR contributor
-	// is high-confidence" — the route helper handles the URL-vs-path
-	// split identically in both branches.
-	hasCover := strings.TrimSpace(book.CoverImageURL) != "" ||
-		strings.TrimSpace(book.CoverImagePath) != ""
-	mergedHasCover := strings.TrimSpace(merged.CoverURL) != ""
-	if mergedHasCover && (!hasCover || fieldConfident("coverUrl")) {
-		coverValue := merged.CoverURL
-		emptyURL := ""
-		// Clear `book.CoverImageURL` ONLY when the merged value is
-		// URL-shaped — otherwise a path-shaped merged value (e.g. a
-		// Calibre-style relative path) would silently wipe a curated
-		// remote URL even though the helper is about to land the new
-		// value on the path column. The shape detector here MUST be
-		// the same predicate RouteCoverFields uses internally
-		// (isURLShapedForCover) so the two decisions cannot drift.
-		if isURLShapedForCover(coverValue) {
-			book.CoverImageURL = ""
-		}
-		book.CoverImagePath = coverValue
-		RouteCoverFields(book, CoverFieldUpdate{
-			CoverImageURL:  &emptyURL,
-			CoverImagePath: &coverValue,
-		})
-		changed = true
-	}
-
 	// Cover generation is bumped for accepted results, even on no-op
 	// merges where every field would be a wash. The bump is the
 	// cache-bust signal the frontend cover URL bakes into
@@ -189,7 +187,7 @@ func (s *EnrichmentService) ApplyMergedToBook(ctx context.Context, bookID int64,
 	// Keep classification changes committed since this enrichment read.
 	book.MediaType = ""
 	update := s.bookRepo.UpdateMetadataInTx
-	if book.CoverImagePath != coverPath || book.CoverImageURL != coverURL {
+	if coverChanged {
 		update = s.bookRepo.UpdateInTx
 	}
 	if err := s.bookRepo.WithTxWriter(ctx, func(tx *sql.Tx) error {
@@ -207,29 +205,49 @@ func (s *EnrichmentService) ApplyMergedToBook(ctx context.Context, bookID int64,
 	return true, nil
 }
 
-func (s *EnrichmentService) soleCatalogAuthor(ctx context.Context, bookID int64) (string, error) {
+func (s *EnrichmentService) catalogAuthorIDs(ctx context.Context, bookID int64) ([]int64, error) {
 	links, err := s.bookRepo.GetBookAuthors(ctx, bookID)
 	if err != nil {
-		return "", fmt.Errorf("fetching author links for book %d: %w", bookID, err)
+		return nil, fmt.Errorf("fetching author links for book %d: %w", bookID, err)
 	}
-	var authorID int64
+	var ids []int64
 	for _, link := range links {
-		if link.Role != "author" {
-			continue
+		if link.Role == "author" {
+			ids = append(ids, link.AuthorID)
 		}
-		if authorID != 0 {
-			return "", nil
-		}
-		authorID = link.AuthorID
 	}
-	if authorID == 0 {
+	return ids, nil
+}
+
+func (s *EnrichmentService) soleCatalogAuthor(ctx context.Context, bookID int64) (string, error) {
+	ids, err := s.catalogAuthorIDs(ctx, bookID)
+	if err != nil {
+		return "", err
+	}
+	if len(ids) != 1 {
 		return "", nil
 	}
-	author, err := s.authorRepo.GetByID(ctx, authorID)
+	author, err := s.authorRepo.GetByID(ctx, ids[0])
 	if err != nil {
 		return "", fmt.Errorf("fetching sole author for book %d: %w", bookID, err)
 	}
 	return author.Name, nil
+}
+
+func (s *EnrichmentService) catalogCoauthors(ctx context.Context, bookID int64) ([]string, error) {
+	ids, err := s.catalogAuthorIDs(ctx, bookID)
+	if err != nil || len(ids) < 2 {
+		return nil, err
+	}
+	authors, err := s.authorRepo.ListByIDs(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("fetching coauthors for book %d: %w", bookID, err)
+	}
+	names := make([]string, 0, len(authors))
+	for _, author := range authors {
+		names = append(names, author.Name)
+	}
+	return names, nil
 }
 
 // EnrichBookAndApply runs the per-book enrichment AND then applies the

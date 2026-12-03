@@ -14,7 +14,7 @@ import (
 // verified ISBN, source name, and provider order within that source.
 // Only candidates matching the top candidate's identity can contribute.
 // A verified lookup can draw fields only from other verified results.
-func mergeBestCandidate(sources []SourceResult) (BookMetadata, float64, []string, map[string]float64) {
+func mergeBestCandidate(sources []SourceResult) (BookMetadata, float64, []string, map[string]float64, *Candidate) {
 	type entry struct {
 		candidate Candidate
 		source    string
@@ -26,7 +26,7 @@ func mergeBestCandidate(sources []SourceResult) (BookMetadata, float64, []string
 		}
 	}
 	if len(ranked) == 0 {
-		return BookMetadata{}, 0, nil, nil
+		return BookMetadata{}, 0, nil, nil, nil
 	}
 
 	sort.SliceStable(ranked, func(i, j int) bool {
@@ -45,11 +45,15 @@ func mergeBestCandidate(sources []SourceResult) (BookMetadata, float64, []string
 	merged := BookMetadata{}
 	byField := make(map[string]float64)
 	var contributingSources []string
+	var coverCandidate *Candidate
 	seen := make(map[string]bool)
 	add := func(e entry, sameEdition bool) {
 		md := e.candidate.Metadata
 		// Placeholders and contradictory numbers never become catalog identifiers.
 		md.ISBN10, md.ISBN13 = editionISBNs(md)
+		if merged.CoverURL == "" && sameEdition && md.CoverURL != "" {
+			coverCandidate = &e.candidate
+		}
 		if fillFrom(&merged, md, e.candidate.Confidence, byField, sameEdition) && !seen[e.source] {
 			seen[e.source] = true
 			contributingSources = append(contributingSources, e.source)
@@ -75,7 +79,7 @@ func mergeBestCandidate(sources []SourceResult) (BookMetadata, float64, []string
 			}
 		}
 	}
-	return merged, top.candidate.Confidence, contributingSources, byField
+	return merged, top.candidate.Confidence, contributingSources, byField, coverCandidate
 }
 
 var (

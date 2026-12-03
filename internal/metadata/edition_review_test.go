@@ -6,6 +6,41 @@ import (
 	"testing"
 )
 
+func TestCoverReviewTitle(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, left, right string
+		wantComparable    bool
+	}{
+		{"edition label", "Signal Notebook", "Signal Notebook (Second Edition)", true},
+		{"hardcover edition label", "Signal Notebook", "Signal Notebook (Hardcover Edition)", true},
+		{"large print edition label", "Signal Notebook", "Signal Notebook (Large Print Edition)", true},
+		{"abbreviated edition label", "Signal Notebook", "Signal Notebook (2nd ed.)", true},
+		{"retain a shared qualifier with abbreviated edition", "Signal Notebook (Digging Deep)", "Signal Notebook (Digging Deep, 2nd ed.)", true},
+		{"abbreviated edition label with unknown wording", "Signal Notebook", "Signal Notebook (Digging Deep, 2nd ed.)", false},
+		{"same comic issue", "Batman (2016) #1", "Batman (2016) #1 (Second Edition)", true},
+		{"comic issue", "Batman (2016) #1", "Batman (2016) #2 (Second Edition)", false},
+		{"comic series", "Batman (2011 series) #1", "Batman (2016 series) #1 (Second Edition)", false},
+		{"trailing comic series", "Batman #1 (2011 series)", "Batman #1 (2016 series)", false},
+		{"different books", "Signal Notebook (Book 1)", "Signal Notebook (Book 2)", false},
+		{"same book with edition label", "Signal Notebook (Book 1)", "Signal Notebook (Book 1) (Second Edition)", true},
+		{"same book with combined edition label", "Signal Notebook (Book 1)", "Signal Notebook (Book 1, Second Edition)", true},
+		{"same series position with combined edition label", "Signal Notebook (1 of 2)", "Signal Notebook (1 of 2; Second Edition)", true},
+		{"same issue with combined edition label", "Signal Notebook (#1)", "Signal Notebook (#1, Second Edition)", true},
+		{"different trailing runs with combined edition label", "Batman #1 (2011 series, Second Edition)", "Batman #1 (2016 series, Second Edition)", false},
+		{"retain unknown clause after an edition label", "Signal Notebook (Book 1, Second Edition, Digging Deep)", "Signal Notebook (Book 1)", false},
+		{"retain unknown wording that contains an edition word", "Signal Notebook (Illustrated through Letters from Jules)", "Signal Notebook", false},
+		{"different positions in a series", "Signal Notebook (1 of 2)", "Signal Notebook (2 of 2)", false},
+		{"language symbols", "Café C++ Recipes", "Cafe C# Recipes (Second Edition)", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sameCoverReviewTitle(parseCoverReviewTitle(tc.left), parseCoverReviewTitle(tc.right)); got != tc.wantComparable {
+				t.Errorf("titles %q and %q comparable = %v, want %v", tc.left, tc.right, got, tc.wantComparable)
+			}
+		})
+	}
+}
+
 func TestEditionReviewPublicationYear(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

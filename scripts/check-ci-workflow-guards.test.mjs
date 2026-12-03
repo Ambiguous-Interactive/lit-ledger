@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 import test from "node:test";
 import {
+  copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { parse } from "yaml";
@@ -132,6 +135,11 @@ const baseWorkflow = () => ({
         {
           name: "Lint design-system contracts",
           run: "make lint-design-system-contracts",
+        },
+        {
+          name: "Dependency guard",
+          run: "npm run guard:workspace-deps",
+          "working-directory": ".",
         },
       ],
     },
@@ -714,6 +722,39 @@ test("missing dev-script-reliability still reports downstream gate violations", 
 test("frontend jobs must gate lint, typecheck, coverage, and e2e checks", () => {
   const cases = [
     {
+      name: "dependency guard scoped to web",
+      mutate: (workflow) => {
+        workflow.jobs[LINT_FRONTEND_JOB_ID].steps.find(
+          (step) => step.name === "Dependency guard",
+        ).run = "npm run guard:peer-deps --workspace web";
+      },
+      want: [
+        `jobs.${LINT_FRONTEND_JOB_ID} must run npm run guard:workspace-deps`,
+      ],
+    },
+    {
+      name: "dependency guard runs from the web directory",
+      mutate: (workflow) => {
+        workflow.jobs[LINT_FRONTEND_JOB_ID].steps.find(
+          (step) => step.name === "Dependency guard",
+        )["working-directory"] = "web";
+      },
+      want: [
+        `jobs.${LINT_FRONTEND_JOB_ID} Dependency guard step must run from the repository root`,
+      ],
+    },
+    {
+      name: "dependency guard made advisory",
+      mutate: (workflow) => {
+        workflow.jobs[LINT_FRONTEND_JOB_ID].steps.find(
+          (step) => step.name === "Dependency guard",
+        )["continue-on-error"] = true;
+      },
+      want: [
+        `jobs.${LINT_FRONTEND_JOB_ID} Dependency guard step must not set continue-on-error`,
+      ],
+    },
+    {
       name: "missing safe-html lint",
       mutate: (workflow) => {
         workflow.jobs[LINT_FRONTEND_JOB_ID].steps = workflow.jobs[
@@ -1026,8 +1067,7 @@ test("api-contracts job checks installed Expo dependencies before mobile typeche
     ),
   );
   const steps = jobs[API_CONTRACTS_JOB_ID].steps;
-  const command =
-    "EXPO_OFFLINE=1 npm exec --offline --workspace @lit-ledger/mobile -- expo install --check";
+  const command = "node scripts/check-expo-sdk-dependencies.mjs";
   const install = steps.findIndex((step) => step.run === "npm ci");
   const check = steps.findIndex((step) => step.run === command);
   const typecheck = steps.findIndex(
@@ -1036,6 +1076,254 @@ test("api-contracts job checks installed Expo dependencies before mobile typeche
   assert.ok(install >= 0 && check > install && typecheck > check);
   assert.equal(steps[check].if, undefined);
   assert.equal(steps[check]["continue-on-error"], undefined);
+});
+
+test("Expo SDK validation distinguishes version mismatches from incomplete validation", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "lit-ledger expo check "));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const scripts = join(dir, "scripts");
+  const expo = join(dir, "node_modules", "expo");
+  mkdirSync(scripts);
+  mkdirSync(expo, { recursive: true });
+  mkdirSync(join(dir, "apps", "mobile"), { recursive: true });
+  cpSync(
+    new URL("../node_modules/semver/", import.meta.url),
+    join(dir, "node_modules", "semver"),
+    { recursive: true },
+  );
+  const script = "check-expo-sdk-dependencies.mjs";
+  copyFileSync(new URL(script, import.meta.url), join(scripts, script));
+  writeFileSync(
+    join(expo, "package.json"),
+    JSON.stringify({ name: "expo", bin: { expo: "cli.cjs" } }),
+  );
+  const matrixFixture = join(dir, "matrix.mjs");
+  writeFileSync(
+    matrixFixture,
+    `import assert from "node:assert/strict";
+const {
+  matrixStatus = 200, range = "~6.0.3", reactRange = "19.3.0",
+  nativeRange = "0.88.1", omitNativeRange
+} = JSON.parse(process.env.EXPO_TEST_RESULT);
+globalThis.fetch = async (url) => {
+  assert.equal(url, "https://api.expo.dev/v2/versions/latest");
+  return Response.json({
+    data: { sdkVersions: { "58.0.0": {
+      relatedPackages: { typescript: range }, facebookReactVersion: reactRange,
+      ...(!omitNativeRange && { facebookReactNativeVersion: nativeRange }),
+    } } },
+  }, { status: matrixStatus });
+};
+`,
+  );
+  writeFileSync(
+    join(expo, "cli.cjs"),
+    `const assert = require("node:assert/strict");
+const { writeSync } = require("node:fs");
+const { parseArgs } = require("node:util");
+const { positionals, values } = parseArgs({
+  allowPositionals: true,
+  options: { check: { type: "boolean" }, json: { type: "boolean" } },
+});
+assert.deepEqual(positionals, ["install"]);
+assert.equal(values.check, true);
+assert.equal(values.json, true);
+assert.equal(require("node:path").basename(process.cwd()), "mobile");
+assert.equal(process.env.CI, "1");
+assert.equal(process.env.EXPO_LOCAL, "0");
+assert.equal(process.env.EXPO_OFFLINE, "0");
+assert.equal(process.env.EXPO_NO_CACHE, "1");
+assert.equal(process.env.EXPO_STAGING, "0");
+assert.equal(process.env.LOG_EVENTS, "3");
+const { verdict, warning, status, events } = JSON.parse(process.env.EXPO_TEST_RESULT);
+if (events) writeSync(3, events);
+if (warning) console.error(warning);
+if (verdict) console.log(JSON.stringify(verdict));
+process.exitCode = status;
+`,
+  );
+  const compatible = { upToDate: true, dependencies: [] };
+  const mismatch = {
+    upToDate: false,
+    dependencies: [
+      {
+        packageName: "typescript",
+        expectedVersionOrRange: "~6.0.3",
+        actualVersion: "7.0.2",
+      },
+    ],
+  };
+  const coverage = {
+    _e: "doctor:validate_known_versions",
+    packages: ["react", "react-dom", "react-native", "typescript"],
+  };
+  const checking = {
+    _e: "doctor:validate_checking_deps",
+    sdkVersion: "58.0.0",
+  };
+  const eventStream = (...events) =>
+    events.map((event) => JSON.stringify(event) + "\n").join("");
+  const cases = [
+    { name: "compatible", verdict: compatible, status: 0, result: 0 },
+    {
+      name: "SDK mismatch",
+      verdict: mismatch,
+      installedTypeScript: "7.0.2",
+      status: 1,
+      result: 1,
+    },
+    {
+      name: "published range rejects TypeScript after Expo reports success",
+      verdict: compatible,
+      installedTypeScript: "7.0.2",
+      status: 0,
+      result: 1,
+    },
+    {
+      name: "published range rejects React Native after Expo reports success",
+      verdict: compatible,
+      installed: { "react-native": "0.1.0" },
+      packageName: "react-native",
+      status: 0,
+      result: 1,
+    },
+    {
+      name: "published React range also constrains React DOM",
+      verdict: compatible,
+      installed: { "react-dom": "19.3.1" },
+      packageName: "react-dom",
+      status: 0,
+      result: 1,
+    },
+    {
+      name: "bundled fallback",
+      verdict: compatible,
+      warning:
+        "Unable to reach well-known versions endpoint. Using local dependency map expo/bundledNativeModules.json for version validation",
+      status: 0,
+      result: 2,
+    },
+    {
+      name: "offline mismatch",
+      verdict: mismatch,
+      warning: "Dependency validation is unreliable in offline-mode",
+      status: 1,
+      result: 2,
+    },
+    {
+      name: "missing SDK row",
+      verdict: compatible,
+      events: eventStream({ _e: "doctor:sdk_version_not_found" }, coverage),
+      status: 0,
+      result: 2,
+    },
+    {
+      name: "partial version coverage",
+      verdict: compatible,
+      events: eventStream({ ...coverage, packages: ["react"] }),
+      status: 0,
+      result: 2,
+    },
+    {
+      name: "incomplete runtime coverage",
+      verdict: compatible,
+      events: eventStream({ ...coverage, packages: ["typescript"] }),
+      status: 0,
+      result: 2,
+    },
+    {
+      name: "matrix with a null TypeScript range",
+      verdict: compatible,
+      status: 0,
+      range: null,
+      result: 2,
+    },
+    {
+      name: "matrix omits React Native range despite complete CLI coverage",
+      verdict: compatible,
+      installed: { "react-native": "0.1.0" },
+      omitNativeRange: true,
+      status: 0,
+      result: 2,
+    },
+    {
+      name: "matrix with a null React pair range",
+      verdict: compatible,
+      reactRange: null,
+      status: 0,
+      result: 2,
+    },
+    {
+      name: "matrix request failed",
+      verdict: compatible,
+      status: 0,
+      matrixStatus: 503,
+      result: 2,
+    },
+    {
+      name: "missing event stream",
+      verdict: compatible,
+      events: "",
+      status: 0,
+      result: 2,
+    },
+    {
+      name: "malformed event stream",
+      verdict: compatible,
+      events: eventStream(coverage) + "{",
+      status: 0,
+      result: 2,
+    },
+    { name: "missing verdict", status: 0, result: 2 },
+  ];
+  for (const {
+    name,
+    result,
+    installedTypeScript = "6.0.3",
+    installed,
+    packageName = "typescript",
+    ...fixture
+  } of cases) {
+    for (const [name, version] of Object.entries({
+      typescript: installedTypeScript,
+      react: "19.3.0",
+      "react-dom": "19.3.0",
+      "react-native": "0.88.1",
+      ...installed,
+    })) {
+      const packageDir = join(dir, "node_modules", name);
+      mkdirSync(packageDir, { recursive: true });
+      writeFileSync(
+        join(packageDir, "package.json"),
+        JSON.stringify({ name, version }),
+      );
+    }
+    const run = spawnSync(process.execPath, [join(scripts, script)], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        EXPO_LOCAL: "1",
+        EXPO_OFFLINE: "1",
+        EXPO_STAGING: "1",
+        NODE_OPTIONS: `--import=${JSON.stringify(matrixFixture)}`,
+        EXPO_TEST_RESULT: JSON.stringify({
+          events: eventStream(checking, coverage),
+          ...fixture,
+        }),
+      },
+    });
+    assert.equal(run.status, result, name + "\n" + run.stderr);
+    if (result === 2) {
+      assert.match(run.stderr, /could not verify Expo SDK compatibility/i);
+    } else if (result === 1) {
+      const { dependencies } = JSON.parse(run.stdout);
+      assert.ok(
+        dependencies.some(
+          (dependency) => dependency.packageName === packageName,
+        ),
+      );
+    }
+  }
 });
 
 test("api-contracts job must gate mobile unused export checks", () => {
@@ -1713,6 +2001,181 @@ for (const [name, npmStatus, teeStatus, summary, expected] of [
       );
     }
   });
+}
+
+for (const setting of ["npm_config_package_lock_only", "npm_config_global"]) {
+  test(`frontend dependency guard reports missing installs with inherited ${setting}`, (t) => {
+    const cwd = mkdtempSync(join(tmpdir(), "lit-ledger-peer-deps-"));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    const manifest = {
+      name: "dependency-guard-fixture",
+      version: "1.0.0",
+      dependencies: { "required-dependency": "1.0.0" },
+    };
+    writeFileSync(join(cwd, "package.json"), JSON.stringify(manifest));
+    writeFileSync(
+      join(cwd, "package-lock.json"),
+      JSON.stringify({
+        name: manifest.name,
+        version: manifest.version,
+        lockfileVersion: 3,
+        packages: {
+          "": manifest,
+          "node_modules/required-dependency": { version: "1.0.0" },
+        },
+      }),
+    );
+    assertDependencyGuardReportsMissing(cwd, [], {
+      npm_config_package_lock_only: "false",
+      npm_config_global: "false",
+      [setting]: "true",
+    });
+  });
+}
+
+for (const [setting, value, missingDev = false] of [
+  ["npm_config_depth", "0"],
+  ["npm_config_link", "true"],
+  ["npm_config_workspaces", "false"],
+  ["NPM_CONFIG_WORKSPACE", "apps/web"],
+  ["npm_config_only", "production", true],
+  ["npm_config_production", "true", true],
+  ["NPM_CONFIG_PRODUCTION", "true", true],
+]) {
+  test(`frontend dependency guard includes missing mobile dependencies with inherited ${setting}`, (t) => {
+    const cwd = mkdtempSync(join(tmpdir(), "lit-ledger-workspace-peer-deps-"));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    writeDependencyGuardWorkspaces(
+      cwd,
+      missingDev ? "mobile-dev" : "transitive",
+    );
+
+    assertDependencyGuardReportsMissing(cwd, ["--workspaces"], {
+      [setting]: value,
+    });
+  });
+}
+
+test("frontend dependency guard reports workspaces omitted by a project npm configuration", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "lit-ledger-workspace-peer-deps-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeDependencyGuardWorkspaces(cwd, "transitive");
+  writeFileSync(join(cwd, ".npmrc"), "workspace=apps/web\n");
+
+  assertDependencyGuardReportsMissing(
+    cwd,
+    ["--workspaces"],
+    {},
+    "full workspace coverage",
+  );
+});
+
+test("frontend dependency guard includes missing direct root dependencies", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "lit-ledger-workspace-peer-deps-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeDependencyGuardWorkspaces(cwd, "root");
+
+  assertDependencyGuardReportsMissing(cwd, ["--workspaces"], {});
+});
+
+test("frontend dependency guard uses compact npm output despite inherited long mode", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "lit-ledger-workspace-peer-deps-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const installed = join(cwd, "node_modules", "fixture-package");
+  mkdirSync(installed, { recursive: true });
+  writeFileSync(
+    join(cwd, "package.json"),
+    JSON.stringify({
+      name: "fixture-root",
+      version: "1.0.0",
+      dependencies: { "fixture-package": "1.0.0" },
+    }),
+  );
+  writeFileSync(
+    join(installed, "package.json"),
+    JSON.stringify({
+      name: "fixture-package",
+      version: "1.0.0",
+      description: "x".repeat(1024 * 1024 + 1),
+    }),
+  );
+
+  const { result, reportPath } = runDependencyGuard(cwd, ["--workspaces"], {
+    npm_config_long: "true",
+  });
+
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const report = JSON.parse(readFileSync(reportPath, "utf8"));
+  assert.deepEqual(report.counts, { missing: 0, invalid: 0, extraneous: 0 });
+});
+
+function writeDependencyGuardWorkspaces(cwd, missingDependency) {
+  const manifests = {
+    ".": {
+      name: "workspace-guard-fixture",
+      version: "1.0.0",
+      workspaces: ["apps/*"],
+    },
+    "apps/mobile": { name: "fixture-mobile", version: "1.0.0" },
+    "apps/web": { name: "fixture-web", version: "1.0.0" },
+  };
+  const requirement = { "required-dependency": "1.0.0" };
+  if (missingDependency === "transitive") {
+    manifests["apps/mobile"].dependencies = { "mobile-package": "1.0.0" };
+    manifests["node_modules/mobile-package"] = {
+      name: "mobile-package",
+      version: "1.0.0",
+      dependencies: requirement,
+    };
+  } else if (missingDependency === "mobile-dev") {
+    manifests["apps/mobile"].devDependencies = requirement;
+  } else {
+    manifests["."].dependencies = requirement;
+  }
+  for (const [directory, manifest] of Object.entries(manifests)) {
+    mkdirSync(join(cwd, directory), { recursive: true });
+    writeFileSync(
+      join(cwd, directory, "package.json"),
+      JSON.stringify(manifest),
+    );
+  }
+  mkdirSync(join(cwd, "node_modules"), { recursive: true });
+  for (const directory of ["apps/mobile", "apps/web"]) {
+    symlinkSync(
+      join(cwd, directory),
+      join(cwd, "node_modules", manifests[directory].name),
+      "junction",
+    );
+  }
+}
+
+function assertDependencyGuardReportsMissing(
+  cwd,
+  args,
+  npmEnv,
+  expected = "required-dependency",
+) {
+  const { result, reportPath } = runDependencyGuard(cwd, args, npmEnv);
+
+  assert.ifError(result.error);
+  assert.equal(result.status, 1, result.stderr || result.stdout);
+  const report = JSON.parse(readFileSync(reportPath, "utf8"));
+  assert.ok(report.counts.missing > 0);
+  assert.ok(report.missing.some((item) => item.includes(expected)));
+}
+
+function runDependencyGuard(cwd, args, npmEnv) {
+  const script = fileURLToPath(
+    new URL("../web/scripts/guard-peer-deps.mjs", import.meta.url),
+  );
+  const reportPath = join(cwd, "diagnostics", "peer-deps-report.json");
+  const result = spawnSync(process.execPath, [script, ...args], {
+    cwd,
+    env: { ...process.env, ...npmEnv, PEER_DEPS_REPORT_PATH: reportPath },
+    encoding: "utf8",
+  });
+  return { result, reportPath };
 }
 
 test("Postgres contracts cache their own Go builds against the module inputs", () => {

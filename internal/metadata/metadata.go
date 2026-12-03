@@ -61,6 +61,7 @@ type EnrichmentResult struct {
 	// NeedsISBNReview identifies an ISBN lookup with candidates that could
 	// only be returned for manual review.
 	NeedsISBNReview bool `json:"-"`
+	coverCandidate  *Candidate
 }
 
 // Provider fetches book metadata from an external source.

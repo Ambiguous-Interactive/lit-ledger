@@ -1,6 +1,9 @@
 package metadata
 
 import (
+	"maps"
+	"net/url"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -426,4 +429,209 @@ func publicationYear(date string) int {
 		return 0
 	}
 	return parsed.Year()
+}
+
+// BulkCoverNeedsReview checks whether another plausible result leaves the
+// winning cover without enough edition evidence for unattended application.
+// It loads catalog credits only when they can distinguish a competing work.
+func BulkCoverNeedsReview(result *EnrichmentResult, catalogTitle string, lookupCatalogAuthors func() ([]string, error)) (bool, error) {
+	selected := result.Merged
+	if result.coverCandidate != nil && result.coverCandidate.Metadata.CoverURL == selected.CoverURL {
+		if result.coverCandidate.Reason == ReasonISBN {
+			return false, nil
+		}
+		selected = result.coverCandidate.Metadata
+	}
+	cover := coverReviewReference(selected.CoverURL)
+	title := parseCoverReviewTitle(selected.Title)
+	catalog := parseCoverReviewTitle(catalogTitle)
+	if cover == "" || !sameCoverReviewTitle(title, catalog) || len(selected.Authors) == 0 {
+		return false, nil
+	}
+
+	isbn10, isbn13 := editionISBNs(selected)
+	hasISBN := isbn10 != "" || isbn13 != ""
+	selectedAuthors := coverAuthorSet(selected.Authors)
+	var catalogAuthors map[string]struct{}
+	ambiguous := false
+	for _, source := range result.Sources {
+		for _, candidate := range source.Candidates {
+			md := candidate.Metadata
+			other10, other13 := editionISBNs(md)
+			if matchingISBNs(isbn10, isbn13, other10, other13) {
+				if candidate.Reason == ReasonISBN {
+					return false, nil
+				}
+				continue
+			}
+			otherTitle := parseCoverReviewTitle(md.Title)
+			otherCover := coverReviewReference(md.CoverURL)
+			if otherCover == cover || !sameCoverReviewTitle(title, otherTitle) ||
+				!sameCoverReviewTitle(catalog, otherTitle) {
+				continue
+			}
+			isSparseRival := hasISBN && other10 == "" && other13 == ""
+			if otherCover == "" && !isSparseRival {
+				continue
+			}
+			rivalAuthors := coverAuthorSet(md.Authors)
+			matchingCredits := maps.Equal(selectedAuthors, rivalAuthors)
+			if lookupCatalogAuthors != nil && len(rivalAuthors) > 1 && !matchingCredits {
+				if catalogAuthors == nil {
+					authors, err := lookupCatalogAuthors()
+					if err != nil {
+						return false, err
+					}
+					catalogAuthors = coverAuthorSet(authors)
+				}
+				if maps.Equal(catalogAuthors, rivalAuthors) {
+					ambiguous = true
+					continue
+				}
+				if len(selectedAuthors) > 1 && maps.Equal(catalogAuthors, selectedAuthors) &&
+					conflictingCoverCredits(selectedAuthors, rivalAuthors) {
+					continue
+				}
+			}
+			ambiguous = ambiguous || len(rivalAuthors) > 1 && matchingCredits || samePrimaryCoverAuthor(selected.Authors, md.Authors)
+		}
+	}
+	return ambiguous, nil
+}
+
+type coverReviewTitle struct {
+	editionReviewTitle
+	baseKey string
+}
+
+func parseCoverReviewTitle(title string) coverReviewTitle {
+	parsed := parseEditionReviewTitle(title)
+	baseKey := parsed.key
+	base, decorations := querynorm.StripDecoration(width.Fold.String(title))
+	if len(decorations) > 0 {
+		parts := []string{base}
+		// StripDecoration peels labels from the end. Keep the remaining
+		// clauses in their original order so they still distinguish works.
+		for i := len(decorations) - 1; i >= 0; i-- {
+			if kept := coverDecorationWithoutEdition(decorations[i]); kept != "" {
+				parts = append(parts, kept)
+			}
+		}
+		baseKey = parseEditionReviewTitle(strings.Join(parts, " ")).key
+	}
+	baseKey = strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Mn, r) {
+			return -1
+		}
+		return r
+	}, baseKey)
+	return coverReviewTitle{editionReviewTitle: parsed, baseKey: baseKey}
+}
+
+func coverDecorationWithoutEdition(decoration string) string {
+	label := decoration[1 : len(decoration)-1]
+	clauses := strings.FieldsFunc(label, func(r rune) bool { return r == ',' || r == ';' })
+	kept := slices.DeleteFunc(clauses, querynorm.IsEditionLabel)
+	if len(kept) == len(clauses) {
+		return decoration
+	}
+	if len(kept) == 0 {
+		return ""
+	}
+	for i := range kept {
+		kept[i] = strings.TrimSpace(kept[i])
+	}
+	return "(" + strings.Join(kept, ", ") + ")"
+}
+
+func sameCoverReviewTitle(left, right coverReviewTitle) bool {
+	if left.baseKey == "" || right.baseKey == "" ||
+		conflictingEditionTitles(left.editionReviewTitle, right.editionReviewTitle) ||
+		conflictingTitleSymbols(left.baseKey, right.baseKey) {
+		return false
+	}
+	if left.baseKey == right.baseKey {
+		return true
+	}
+	leftWords := querynorm.NormalizeForCompare(left.baseKey)
+	return len(leftWords) > 0 && slices.Equal(leftWords, querynorm.NormalizeForCompare(right.baseKey))
+}
+
+func conflictingCoverCredits(selected, rival map[string]struct{}) bool {
+	return !coverCreditsInclude(selected, rival) && !coverCreditsInclude(rival, selected)
+}
+
+func coverCreditsInclude(full, partial map[string]struct{}) bool {
+	for name := range partial {
+		if _, present := full[name]; !present {
+			return false
+		}
+	}
+	return true
+}
+
+func samePrimaryCoverAuthor(left, right []string) bool {
+	if len(left) == 0 || len(right) == 0 {
+		return false
+	}
+	first, reorderedFirst := editionAuthorKeys(left[0])
+	other, reorderedOther := editionAuthorKeys(right[0])
+	if sameEditionAuthor(first, reorderedFirst, other, reorderedOther) {
+		return true
+	}
+	primary := normalizedCoverAuthor(first, reorderedFirst)
+	return primary != "" && primary == normalizedCoverAuthor(other, reorderedOther)
+}
+
+func coverAuthorSet(authors []string) map[string]struct{} {
+	set := make(map[string]struct{}, len(authors))
+	for _, author := range authors {
+		key := normalizedCoverAuthor(editionAuthorKeys(author))
+		if key != "" {
+			set[key] = struct{}{}
+		}
+	}
+	return set
+}
+
+func normalizedCoverAuthor(ordered, reordered string) string {
+	if reordered != "" {
+		ordered = reordered
+	}
+	return strings.Join(querynorm.NormalizeForCompare(ordered), " ")
+}
+
+func coverReviewReference(value string) string {
+	value = strings.TrimSpace(value)
+	parsed, err := url.Parse(value)
+	if err != nil {
+		return value
+	}
+	// Cover routing rejects embedded credentials. They cannot supply a rival cover.
+	if parsed.User != nil {
+		return ""
+	}
+	if parsed.Hostname() == "" || parsed.Opaque != "" {
+		return value
+	}
+	switch parsed.Scheme {
+	case "http":
+		parsed.Host = strings.TrimSuffix(parsed.Host, ":80")
+	case "https":
+		parsed.Host = strings.TrimSuffix(parsed.Host, ":443")
+	default:
+		return value
+	}
+	if !strings.HasPrefix(parsed.Host, "[") {
+		parsed.Host = strings.ToLower(parsed.Host)
+	}
+	// Named anchors do not select a raster image region. Keep parameters
+	// such as xywh and preserve fragments on SVG and unknown formats.
+	switch strings.ToLower(path.Ext(parsed.Path)) {
+	case ".avif", ".bmp", ".gif", ".ico", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp":
+		if !strings.Contains(parsed.Fragment, "=") {
+			parsed.Fragment, parsed.RawFragment = "", ""
+		}
+	}
+	return parsed.String()
 }

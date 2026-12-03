@@ -1,20 +1,77 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
-const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm";
-const reportPath = path.resolve(process.cwd(), process.env.PEER_DEPS_REPORT_PATH ?? "peer-deps-report.json");
+import { cliArgs } from "../../scripts/lib/cli-argv.mjs";
 
-const result = spawnSync(npmCommand, ["ls", "--all", "--json", "--omit=optional"], {
-  encoding: "utf8",
-});
+const defaultReportPath = fileURLToPath(
+  new URL("../peer-deps-report.json", import.meta.url),
+);
+const reportPath = path.resolve(
+  process.cwd(),
+  process.env.PEER_DEPS_REPORT_PATH ?? defaultReportPath,
+);
 
-if (result.error) {
-  throw result.error;
+const args = [
+  "ls",
+  "--all",
+  "--json",
+  "--long=false",
+  "--omit=optional",
+  "--package-lock-only=false",
+  "--global=false",
+  "--depth=Infinity",
+  "--link=false",
+];
+const env = { ...process.env };
+const fullWorkspaceScope = cliArgs().includes("--workspaces");
+if (fullWorkspaceScope) {
+  args.push("--workspaces=null", "--include=dev");
+  for (const name of Object.keys(env)) {
+    if (name.toLowerCase() === "npm_config_workspace") {
+      delete env[name];
+    }
+  }
 }
 
+let command = "npm";
+const prefix = [];
+if (env.npm_execpath) {
+  command = process.execPath;
+  prefix.push(env.npm_execpath);
+} else if (process.platform === "win32") {
+  command = "cmd.exe";
+  prefix.push("/d", "/c", "npm");
+}
+
+function runNpm(npmArgs) {
+  const result = spawnSync(command, [...prefix, ...npmArgs], {
+    encoding: "utf8",
+    env,
+  });
+  if (result.error) {
+    throw result.error;
+  }
+  return result;
+}
+
+// npm config refuses to run when a workspace is selected through an npmrc.
+const workspaceConfig = fullWorkspaceScope
+  ? runNpm([
+      "config",
+      "get",
+      "workspace",
+      "--global=false",
+      "--workspaces=null",
+    ])
+  : null;
+const incompleteScope =
+  workspaceConfig &&
+  (workspaceConfig.status !== 0 || Boolean(workspaceConfig.stdout?.trim()));
+const result = runNpm(args);
 const rawStdout = result.stdout ?? "";
-const rawStderr = result.stderr ?? "";
+const rawStderr = `${incompleteScope ? (workspaceConfig.stderr ?? "") : ""}${result.stderr ?? ""}`;
 const status = result.status ?? 1;
 
 let tree;
@@ -34,6 +91,12 @@ try {
 const missing = new Set();
 const invalid = new Set();
 const extraneous = new Set();
+
+if (incompleteScope) {
+  missing.add(
+    "missing: full workspace coverage (check npm's workspace setting)",
+  );
+}
 
 function addProblem(rawProblem) {
   const problem = String(rawProblem || "").trim();
@@ -105,7 +168,11 @@ const diagnostics = {
 };
 
 fs.mkdirSync(path.dirname(reportPath), { recursive: true });
-fs.writeFileSync(reportPath, `${JSON.stringify(diagnostics, null, 2)}\n`, "utf8");
+fs.writeFileSync(
+  reportPath,
+  `${JSON.stringify(diagnostics, null, 2)}\n`,
+  "utf8",
+);
 
 const hasFatal = missing.size > 0 || invalid.size > 0;
 const hasOnlyExtraneous = !hasFatal && status !== 0 && extraneous.size > 0;
@@ -136,7 +203,9 @@ if (hasOnlyExtraneous) {
 }
 
 if (status !== 0) {
-  console.error("npm ls returned a non-zero exit code without classified missing/invalid issues.");
+  console.error(
+    "npm ls returned a non-zero exit code without classified missing/invalid issues.",
+  );
   if (rawStderr) {
     process.stderr.write(rawStderr);
   }

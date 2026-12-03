@@ -79,7 +79,7 @@ is_changelog_contract_path() {
 is_workflow_contract_path() {
     local path="$1"
     case "$path" in
-        .github/workflows/*|.github/dependabot.yml|.yamllint|scripts/check-workflows.sh|scripts/workflow-contracts.test.sh|scripts/check-ci-workflow-guards.mjs|scripts/check-ci-workflow-guards.test.mjs|scripts/check-live-required-check.mjs|scripts/check-live-required-check.test.mjs|scripts/list-backend-packages.sh|scripts/run-backend-ci-tests.sh|scripts/run-backend-ci-check.sh)
+        .github/workflows/*|.github/dependabot.yml|.yamllint|scripts/check-workflows.sh|scripts/workflow-contracts.test.sh|scripts/check-ci-workflow-guards.mjs|scripts/check-ci-workflow-guards.test.mjs|scripts/check-live-required-check.mjs|scripts/check-live-required-check.test.mjs|scripts/list-backend-packages.sh|scripts/run-backend-ci-tests.sh|scripts/run-backend-ci-check.sh|scripts/check-expo-sdk-dependencies.mjs)
             return 0
             ;;
         *)

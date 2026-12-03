@@ -142,7 +142,7 @@ func (e *Enricher) Enrich(ctx context.Context, isbn, title, author string) (*Enr
 		return &EnrichmentResult{Sources: sourceResults, NeedsISBNReview: true}, nil
 	}
 
-	merged, topConf, contribSources, contribByField := mergeBestCandidate(sourceResults)
+	merged, topConf, contribSources, contribByField, coverCandidate := mergeBestCandidate(sourceResults)
 
 	return &EnrichmentResult{
 		Merged:              merged,
@@ -150,6 +150,7 @@ func (e *Enricher) Enrich(ctx context.Context, isbn, title, author string) (*Enr
 		TopConfidence:       topConf,
 		ContributingSources: contribSources,
 		ContributingByField: contribByField,
+		coverCandidate:      coverCandidate,
 	}, nil
 }
 

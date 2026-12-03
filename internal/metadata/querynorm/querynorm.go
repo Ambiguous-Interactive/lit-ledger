@@ -62,6 +62,19 @@ var trailingDecorationPatterns []*regexp.Regexp
 //     a digit.
 var innerDecorationPatterns []*regexp.Regexp
 
+const editionVocabulary = `annotated|illustrated|unabridged|abridged|revised|deluxe|special|anniversary`
+const editionOrdinal = `\d+(?:st|nd|rd|th)?|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth`
+const editionFormat = `pocket|reader['’]s|collector['’]s|hardcover|hardback|paperback|large[ -]print|mass[ -]market(?: paperback)?|e-?book`
+const editionModifier = `(?:` + editionVocabulary + `|` + editionOrdinal + `|` + editionFormat + `)`
+
+var editionLabel = regexp.MustCompile(`(?i)^(?:(?:` + editionVocabulary + `)(?: (?:` + editionVocabulary + `))*` +
+	`|(?:` + editionModifier + ` )*edition(?: \d+)?|(?:` + editionModifier + ` )+ed\.?)$`)
+
+// IsEditionLabel reports whether a whole clause contains only edition wording.
+func IsEditionLabel(clause string) bool {
+	return editionLabel.MatchString(strings.Join(strings.Fields(clause), " "))
+}
+
 // subtitleSplitMinPrefix is the minimum length of the prefix for
 // SubtitleStrip to keep — shorter prefixes are almost certainly noise
 // (a single word like "1:" or "Re:") and stripping them produces
@@ -93,7 +106,7 @@ func init() {
 		regexp.MustCompile(`(?i)\b\d+\s*(?:of|/)\s*\d+\b`),
 		// Edition vocabulary — "Annotated", "10th Anniversary
 		// Edition", "Illustrated", "Deluxe", etc.
-		regexp.MustCompile(`(?i)\b(?:annotated|illustrated|unabridged|abridged|revised|deluxe|special|anniversary)\b`),
+		regexp.MustCompile(`(?i)\b(?:` + editionVocabulary + `)\b`),
 		// Bare "Edition" — "(Edition 3)", "(2nd Edition)",
 		// "(Anniversary Edition)". Unlike the volume keywords this
 		// does NOT require a digit because trailing parentheticals
@@ -120,12 +133,10 @@ func init() {
 	}
 }
 
-// StripDecoration removes a single trailing parenthetical or bracketed
-// suffix that looks like series/edition decoration. Returns the cleaned
-// title and the slice of removed substrings (for logging/diagnostics).
-// At most ONE outermost trailing pair is stripped per call. Mid-string
-// parentheticals are NEVER touched. The original title (with surrounding
-// whitespace preserved) is returned unchanged when no pattern matches.
+// StripDecoration peels trailing parenthetical or bracketed suffixes that
+// look like series or edition decoration. It returns the cleaned title and
+// the removed substrings. Mid-string parentheticals and the whitespace of
+// a title without decoration stay intact.
 //
 // The detection is a two-step: an outer regex isolates the trailing
 // (...) or [...] pair (and its inner substring), then the inner is
@@ -183,6 +194,11 @@ func stripOneDecoration(title string) (cleaned string, decoration string) {
 func innerLooksLikeDecoration(inner string) bool {
 	for _, re := range innerDecorationPatterns {
 		if re.MatchString(inner) {
+			return true
+		}
+	}
+	for clause := range strings.FieldsFuncSeq(inner, func(r rune) bool { return r == ',' || r == ';' }) {
+		if IsEditionLabel(clause) {
 			return true
 		}
 	}
