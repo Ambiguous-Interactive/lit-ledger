@@ -12,6 +12,7 @@ readonly CHECK_WORKFLOWS_SCRIPT="scripts/check-workflows.sh"
 readonly CI_WORKFLOW_GUARD_SCRIPT="scripts/check-ci-workflow-guards.mjs"
 readonly CI_WORKFLOW_GUARD_TEST_SCRIPT="scripts/check-ci-workflow-guards.test.mjs"
 readonly LIVE_REQUIRED_CHECK_TEST_SCRIPT="scripts/check-live-required-check.test.mjs"
+readonly BACKEND_CI_CHECK_SCRIPT="scripts/run-backend-ci-check.sh"
 readonly -a WORKFLOW_FILE_GLOBS=(
     '.github/workflows/*.yml'
     '.github/workflows/*.yaml'
@@ -25,6 +26,7 @@ contract_assert_file_exists "$CHECK_WORKFLOWS_SCRIPT" "workflow lint script must
 contract_assert_file_exists "$CI_WORKFLOW_GUARD_SCRIPT" "ci workflow semantic guard must exist"
 contract_assert_file_exists "$CI_WORKFLOW_GUARD_TEST_SCRIPT" "ci workflow semantic guard tests must exist"
 contract_assert_file_exists "$LIVE_REQUIRED_CHECK_TEST_SCRIPT" "live required-check guard tests must exist"
+contract_assert_file_exists "$BACKEND_CI_CHECK_SCRIPT" "backend CI analysis script must exist"
 if [[ "${WORKFLOW_FILE_GLOBS[*]}" != ".github/workflows/*.yml .github/workflows/*.yaml" ]]; then
     contract_record_failure \
         "workflow PIPESTATUS sweep must scan both .yml and .yaml workflow files" \
@@ -91,18 +93,11 @@ macos-latest|ci workflow missing macos-latest coverage
 windows-latest|ci workflow missing windows-latest coverage
 ^[[:space:]]*run:[[:space:]]*/usr/bin/bash[[:space:]]+scripts/check-workflows\.sh[[:space:]]*$|workflow lint step must invoke scripts/check-workflows.sh via /usr/bin/bash
 ^[[:space:]]*name:[[:space:]]+Build Artifacts[[:space:]]*$|build job name must avoid unresolved matrix macro placeholders
-scripts/list-backend-packages\.sh|ci workflow must use shared backend package listing helper
 go-version-file:[[:space:]]*go\.mod|ci workflow must source Go version from go.mod via setup-go
 bash scripts/ensure-go-lint-tool\.sh github\.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2\.15\.0|ci workflow must install golangci-lint via pinned go install
-golangci-lint run --timeout=5m|ci workflow must run golangci-lint in backend lint job
-GOLANGCI_LINT_CACHE=.*\.cache/golangci-lint|ci workflow backend lint must pin golangci-lint cache path for deterministic runner behavior
 bash scripts/ensure-go-lint-tool\.sh honnef\.co/go/tools/cmd/staticcheck@v0\.8\.2|ci workflow must install staticcheck v0.8.2 for Go 1.27 support
 bash scripts/ensure-go-lint-tool\.sh golang\.org/x/tools/cmd/goimports@v0\.53\.0|ci workflow must install goimports via pinned go install
 go install golang\.org/x/vuln/cmd/govulncheck@ef4cb2f7cae47fe3e21fc596455f694951867b29|ci workflow must install govulncheck pinned to its immutable commit SHA
-XDG_CACHE_HOME=.*\.cache/staticcheck|ci workflow backend lint must pin staticcheck cache path for deterministic runner behavior
-pipestatus=\("\$\{PIPESTATUS\[@\]\}"\)|ci workflow must snapshot PIPESTATUS in one statement before reading individual indices
-staticcheck_rc=\$\{pipestatus\[0\]\}|staticcheck step must read its rc from the local pipestatus snapshot
-tee_rc=\$\{pipestatus\[1\]\}|staticcheck step must read tee rc from the local pipestatus snapshot
 ^[[:space:]]*name:[[:space:]]+Test Backend \(\$\{\{ matrix\.os \}\}, \$\{\{ matrix\.shard \}\}\)[[:space:]]*$|backend test job name must include matrix os interpolation
 ^[[:space:]]*name:[[:space:]]+Test Frontend \(\$\{\{ matrix\.os \}\}, \$\{\{ matrix\.shard \}\}\)[[:space:]]*$|frontend test job name must include matrix os interpolation
 ^[[:space:]]*-[[:space:]]*name:[[:space:]]+Dependency major guard \(pre-install\)[[:space:]]*$|frontend lint job must declare an eslint major guard step (ordering enforced separately by the lint-frontend step-ordering scanner)
@@ -123,6 +118,14 @@ artifact_path=\$\{out\}.*\$\{GITHUB_OUTPUT\}|build backend step must publish art
 ^[[:space:]]*name:[[:space:]]+lit-ledger-\$\{\{ matrix\.target \}\}[[:space:]]*$|artifact name must include matrix target interpolation
 ^[[:space:]]*path:[[:space:]]*\$\{\{ steps\.build-backend\.outputs\.artifact_path \}\}[[:space:]]*$|artifact upload must use explicit build output path
 ^  lint-frontend:[[:space:]]*$|ci workflow must use 2-space indent at top-level job keys (lint-frontend). Scope-aware awk scanners rely on literal '^  ' / '^    ' / '^      ' prefixes for awk-dialect portability; a reformat to 4-space indent would silently disable them.
+EOF
+
+while IFS='|' read -r pattern description; do
+    assert_pattern_in_file "$pattern" "$description" "$BACKEND_CI_CHECK_SCRIPT"
+done <<'EOF'
+scripts/list-backend-packages\.sh|backend CI analysis must use the shared package listing helper
+GOLANGCI_LINT_CACHE=.*\.cache/golangci-lint|backend CI analysis must set a deterministic golangci-lint cache path
+XDG_CACHE_HOME=.*\.cache/staticcheck|backend CI analysis must set a deterministic Staticcheck cache path
 EOF
 
 assert_no_consecutive_pipestatus_reads \
@@ -2142,39 +2145,6 @@ jobs:
           __POSTGRES_CONTRACT_EXPECTED_BODY__
 YAML
 )" "STATUS:HAS_WORKFLOW_DEFAULTS_EXPLICIT_MAPPING_KEY" "explicit workflow-level defaults key"
-fi
-
-# The staticcheck step uses PIPESTATUS and must run under bash. A global
-# grep for `shell: bash` is insufficient because many unrelated steps
-# legitimately use bash; this scanner binds the requirement to the specific
-# `Run staticcheck` step.
-if [[ -f "$CI_WORKFLOW" ]]; then
-    staticcheck_shell_bash_missing="$(awk '
-        BEGIN { in_step=0; seen_shell=0 }
-        { sub(/\r$/, "", $0) }
-        /^[[:space:]]*-[[:space:]]*name:[[:space:]]+Run staticcheck[[:space:]]*$/ {
-            in_step=1
-            next
-        }
-        in_step == 1 && /^[[:space:]]*-[[:space:]]*name:/ {
-            in_step=0
-        }
-        in_step == 1 && /^[[:space:]]*shell:[[:space:]]*bash[[:space:]]*$/ {
-            seen_shell=1
-        }
-        END {
-            if (seen_shell == 0) {
-                print "MISSING:staticcheck-shell-bash"
-            }
-        }
-    ' "$CI_WORKFLOW")"
-    if [[ "$staticcheck_shell_bash_missing" == "MISSING:staticcheck-shell-bash" ]]; then
-        contract_record_failure \
-            "Run staticcheck step must pin shell: bash (PIPESTATUS is bash-specific)" \
-            "$CI_WORKFLOW" \
-            "staticcheck-step-shell" \
-            "name: Run staticcheck"
-    fi
 fi
 
 # The Node workflow contracts above compare each job's parsed tool-cache key

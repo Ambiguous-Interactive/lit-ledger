@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import test from "node:test";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -1755,30 +1756,39 @@ test("CI starts independent checks immediately and shares one same-run frontend 
   }
   const staticcheckSteps = jobs["staticcheck-backend"].steps;
   const lintSteps = jobs["lint-backend"].steps;
-  assert.ok(staticcheckSteps.some((step) => step.name === "Run staticcheck"));
+  const checks = [
+    ["vet-backend", "Run go vet", "vet"],
+    ["lint-backend", "Run golangci-lint", "golangci-lint"],
+    [
+      "staticcheck-backend",
+      "Run staticcheck",
+      "staticcheck staticcheck-report.txt",
+    ],
+  ];
+  for (const [job, name, args] of checks) {
+    const step = jobs[job].steps.find((item) => item.name === name);
+    assert.equal(step.run, `bash scripts/run-backend-ci-check.sh ${args}`);
+    assert.equal(step.shell, "bash");
+    assert.equal(step.if, undefined);
+    assert.equal(step["continue-on-error"], undefined);
+  }
   assert.ok(
     staticcheckSteps.some(
       (step) => step.with?.name === "backend-staticcheck-report",
     ),
   );
-  assert.ok(lintSteps.some((step) => step.name === "Run golangci-lint"));
   assert.ok(!lintSteps.some((step) => step.name === "Run staticcheck"));
   assert.ok(
     !staticcheckSteps.some((step) => step.name === "Run golangci-lint"),
   );
   const vetJobs = Object.keys(jobs).filter((job) =>
-    jobs[job].steps.some((step) => /^\s*go vet /m.test(step.run ?? "")),
+    jobs[job].steps.some((step) =>
+      /^\s*(?:go vet\b|bash scripts\/run-backend-ci-check\.sh vet\b)/m.test(
+        step.run ?? "",
+      ),
+    ),
   );
   assert.deepEqual(vetJobs, ["vet-backend"]);
-  const vet = jobs["vet-backend"].steps.find(
-    (step) => step.name === "Run go vet",
-  );
-  assert.equal(vet.if, undefined);
-  assert.equal(vet["continue-on-error"], undefined);
-  assert.ok(vet.run.includes("$(bash scripts/list-backend-packages.sh)"));
-  assert.ok(
-    vet.run.trimEnd().endsWith('go vet -tags fts5 "${backend_packages[@]}"'),
-  );
   const producer = jobs["frontend-assets"].steps.find((step) =>
     step.uses?.startsWith("actions/upload-artifact@"),
   );
@@ -1909,6 +1919,128 @@ test("Go matrix dispatch rejects a fixed package shard", () => {
       error.endsWith(backendShardCommand),
     ),
   );
+});
+
+test("backend analysis commands share the package inventory and preserve failures and reports", (t) => {
+  const repo = fileURLToPath(new URL("../", import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), "lit-ledger backend analysis "));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const report = join(dir, "staticcheck report.txt");
+  const inventory = spawnSync("bash", ["scripts/list-backend-packages.sh"], {
+    cwd: repo,
+    encoding: "utf8",
+  });
+  assert.equal(inventory.status, 0, inventory.stderr);
+  const packages = inventory.stdout.trim().split(/\r?\n/);
+  for (const program of ["go", "golangci-lint", "staticcheck"]) {
+    writeFileSync(
+      join(dir, program),
+      `#!/usr/bin/env bash
+printf "%s\\n" "$@" > "$BACKEND_FIXTURE_ARGS"
+if [[ -n "$BACKEND_FIXTURE_DIAGNOSTICS" ]]; then
+  printf "%s\\n" "$BACKEND_FIXTURE_DIAGNOSTICS" >&2
+fi
+exit "$BACKEND_FIXTURE_STATUS"
+`,
+      { mode: 0o755 },
+    );
+  }
+
+  const diagnostics = Array.from(
+    { length: 82 },
+    (_, index) => `finding ${index + 1}`,
+  );
+  const cases = [
+    { tool: "vet", args: ["vet", "-tags", "fts5"], status: 0 },
+    { tool: "golangci-lint", args: ["run", "--timeout=5m"], status: 12 },
+    { tool: "staticcheck", args: ["-tags", "fts5"], status: 17 },
+    { tool: "staticcheck", args: ["-tags", "fts5"], status: 0, report },
+    { tool: "staticcheck", args: ["-tags", "fts5"], status: 17, report },
+    {
+      tool: "staticcheck",
+      args: ["-tags", "fts5"],
+      status: 17,
+      report,
+      diagnostics,
+    },
+    {
+      tool: "staticcheck",
+      args: ["-tags", "fts5"],
+      status: 17,
+      report: join(dir, "missing", "unwritable report.txt"),
+      teeFailure: true,
+    },
+  ];
+  for (const [
+    index,
+    {
+      tool,
+      args,
+      status,
+      report: reportPath,
+      teeFailure,
+      diagnostics: findings,
+    },
+  ] of cases.entries()) {
+    const argsLog = join(dir, `arguments-${index}`);
+    const summary = join(dir, `summary-${index}.md`);
+    const result = spawnSync(
+      "bash",
+      [
+        "scripts/run-backend-ci-check.sh",
+        tool,
+        ...(reportPath ? [reportPath] : []),
+      ],
+      {
+        cwd: repo,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: [dir, process.env.PATH].join(delimiter),
+          BACKEND_FIXTURE_ARGS: argsLog,
+          BACKEND_FIXTURE_STATUS: String(status),
+          BACKEND_FIXTURE_DIAGNOSTICS: findings?.join("\n") ?? "",
+          GITHUB_STEP_SUMMARY: summary,
+        },
+      },
+    );
+    assert.equal(result.status, teeFailure ? 1 : status, result.stderr);
+    assert.deepEqual(readFileSync(argsLog, "utf8").trim().split(/\r?\n/), [
+      ...args,
+      ...packages,
+    ]);
+    if (teeFailure) {
+      assert.match(
+        result.stderr,
+        /diagnostics capture failed \(tee exit code 1\)/,
+      );
+      assert.equal(existsSync(reportPath), false);
+      assert.equal(existsSync(summary), false);
+    } else if (reportPath) {
+      const reportText = readFileSync(reportPath, "utf8");
+      const summaryText = readFileSync(summary, "utf8");
+      assert.ok(summaryText.includes(`- exit_code=${status}\n`));
+      if (findings) {
+        assert.equal(reportText, `${findings.join("\n")}\n`);
+        const summaryBlock = [
+          "```text",
+          ...findings.slice(-80),
+          "```",
+          "",
+        ].join("\n");
+        assert.ok(summaryText.includes(summaryBlock));
+      } else {
+        assert.match(
+          reportText,
+          status === 0
+            ? /passed with no findings/
+            : /failed without diagnostic output/,
+        );
+      }
+    } else {
+      assert.equal(existsSync(summary), false);
+    }
+  }
 });
 
 test("backend CI script selects the shard, reports failures, and writes coverage with the expected flags", (t) => {

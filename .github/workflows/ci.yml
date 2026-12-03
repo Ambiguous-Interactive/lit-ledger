@@ -130,26 +130,8 @@ jobs:
           go-version-file: go.mod
 
       - name: Run go vet
-        run: |
-          if ! backend_packages_raw="$(bash scripts/list-backend-packages.sh)"; then
-            echo "::error::Failed to list backend Go packages for go vet"
-            exit 1
-          fi
-
-          backend_packages=()
-          while IFS= read -r pkg; do
-            pkg="${pkg%$'\r'}"
-            [[ -z "$pkg" ]] && continue
-            backend_packages+=("$pkg")
-          done <<< "$backend_packages_raw"
-
-          if [[ "${#backend_packages[@]}" -eq 0 ]]; then
-            echo "::error::No backend Go packages found to vet"
-            exit 1
-          fi
-
-          echo "go vet diagnostics: package_count=${#backend_packages[@]}"
-          go vet -tags fts5 "${backend_packages[@]}"
+        shell: bash
+        run: bash scripts/run-backend-ci-check.sh vet
 
   lint-backend:
     name: Lint Backend
@@ -195,38 +177,8 @@ jobs:
           bash scripts/check-go-imports.sh
 
       - name: Run golangci-lint
-        run: |
-          if ! backend_packages_raw="$(bash scripts/list-backend-packages.sh)"; then
-            echo "::error::Failed to list backend Go packages for golangci-lint"
-            exit 1
-          fi
-
-          backend_packages=()
-          while IFS= read -r pkg; do
-            pkg="${pkg%$'\r'}"
-            [[ -z "$pkg" ]] && continue
-            backend_packages+=("$pkg")
-          done <<< "$backend_packages_raw"
-
-          if [[ "${#backend_packages[@]}" -eq 0 ]]; then
-            echo "::error::No backend Go packages found for golangci-lint"
-            exit 1
-          fi
-
-          module_path="$(go list -m -f '{{.Path}}')"
-          backend_targets=()
-          for pkg in "${backend_packages[@]}"; do
-            if [[ "$pkg" == "$module_path" ]]; then
-              backend_targets+=(".")
-            else
-              pkg_suffix="${pkg#"$module_path"/}"
-              backend_targets+=("./$pkg_suffix")
-            fi
-          done
-
-          echo "golangci-lint diagnostics: package_count=${#backend_targets[@]}"
-          mkdir -p .cache/golangci-lint
-          GOLANGCI_LINT_CACHE="$PWD/.cache/golangci-lint" golangci-lint run --timeout=5m "${backend_targets[@]}"
+        shell: bash
+        run: bash scripts/run-backend-ci-check.sh golangci-lint
 
   staticcheck-backend:
     name: Staticcheck Backend
@@ -264,64 +216,7 @@ jobs:
 
       - name: Run staticcheck
         shell: bash
-        run: |
-          if ! backend_packages_raw="$(bash scripts/list-backend-packages.sh)"; then
-            echo "::error::Failed to list backend Go packages for staticcheck"
-            exit 1
-          fi
-          backend_packages=()
-          while IFS= read -r pkg; do
-            pkg="${pkg%$'\r'}"
-            [[ -z "$pkg" ]] && continue
-            backend_packages+=("$pkg")
-          done <<< "$backend_packages_raw"
-
-          if [[ "${#backend_packages[@]}" -eq 0 ]]; then
-            echo "::error::No backend Go packages found for staticcheck"
-            exit 1
-          fi
-
-          echo "staticcheck diagnostics: package_count=${#backend_packages[@]}"
-          mkdir -p .cache/staticcheck
-          set +e
-          XDG_CACHE_HOME="$PWD/.cache/staticcheck" staticcheck -tags fts5 "${backend_packages[@]}" 2>&1 | tee staticcheck-report.txt
-          pipestatus=("${PIPESTATUS[@]}")
-          staticcheck_rc=${pipestatus[0]}
-          tee_rc=${pipestatus[1]}
-          set -e
-
-          if [[ "$tee_rc" -ne 0 ]]; then
-            echo "::error::staticcheck diagnostics capture failed (tee exit code ${tee_rc})"
-            exit "$tee_rc"
-          fi
-
-          if [[ ! -s staticcheck-report.txt ]]; then
-            if [[ "$staticcheck_rc" -eq 0 ]]; then
-              echo "staticcheck passed with no findings" > staticcheck-report.txt
-            else
-              echo "staticcheck failed without diagnostic output" > staticcheck-report.txt
-            fi
-          fi
-
-          {
-            echo "### Backend staticcheck diagnostics"
-            echo ""
-            echo "- package_count=${#backend_packages[@]}"
-            echo "- exit_code=${staticcheck_rc}"
-            echo "- tee_exit_code=${tee_rc}"
-            echo ""
-            echo "<details><summary>Last 80 lines</summary>"
-            echo ""
-            echo '```text'
-            tail -n 80 staticcheck-report.txt
-            echo '```'
-            echo "</details>"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          if [[ "$staticcheck_rc" -ne 0 ]]; then
-            echo "::error::staticcheck failed (see backend-staticcheck-report artifact and job summary)"
-            exit "$staticcheck_rc"
-          fi
+        run: bash scripts/run-backend-ci-check.sh staticcheck staticcheck-report.txt
 
       - name: Upload staticcheck report
         if: ${{ !cancelled() }}

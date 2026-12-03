@@ -705,14 +705,13 @@ for contract in "${dev_reliability_script_contracts[@]}"; do
 done
 unset contract pattern description dev_reliability_script_contracts
 
-assert_pattern_in_file '^[[:space:]]*GOLANGCI_LINT_CACHE=.*golangci-lint run --timeout=5m' \
-    "lint-backend target must run golangci-lint with explicit cache path" "$MAKEFILE"
-
-assert_pattern_in_file 'staticcheck -tags fts5' \
-  "lint-backend target must run standalone staticcheck for CI parity" "$MAKEFILE"
-
-assert_pattern_in_file 'staticcheck -tags fts5.*\|\| exit' \
-  "lint-backend target must fail fast when standalone staticcheck reports findings" "$MAKEFILE"
+lint_backend_recipe="$(target_recipe_body lint-backend)"
+for analyzer in vet staticcheck golangci-lint; do
+  contract_check_pattern_in_block "$lint_backend_recipe" \
+    "^bash[[:space:]]+scripts/run-backend-ci-check\.sh[[:space:]]+${analyzer}[[:space:]]*$" \
+    "lint-backend must run the shared $analyzer command and propagate failure" \
+    "$MAKEFILE" "bash scripts/run-backend-ci-check.sh $analyzer" || true
+done
 
 migrate_block="$(awk '
   BEGIN { in_target=0 }

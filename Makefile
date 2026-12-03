@@ -74,32 +74,9 @@ test-live-required-check: ## Verify live required-check analyzer behavior withou
 lint-backend: check-backend-lint-deps lint-ensure-running-callers lint-provider-tagged-clients ## Run Go linters
 	bash scripts/check-go-format.sh
 	bash scripts/check-go-imports.sh
-	go vet -tags fts5 $$(bash scripts/list-backend-packages.sh)
-	mkdir -p .cache/staticcheck
-	mkdir -p .cache/golangci-lint
-	@backend_packages_raw="$$(bash scripts/list-backend-packages.sh)" || { \
-		echo "Failed to list backend Go packages for golangci-lint" >&2; \
-		exit 1; \
-	}; \
-	backend_packages="$$(printf '%s\n' "$$backend_packages_raw" | sed '/^$$/d')"; \
-	if [ -z "$$backend_packages" ]; then \
-		echo "No backend Go packages found for staticcheck" >&2; \
-		exit 1; \
-	fi; \
-	package_count="$$(printf '%s\n' "$$backend_packages" | wc -l | tr -d '[:space:]')"; \
-	echo "staticcheck diagnostics: package_count=$$package_count"; \
-	printf '%s\n' "$$backend_packages"; \
-	set -- $$backend_packages; \
-	XDG_CACHE_HOME="$$(pwd)/.cache/staticcheck" staticcheck -tags fts5 "$$@" || exit $$?; \
-	backend_targets="$$backend_packages"; \
-	if [ -z "$$backend_targets" ]; then \
-		echo "No backend Go packages found for golangci-lint" >&2; \
-		exit 1; \
-	fi; \
-	echo "golangci-lint diagnostics:"; \
-	printf '%s\n' "$$backend_targets"; \
-	set -- $$backend_targets; \
-	GOLANGCI_LINT_CACHE="$$(pwd)/.cache/golangci-lint" golangci-lint run --timeout=5m "$$@"
+	bash scripts/run-backend-ci-check.sh vet
+	bash scripts/run-backend-ci-check.sh staticcheck
+	bash scripts/run-backend-ci-check.sh golangci-lint
 
 lint-frontend: lint-path-inputs lint-safe-html lint-source-coverage lint-media-type-coverage lint-stat-card-link ## Run frontend linters
 	npm run lint --workspace web

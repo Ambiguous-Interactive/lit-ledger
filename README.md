@@ -260,6 +260,16 @@ To capture the same dependency-install diagnostics as frontend CI, run
 `bash scripts/npm-ci-with-diagnostics.sh` from the repository root. It writes
 `npm-ci-install.log` and `npm-ci-install-diagnostics.json`.
 
+Put the Go toolchain specified in `go.mod` on your PATH so `go` and `gofmt`
+use the same version. Run `make lint-backend` to use the same package
+selection and analysis commands as backend CI. To reproduce the Staticcheck
+job with its report, run this command from the repository root with
+Staticcheck on your PATH.
+
+```bash
+bash scripts/run-backend-ci-check.sh staticcheck .cache/staticcheck/staticcheck-report.txt
+```
+
 To reproduce the Linux CI check for Windows release archives, run
 `bash scripts/verify-windows-release-archives.sh dist` from the repository root
 after a GoReleaser snapshot build. Keep `checksums.txt` and the archives it

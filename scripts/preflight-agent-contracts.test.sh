@@ -491,7 +491,7 @@ cat > "$tmp_repo/scripts/check-workflows.sh" <<'EOF'
 #!/usr/bin/env bash
 exit 0
 EOF
-for backend_script in list-backend-packages.sh run-backend-ci-tests.sh; do
+for backend_script in list-backend-packages.sh run-backend-ci-tests.sh run-backend-ci-check.sh; do
     cat > "$tmp_repo/scripts/$backend_script" <<'EOF'
 #!/usr/bin/env bash
 exit 0
@@ -927,8 +927,8 @@ EOF
 
     git reset --hard HEAD >/dev/null 2>&1
 
-    for backend_script in scripts/list-backend-packages.sh scripts/run-backend-ci-tests.sh; do
-        echo "# backend test script update" >> "$backend_script"
+    for backend_script in scripts/list-backend-packages.sh scripts/run-backend-ci-tests.sh scripts/run-backend-ci-check.sh; do
+        echo "# backend CI script update" >> "$backend_script"
         : > "$contract_log"
         run_preflight "preflight agent contracts must pass for $backend_script changes"
         assert_log_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts must run workflow contracts for $backend_script changes"
