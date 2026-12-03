@@ -232,7 +232,7 @@ const baseWorkflow = () => ({
           if: "failure()",
           uses: TEST_FRONTEND_E2E_DIAGNOSTICS_ACTION_REF,
           with: {
-            name: "frontend-e2e-diagnostics",
+            name: "frontend-e2e-diagnostics-attempt-${{ github.run_attempt }}",
             path: "web/test-results",
             "if-no-files-found": "warn",
           },
@@ -903,6 +903,17 @@ test("frontend jobs must gate lint, typecheck, coverage, and e2e checks", () => 
       },
       want: [
         `jobs.${TEST_FRONTEND_E2E_JOB_ID} Playwright diagnostics artifact path must be exactly web/test-results`,
+      ],
+    },
+    {
+      name: "playwright diagnostics name reused on retry",
+      mutate: (workflow) => {
+        workflow.jobs[TEST_FRONTEND_E2E_JOB_ID].steps.find(
+          (step) => step.name === "Upload Playwright diagnostics",
+        ).with.name = "frontend-e2e-diagnostics";
+      },
+      want: [
+        `jobs.${TEST_FRONTEND_E2E_JOB_ID} Playwright diagnostics artifact must include the run attempt`,
       ],
     },
     {
@@ -2197,6 +2208,25 @@ test("Postgres contracts cache their own Go builds against the module inputs", (
   ]);
 });
 
+test("backend coverage reuses its own Go build cache", () => {
+  const { jobs } = parse(
+    readFileSync(
+      new URL("../.github/workflows/ci.yml", import.meta.url),
+      "utf8",
+    ),
+  );
+  const setup = jobs[TEST_BACKEND_COVERAGE_JOB_ID].steps.find((step) =>
+    step.uses?.startsWith("actions/setup-go@"),
+  );
+  assert.ok(setup, "backend coverage must set up Go");
+  assert.equal(String(setup.with.cache ?? true), "true");
+  assert.deepEqual(setup.with["cache-dependency-path"]?.trim().split("\n"), [
+    "go.mod",
+    "go.sum",
+    "scripts/run-backend-ci-tests.sh",
+  ]);
+});
+
 test("CI starts independent checks immediately and shares one same-run frontend build", () => {
   const { jobs } = parse(
     readFileSync(
@@ -2237,7 +2267,9 @@ test("CI starts independent checks immediately and shares one same-run frontend 
   }
   assert.ok(
     staticcheckSteps.some(
-      (step) => step.with?.name === "backend-staticcheck-report",
+      (step) =>
+        step.with?.name ===
+        "backend-staticcheck-report-attempt-${{ github.run_attempt }}",
     ),
   );
   assert.ok(!lintSteps.some((step) => step.name === "Run staticcheck"));
@@ -2255,23 +2287,83 @@ test("CI starts independent checks immediately and shares one same-run frontend 
   const producer = jobs["frontend-assets"].steps.find((step) =>
     step.uses?.startsWith("actions/upload-artifact@"),
   );
+  assert.ok(producer?.id);
+  assert.equal(
+    jobs["frontend-assets"].outputs?.["artifact-id"],
+    `\${{ steps.${producer.id}.outputs.artifact-id }}`,
+  );
   assert.equal(producer.with.path, "web/dist");
   assert.ok(producer.with["retention-days"] >= 30);
   assert.equal(producer.with["if-no-files-found"], "error");
-  for (const consumer of ["build", "test-frontend-e2e"]) {
+  for (const consumer of ["build", "test-frontend-e2e", "release-snapshot"]) {
     assert.equal(jobs[consumer].needs, "frontend-assets");
-    const download = jobs[consumer].steps.find((step) =>
-      step.uses?.startsWith("actions/download-artifact@"),
+    const download = jobs[consumer].steps.find(
+      (step) => step.uses === "./.github/actions/download-frontend-assets",
     );
-    assert.deepEqual(download.with, {
-      name: producer.with.name,
-      path: "web/dist",
+    assert.deepEqual(download?.with, {
+      "artifact-id": "${{ needs.frontend-assets.outputs.artifact-id }}",
     });
   }
   assert.deepEqual(
     new Set(jobs["ci-success"].needs),
     new Set(Object.keys(jobs).filter((job) => job !== "ci-success")),
   );
+});
+
+test("required CI uploads keep artifacts from earlier attempts", () => {
+  const { jobs } = parse(
+    readFileSync(
+      new URL("../.github/workflows/ci.yml", import.meta.url),
+      "utf8",
+    ),
+  );
+  for (const [job, config] of Object.entries(jobs)) {
+    for (const upload of config.steps.filter((step) =>
+      step.uses?.startsWith("actions/upload-artifact@"),
+    )) {
+      assert.match(
+        upload.with.name,
+        /-attempt-\$\{\{ github\.run_attempt \}\}$/,
+        job,
+      );
+      assert.notEqual(String(upload.with.overwrite), "true", job);
+    }
+  }
+});
+
+test("the frontend downloader requires one artifact ID", () => {
+  const action = parse(
+    readFileSync(
+      new URL(
+        "../.github/actions/download-frontend-assets/action.yml",
+        import.meta.url,
+      ),
+      "utf8",
+    ),
+  );
+  const [verify, download] = action.runs.steps;
+  assert.equal(verify.env.FRONTEND_ARTIFACT_ID, "${{ inputs.artifact-id }}");
+  assert.equal(verify.if, undefined);
+  assert.equal(verify["continue-on-error"], undefined);
+  assert.match(download.uses, /^actions\/download-artifact@/);
+  assert.deepEqual(download.with, {
+    "artifact-ids": "${{ inputs.artifact-id }}",
+    path: "web/dist",
+  });
+
+  for (const [id, status] of [
+    ["31", 0],
+    ["", 1],
+    ["0", 1],
+    ["31,32", 1],
+    ["31invalid", 1],
+  ]) {
+    const result = spawnSync(verify.shell, ["-c", verify.run], {
+      env: { ...process.env, FRONTEND_ARTIFACT_ID: id },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, status, result.error ?? result.stdout);
+  }
 });
 
 test("Windows PR recovery runs its fixture and PowerShell suite independently", () => {

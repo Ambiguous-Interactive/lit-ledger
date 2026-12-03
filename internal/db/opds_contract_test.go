@@ -24,7 +24,10 @@ func TestOPDSRepositoryContract(t *testing.T) {
 			t.Fatal(err)
 		}
 		credentials := NewOPDSRepository(database)
-		libraryID := models.DefaultLibraryID
+		libraryID, err := NewLibraryRepository(database).Create(ctx, &models.Library{Name: "OPDS contract library"})
+		if err != nil {
+			t.Fatal(err)
+		}
 		item := models.OPDSCredential{ID: uuid.NewString(), Label: "My device", LibraryID: libraryID, CreatedAt: models.Now()}
 		hash, err := models.HashOPDSCredential("fixture-only-password")
 		if err != nil {
@@ -55,20 +58,34 @@ func TestOPDSRepositoryContract(t *testing.T) {
 		const titleQuery = "100%_!"
 		copies := make(map[string]string)
 		collections := NewCollectionRepository(database)
+		starterID, err := collections.Create(ctx, &models.Collection{LibraryID: libraryID, Name: "00 Starter shelf"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		baseline, err := credentials.ListCollections(ctx, access, 51, 0)
+		if err != nil || len(baseline) != 1 || baseline[0].ID != starterID {
+			t.Fatalf("collection baseline = %+v, want starter ID %d: %v", baseline, starterID, err)
+		}
 		collectionID, err := collections.Create(ctx, &models.Collection{LibraryID: libraryID, Name: "OPDS shelf"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		archivedID, err := collections.Create(ctx, &models.Collection{LibraryID: libraryID, Name: "archived shelf"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		const assetSHA256 = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
 		const coveredTitle = "Guide to 100%_! Books"
+		const lowercaseTitle = "guide to 100 copies_!"
+		const otherTitle = "Guide to 100%x!"
 		for _, fixture := range []struct {
 			title       string
 			publishedAt int64
 			coverPath   string
 		}{
 			{coveredTitle, 1700000000000, "Images/Front Cover.png"},
-			{"Guide to 100 copies_!", 1700000001000, ""},
-			{"Guide to 100%x!", 1700000001000, ""},
+			{lowercaseTitle, 1700000001000, ""},
+			{otherTitle, 1700000001000, ""},
 		} {
 			title := fixture.title
 			bookID, err := NewBookRepository(database).Create(ctx, &models.Book{Title: title, Source: "manual", LibraryID: libraryID})
@@ -101,15 +118,29 @@ func TestOPDSRepositoryContract(t *testing.T) {
 			len(page.Entries) != 1 || page.Entries[0].AssetID != copies[coveredTitle] || !page.Entries[0].HasCover {
 			t.Fatalf("literal title search returned %v, %v", page.Entries, err)
 		}
-		for offset, title := range []string{"Guide to 100 copies_!", "Guide to 100%x!", coveredTitle} {
-			page, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{RecentlyAdded: true}, 1, offset)
-			if err != nil || len(page.Entries) != 1 || page.Entries[0].AssetID != copies[title] || page.Entries[0].HasCover != (title == coveredTitle) {
-				t.Fatalf("recent copy at offset %d = %+v, want %q: %v", offset, page.Entries, title, err)
+		for _, order := range []struct {
+			recent bool
+			titles []string
+		}{
+			{false, []string{lowercaseTitle, coveredTitle, otherTitle}},
+			{true, []string{lowercaseTitle, otherTitle, coveredTitle}},
+		} {
+			filter := OPDSAcquisitionFilter{RecentlyAdded: order.recent}
+			page, err := credentials.ListEPUBs(ctx, access, filter, 2, 0)
+			if err != nil || len(page.Entries) != 2 || page.Entries[0].AssetID != copies[order.titles[0]] || page.Entries[1].AssetID != copies[order.titles[1]] {
+				t.Errorf("first page (recent=%t) = %+v, want %q: %v", order.recent, page.Entries, order.titles[:2], err)
+			}
+			page, err = credentials.ListEPUBs(ctx, access, filter, 2, 2)
+			if err != nil || len(page.Entries) != 1 || page.Entries[0].AssetID != copies[order.titles[2]] || page.Entries[0].HasCover != (order.titles[2] == coveredTitle) {
+				t.Errorf("second page (recent=%t) = %+v, want %q: %v", order.recent, page.Entries, order.titles[2], err)
 			}
 		}
-		if rows, err := credentials.ListCollections(ctx, access, 1, 0); err != nil ||
-			len(rows) != 1 || rows[0].ID != collectionID || rows[0].Name != "OPDS shelf" {
-			t.Fatalf("library collections returned %+v: %v", rows, err)
+		for offset, id := range []int64{archivedID, collectionID} {
+			pageOffset := len(baseline) + offset
+			if rows, err := credentials.ListCollections(ctx, access, 1, pageOffset); err != nil ||
+				len(rows) != 1 || rows[0].ID != id {
+				t.Errorf("collection at offset %d = %+v, want ID %d: %v", pageOffset, rows, id, err)
+			}
 		}
 		if page, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{CollectionID: collectionID}, 51, 0); err != nil ||
 			page.CollectionName != "OPDS shelf" || len(page.Entries) != 1 || page.Entries[0].AssetID != copies[coveredTitle] || !page.Entries[0].HasCover {
@@ -122,7 +153,10 @@ func TestOPDSRepositoryContract(t *testing.T) {
 		}
 		assetID := copies[coveredTitle]
 		uploads := NewUploadSessionRepository(database)
-		testLegacyOPDSCoverQueue(t, uploads, copies["Guide to 100 copies_!"], copies["Guide to 100%x!"])
+		if media, err := uploads.GetOPDSPublishedEPUBMedia(ctx, assetID, access); err != nil || media.Title != coveredTitle {
+			t.Fatalf("media lookup with the current credential returned %+v: %v", media, err)
+		}
+		testLegacyOPDSCoverQueue(t, uploads, copies[lowercaseTitle], copies[otherTitle])
 		pending, err := uploads.UnindexedKOReaderEPUBIDs(ctx, "")
 		if err != nil || !slices.Contains(pending, assetID) {
 			t.Fatalf("legacy index queue omitted an unindexed copy: %v, %v", pending, err)
@@ -149,9 +183,9 @@ func TestOPDSRepositoryContract(t *testing.T) {
 			t.Fatalf("partially indexed library returned %v, want indexing pending", err)
 		}
 		for title, checksum := range map[string]string{
-			coveredTitle:            document,
-			"Guide to 100 copies_!": "11111111111111111111111111111111",
-			"Guide to 100%x!":       "22222222222222222222222222222222",
+			coveredTitle:   document,
+			lowercaseTitle: "11111111111111111111111111111111",
+			otherTitle:     "22222222222222222222222222222222",
 		} {
 			if err := credentials.RegisterKOReaderDocument(ctx, access, copies[title], assetSHA256, checksum); err != nil {
 				t.Fatal(err)
@@ -197,6 +231,9 @@ func TestOPDSRepositoryContract(t *testing.T) {
 		}
 		if rows, err := credentials.ListCollections(ctx, access, 51, 0); !errors.Is(err, ErrNotFound) || len(rows) != 0 {
 			t.Errorf("collections with a stale library grant returned %+v, %v, want not found", rows, err)
+		}
+		if _, err := uploads.GetOPDSPublishedEPUBMedia(ctx, assetID, access); !errors.Is(err, ErrNotFound) {
+			t.Errorf("media lookup with a stale library grant returned %v, want not found", err)
 		}
 		if _, err := credentials.GetKOReaderPosition(ctx, koReader, document); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("reading progress with a stale library grant returned %v, want not found", err)
@@ -253,6 +290,19 @@ func TestOPDSRepositoryContract(t *testing.T) {
 			if err != nil || total != 3 || len(items) != 1 || items[0].ID != expected {
 				t.Fatalf("credential offset %d returned %+v, total %d, want %s: %v", offset, items, total, expected, err)
 			}
+		}
+		if _, err := uploads.GetOPDSPublishedEPUBMedia(ctx, assetID, access); !errors.Is(err, ErrNotFound) {
+			t.Errorf("media lookup with a revoked credential and other active devices returned %v, want not found", err)
+		}
+		if media, err := uploads.GetPublishedEPUBMedia(ctx, assetID, owner); err != nil || media.Title != coveredTitle {
+			t.Fatalf("web media lookup after device revocation returned %+v: %v", media, err)
+		}
+		replacementAccess, err := credentials.Authenticate(ctx, hash)
+		if err != nil || replacementAccess.CredentialID == access.CredentialID {
+			t.Fatalf("authenticating the replacement device returned %+v: %v", replacementAccess, err)
+		}
+		if media, err := uploads.GetOPDSPublishedEPUBMedia(ctx, assetID, replacementAccess); err != nil || media.Title != coveredTitle {
+			t.Fatalf("media lookup with a replacement credential returned %+v: %v", media, err)
 		}
 		if result, err := users.DeactivateAndRevokeSessionsGuardingLastActiveAdmin(ctx, owner, models.Now()); err != nil || !result.Deactivated {
 			t.Fatalf("deactivating the credential owner: %+v, %v", result, err)

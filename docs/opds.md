@@ -88,6 +88,7 @@ EPUB.
 `GET /opds/browse` serves an OPDS 1.2 Atom navigation feed. Its first page
 links to **All EPUBs**, followed by up to 50 curated collections from the
 credential's library. Follow `next` to browse more collections.
+Collection names sort alphabetically using the database's lowercase rules.
 Each collection links to `/opds?collection={id}`. A collection ID with no
 match in the credential's library returns 404. The navigation feed
 and collection views support HEAD and use the same Basic authentication and
@@ -128,9 +129,10 @@ description advertised by the feed keeps the selected sort and collection in
 the template. A malformed query or collection ID returns 400.
 
 Acquisition feeds advertise a **Sort** facet with **Title** and **Recently
-added**. The default is alphabetical. `sort=recent` orders by the time each
-copy was published to Lit Ledger, newest first. Copies with the same
-publication time retain title order, with book and copy IDs breaking ties.
+added**. The default is alphabetical using the database's lowercase rules.
+`sort=recent` orders by the time each copy was published to Lit Ledger,
+newest first. Copies with the same publication time retain title order.
+Original titles, book IDs, and copy IDs break ties.
 Switching sort resets the page and keeps `q`. The `self` and `next` links
 include the selected sort. Unsupported nonempty `sort` values return 400.
 

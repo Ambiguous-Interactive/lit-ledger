@@ -219,6 +219,73 @@ function verificationBadgeVariant(
 
 const BACKUPS_PER_PAGE = 10;
 const CALIBRE_HISTORY_PER_PAGE = 10;
+const DATABASE_BACKUP_KEY = ["backups", "database"] as const;
+const CALIBRE_BACKUP_CONFIG_KEY = ["backups", "calibre", "config"] as const;
+const CALIBRE_BACKUP_HISTORY_KEY = ["backups", "calibre", "history"] as const;
+const CALIBRE_BACKUP_STATUS_KEY = ["backups", "calibre", "status"] as const;
+const CALIBRE_BACKUP_RECONCILE_INTERVAL_MS = 30_000;
+
+function SettingsDeleteDialog({
+  targetId,
+  title,
+  description,
+  mutation,
+  onClose,
+}: {
+  targetId: number | undefined;
+  title: string;
+  description: string;
+  mutation: {
+    isPending: boolean;
+    error: Error | null;
+    mutate: (id: number) => void;
+  };
+  onClose: () => void;
+}) {
+  const { isPending, error, mutate } = mutation;
+
+  return (
+    <Dialog
+      open={targetId !== undefined}
+      onOpenChange={(open) => {
+        if (!open && !isPending) onClose();
+      }}
+    >
+      <DialogContent closeButtonDisabled={isPending}>
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
+        </DialogHeader>
+        {error && (
+          <Banner tone="error" title="Deletion failed">
+            {error.message}
+          </Banner>
+        )}
+        <DialogFooter aria-live="polite">
+          <Button variant="outline" onClick={onClose} disabled={isPending}>
+            Cancel
+          </Button>
+          <Button
+            variant="destructive"
+            onClick={() => {
+              if (targetId !== undefined) mutate(targetId);
+            }}
+            disabled={isPending}
+          >
+            {isPending ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Deleting...
+              </>
+            ) : (
+              "Delete"
+            )}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 const DAYS_OF_WEEK = [
   { value: "sunday", label: "Sunday" },
@@ -262,13 +329,9 @@ function colorPickerValue(hex: string): string {
 
 function Settings() {
   const queryClient = useQueryClient();
-  // Realtime invalidation: `config` events fire on every setting write
-  // (theme, backup config, calibre/ollama toggles, ...) and `deps` events
-  // fire on dependency-health transitions surfaced by the
-  // <DependencyStatusCard>. Subscribing here keeps the live config
-  // snapshot, dependency badges, and the reset-to-defaults diff in sync
-  // across browser tabs without polling.
-  useRealtimeInvalidate(["config", "deps"]);
+  // Changes to configuration, dependency health, and Calibre backup jobs
+  // can arrive from another tab or a scheduled task.
+  useRealtimeInvalidate(["config", "deps", "jobs"]);
   const [builtInPreview, setBuiltInPreview] = useState<ThemeDefinition | null>(
     null,
   );
@@ -543,7 +606,7 @@ function Settings() {
 
   // Check if any backup is currently running to enable polling
   const backupsQuery = useQuery({
-    queryKey: ["backups", backupPage],
+    queryKey: [...DATABASE_BACKUP_KEY, backupPage],
     queryFn: () =>
       getBackups({
         limit: BACKUPS_PER_PAGE,
@@ -558,7 +621,7 @@ function Settings() {
   useEffect(() => {
     if (!hasRunningBackup) return;
     const interval = setInterval(() => {
-      void queryClient.invalidateQueries({ queryKey: ["backups"] });
+      void queryClient.invalidateQueries({ queryKey: DATABASE_BACKUP_KEY });
     }, 2000);
     return () => clearInterval(interval);
   }, [hasRunningBackup, queryClient]);
@@ -566,14 +629,14 @@ function Settings() {
   const createBackupMutation = useMutation({
     mutationFn: createBackup,
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["backups"] });
+      void queryClient.invalidateQueries({ queryKey: DATABASE_BACKUP_KEY });
     },
   });
 
   const deleteBackupMutation = useMutation({
     mutationFn: (id: number) => deleteBackup(id),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["backups"] });
+      void queryClient.invalidateQueries({ queryKey: DATABASE_BACKUP_KEY });
       setDeleteTarget(null);
     },
   });
@@ -581,7 +644,7 @@ function Settings() {
   const verifyBackupMutation = useMutation({
     mutationFn: (id: number) => verifyBackup(id),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["backups"] });
+      void queryClient.invalidateQueries({ queryKey: DATABASE_BACKUP_KEY });
       setVerifyingId(null);
     },
     onError: () => {
@@ -605,6 +668,12 @@ function Settings() {
   const totalBackupPages = backupsMeta
     ? Math.ceil(backupsMeta.total / BACKUPS_PER_PAGE)
     : 0;
+  if (
+    backupsQuery.isSuccess &&
+    backupPage > Math.max(0, totalBackupPages - 1)
+  ) {
+    setBackupPage(Math.max(0, totalBackupPages - 1));
+  }
 
   // Calibre library backup state
   const [calibreConfigDraft, setCalibreConfigDraft] =
@@ -631,17 +700,17 @@ function Settings() {
   );
 
   const calibreBackupStatusQuery = useQuery({
-    queryKey: ["calibre-backup-status"],
+    queryKey: CALIBRE_BACKUP_STATUS_KEY,
     queryFn: getCalibreBackupStatus,
   });
 
   const calibreBackupConfigQuery = useQuery({
-    queryKey: ["calibre-backup-config"],
+    queryKey: CALIBRE_BACKUP_CONFIG_KEY,
     queryFn: getCalibreBackupConfig,
   });
 
   const calibreBackupHistoryQuery = useQuery({
-    queryKey: ["calibre-backup-history", calibreHistoryPage],
+    queryKey: [...CALIBRE_BACKUP_HISTORY_KEY, calibreHistoryPage],
     queryFn: () =>
       getCalibreBackupHistory({
         limit: CALIBRE_HISTORY_PER_PAGE,
@@ -649,32 +718,14 @@ function Settings() {
       }),
   });
 
-  const calibreHasRunningBackup =
-    calibreBackupHistoryQuery.data?.data.some(
-      (b) => b.status === "running" || b.status === "pending",
-    ) ?? false;
-
-  useEffect(() => {
-    if (!calibreHasRunningBackup) return;
-    const interval = setInterval(() => {
-      void queryClient.invalidateQueries({
-        queryKey: ["calibre-backup-history"],
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ["calibre-backup-status"],
-      });
-    }, 2000);
-    return () => clearInterval(interval);
-  }, [calibreHasRunningBackup, queryClient]);
-
   const saveCalibreConfigMutation = useMutation({
     mutationFn: (config: MegaBackupConfig) => saveCalibreBackupConfig(config),
     onSuccess: () => {
       void queryClient.invalidateQueries({
-        queryKey: ["calibre-backup-config"],
+        queryKey: CALIBRE_BACKUP_CONFIG_KEY,
       });
       void queryClient.invalidateQueries({
-        queryKey: ["calibre-backup-status"],
+        queryKey: CALIBRE_BACKUP_STATUS_KEY,
       });
       setCalibreConfigDraft(null);
     },
@@ -684,10 +735,10 @@ function Settings() {
     mutationFn: runCalibreBackup,
     onSuccess: () => {
       void queryClient.invalidateQueries({
-        queryKey: ["calibre-backup-history"],
+        queryKey: CALIBRE_BACKUP_HISTORY_KEY,
       });
       void queryClient.invalidateQueries({
-        queryKey: ["calibre-backup-status"],
+        queryKey: CALIBRE_BACKUP_STATUS_KEY,
       });
     },
   });
@@ -696,10 +747,10 @@ function Settings() {
     mutationFn: (id: number) => deleteCalibreBackupHistory(id),
     onSuccess: () => {
       void queryClient.invalidateQueries({
-        queryKey: ["calibre-backup-history"],
+        queryKey: CALIBRE_BACKUP_HISTORY_KEY,
       });
       void queryClient.invalidateQueries({
-        queryKey: ["calibre-backup-status"],
+        queryKey: CALIBRE_BACKUP_STATUS_KEY,
       });
       setCalibreDeleteTarget(null);
     },
@@ -709,7 +760,7 @@ function Settings() {
     mutationFn: (id: number) => verifyCalibreBackup(id),
     onSuccess: (data) => {
       void queryClient.invalidateQueries({
-        queryKey: ["calibre-backup-history"],
+        queryKey: CALIBRE_BACKUP_HISTORY_KEY,
       });
       setCalibreVerifyingId(null);
       setCalibreVerifyResult(data.data);
@@ -728,10 +779,40 @@ function Settings() {
 
   const calibreBackupStatus = calibreBackupStatusQuery.data?.data;
   const calibreBackupHistory = calibreBackupHistoryQuery.data?.data ?? [];
+  const calibreHasRunningBackup = [
+    calibreBackupStatus?.lastBackup,
+    ...calibreBackupHistory,
+  ].some(
+    (backup) => backup?.status === "running" || backup?.status === "pending",
+  );
+
+  useEffect(() => {
+    if (!calibreHasRunningBackup) return;
+
+    // A full event buffer can drop completion even while the stream stays open.
+    const interval = setInterval(() => {
+      void queryClient.invalidateQueries(
+        { queryKey: CALIBRE_BACKUP_HISTORY_KEY },
+        { cancelRefetch: false },
+      );
+      void queryClient.invalidateQueries(
+        { queryKey: CALIBRE_BACKUP_STATUS_KEY },
+        { cancelRefetch: false },
+      );
+    }, CALIBRE_BACKUP_RECONCILE_INTERVAL_MS);
+    return () => clearInterval(interval);
+  }, [calibreHasRunningBackup, queryClient]);
+
   const calibreHistoryMeta = calibreBackupHistoryQuery.data?.meta;
   const totalCalibreHistoryPages = calibreHistoryMeta
     ? Math.ceil(calibreHistoryMeta.total / CALIBRE_HISTORY_PER_PAGE)
     : 0;
+  if (
+    calibreBackupHistoryQuery.isSuccess &&
+    calibreHistoryPage > Math.max(0, totalCalibreHistoryPages - 1)
+  ) {
+    setCalibreHistoryPage(Math.max(0, totalCalibreHistoryPages - 1));
+  }
   const loadedCalibreBackupConfig = calibreBackupConfigQuery.data?.data;
   const calibreConfigForm =
     calibreConfigDraft ??
@@ -754,6 +835,8 @@ function Settings() {
   };
 
   const openCalibreRestoreDialog = (record: MegaBackupRecord) => {
+    if (restoreCalibreMutation.isPending) return;
+    restoreCalibreMutation.reset();
     setCalibreRestoreTarget(record);
     setCalibreRestoreTargetPath(record.sourcePath);
     setCalibreRestoreDryRun(true);
@@ -763,6 +846,7 @@ function Settings() {
   };
 
   const closeCalibreRestoreDialog = () => {
+    if (restoreCalibreMutation.isPending) return;
     setCalibreRestoreTarget(null);
     setCalibreRestoreResult(null);
   };
@@ -1434,17 +1518,27 @@ function Settings() {
               </Banner>
             )}
 
+            {backupsQuery.isError && (
+              <DataErrorState
+                message="Couldn't load database backups."
+                onRetry={() => backupsQuery.refetch()}
+                compact={backups.length > 0}
+              />
+            )}
+
             {backupsQuery.isLoading ? (
               <div className="flex items-center justify-center py-8 text-muted-foreground">
                 <Loader2 className="h-5 w-5 animate-spin mr-2" />
                 Loading backups...
               </div>
             ) : backups.length === 0 ? (
-              <EmptyState
-                icon={Database}
-                title="No backups yet"
-                description="Create your first backup to get started."
-              />
+              !backupsQuery.isError && (
+                <EmptyState
+                  icon={Database}
+                  title="No backups yet"
+                  description="Create your first backup to get started."
+                />
+              )
             ) : (
               <>
                 <Table>
@@ -1534,7 +1628,11 @@ function Settings() {
                             <Button
                               variant="ghost"
                               size="sm"
-                              onClick={() => setDeleteTarget(backup)}
+                              disabled={deleteBackupMutation.isPending}
+                              onClick={() => {
+                                deleteBackupMutation.reset();
+                                setDeleteTarget(backup);
+                              }}
                               title="Delete backup"
                             >
                               <Trash2 className="h-4 w-4 text-destructive" />
@@ -1593,9 +1691,8 @@ function Settings() {
                   Calibre Library Backups
                 </CardTitle>
                 <CardDescription className="mt-1.5">
-                  {calibreIsConfigured
-                    ? "Full Calibre library directory backup with verified restore capabilities."
-                    : "Configure your Calibre library backup to protect your entire ebook directory."}
+                  Full Calibre library directory backup with verified restore
+                  capabilities.
                 </CardDescription>
               </div>
               <Button
@@ -1633,6 +1730,11 @@ function Settings() {
                 <Loader2 className="h-5 w-5 animate-spin mr-2" />
                 Loading status...
               </div>
+            ) : calibreBackupStatusQuery.isError ? (
+              <DataErrorState
+                message="Couldn't load Calibre backup status."
+                onRetry={() => calibreBackupStatusQuery.refetch()}
+              />
             ) : !calibreIsConfigured ? (
               <div className="flex flex-col items-center justify-center py-8 text-center">
                 <FolderSync className="h-12 w-12 text-muted-foreground mb-4" />
@@ -2121,17 +2223,27 @@ function Settings() {
                 </Banner>
               )}
 
+              {calibreBackupHistoryQuery.isError && (
+                <DataErrorState
+                  message="Couldn't load Calibre backup history."
+                  onRetry={() => calibreBackupHistoryQuery.refetch()}
+                  compact={calibreBackupHistory.length > 0}
+                />
+              )}
+
               {calibreBackupHistoryQuery.isLoading ? (
                 <div className="flex items-center justify-center py-8 text-muted-foreground">
                   <Loader2 className="h-5 w-5 animate-spin mr-2" />
                   Loading backup history...
                 </div>
               ) : calibreBackupHistory.length === 0 ? (
-                <EmptyState
-                  icon={FolderSync}
-                  title="No backup history yet"
-                  description="Run your first Calibre library backup to get started."
-                />
+                !calibreBackupHistoryQuery.isError && (
+                  <EmptyState
+                    icon={FolderSync}
+                    title="No backup history yet"
+                    description="Run your first Calibre library backup to get started."
+                  />
+                )
               ) : (
                 <>
                   <Table>
@@ -2257,7 +2369,13 @@ function Settings() {
                                 <Button
                                   variant="ghost"
                                   size="sm"
-                                  onClick={() => setCalibreDeleteTarget(record)}
+                                  disabled={
+                                    deleteCalibreHistoryMutation.isPending
+                                  }
+                                  onClick={() => {
+                                    deleteCalibreHistoryMutation.reset();
+                                    setCalibreDeleteTarget(record);
+                                  }}
                                   title="Delete backup record"
                                 >
                                   <Trash2 className="h-4 w-4 text-destructive" />
@@ -2692,7 +2810,11 @@ function Settings() {
                               <Button
                                 variant="ghost"
                                 size="sm"
-                                onClick={() => setDeleteLibraryTarget(lib)}
+                                disabled={deleteLibraryMutation.isPending}
+                                onClick={() => {
+                                  deleteLibraryMutation.reset();
+                                  setDeleteLibraryTarget(lib);
+                                }}
                                 title="Delete library"
                               >
                                 <Trash2 className="h-4 w-4 text-destructive" />
@@ -2873,93 +2995,20 @@ function Settings() {
         </DialogContent>
       </Dialog>
 
-      {/* Delete Calibre Library Confirmation Dialog */}
-      <Dialog
-        open={deleteLibraryTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setDeleteLibraryTarget(null);
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Delete Calibre Library</DialogTitle>
-            <DialogDescription>
-              Are you sure you want to remove the Calibre library "
-              {deleteLibraryTarget?.name}"? This will not delete the actual
-              Calibre library files.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => setDeleteLibraryTarget(null)}
-              disabled={deleteLibraryMutation.isPending}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={() => {
-                if (deleteLibraryTarget)
-                  deleteLibraryMutation.mutate(deleteLibraryTarget.id);
-              }}
-              disabled={deleteLibraryMutation.isPending}
-            >
-              {deleteLibraryMutation.isPending ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Deleting...
-                </>
-              ) : (
-                "Delete"
-              )}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Delete Backup Confirmation Dialog */}
-      <Dialog
-        open={deleteTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setDeleteTarget(null);
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Delete Backup</DialogTitle>
-            <DialogDescription>
-              Are you sure you want to delete the backup "
-              {deleteTarget?.filename}"? This action cannot be undone.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => setDeleteTarget(null)}
-              disabled={deleteBackupMutation.isPending}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={() => {
-                if (deleteTarget) deleteBackupMutation.mutate(deleteTarget.id);
-              }}
-              disabled={deleteBackupMutation.isPending}
-            >
-              {deleteBackupMutation.isPending ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Deleting...
-                </>
-              ) : (
-                "Delete"
-              )}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <SettingsDeleteDialog
+        targetId={deleteLibraryTarget?.id}
+        title="Delete Calibre Library"
+        description={`Remove the Calibre library "${deleteLibraryTarget?.name}" from Lit Ledger? The Calibre library files will stay on disk.`}
+        mutation={deleteLibraryMutation}
+        onClose={() => setDeleteLibraryTarget(null)}
+      />
+      <SettingsDeleteDialog
+        targetId={deleteTarget?.id}
+        title="Delete Backup"
+        description={`Permanently delete the backup "${deleteTarget?.filename}"?`}
+        mutation={deleteBackupMutation}
+        onClose={() => setDeleteTarget(null)}
+      />
 
       {/* Calibre Backup — Verify Result Dialog */}
       <Dialog
@@ -3053,7 +3102,10 @@ function Settings() {
           if (!open) closeCalibreRestoreDialog();
         }}
       >
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent
+          className="sm:max-w-lg"
+          closeButtonDisabled={restoreCalibreMutation.isPending}
+        >
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <RotateCcw className="h-5 w-5" />
@@ -3065,7 +3117,12 @@ function Settings() {
             </DialogDescription>
           </DialogHeader>
           {!calibreRestoreResult ? (
-            <div className="space-y-4 py-4">
+            <fieldset
+              aria-label="Restore options"
+              aria-busy={restoreCalibreMutation.isPending}
+              disabled={restoreCalibreMutation.isPending}
+              className="min-w-0 space-y-4 py-4"
+            >
               <div className="space-y-2">
                 <label
                   htmlFor="calibre-restore-target-path"
@@ -3142,7 +3199,7 @@ function Settings() {
                   {restoreCalibreMutation.error.message ?? "Unknown error"}
                 </Banner>
               )}
-            </div>
+            </fieldset>
           ) : (
             <div className="space-y-4 py-4">
               <div className="flex items-center gap-2">
@@ -3196,7 +3253,7 @@ function Settings() {
               )}
             </div>
           )}
-          <DialogFooter>
+          <DialogFooter aria-live="polite">
             <Button
               variant="outline"
               onClick={closeCalibreRestoreDialog}
@@ -3241,50 +3298,13 @@ function Settings() {
         </DialogContent>
       </Dialog>
 
-      {/* Calibre Backup — Delete Confirmation Dialog */}
-      <Dialog
-        open={calibreDeleteTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setCalibreDeleteTarget(null);
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Delete Backup Record</DialogTitle>
-            <DialogDescription>
-              Are you sure you want to delete this backup record (#
-              {calibreDeleteTarget?.id})? This action cannot be undone and the
-              backup files will be removed.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => setCalibreDeleteTarget(null)}
-              disabled={deleteCalibreHistoryMutation.isPending}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={() => {
-                if (calibreDeleteTarget)
-                  deleteCalibreHistoryMutation.mutate(calibreDeleteTarget.id);
-              }}
-              disabled={deleteCalibreHistoryMutation.isPending}
-            >
-              {deleteCalibreHistoryMutation.isPending ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Deleting...
-                </>
-              ) : (
-                "Delete"
-              )}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <SettingsDeleteDialog
+        targetId={calibreDeleteTarget?.id}
+        title="Delete Backup Record"
+        description={`Remove backup #${calibreDeleteTarget?.id} from Lit Ledger's backup history?`}
+        mutation={deleteCalibreHistoryMutation}
+        onClose={() => setCalibreDeleteTarget(null)}
+      />
     </PageShell>
   );
 }

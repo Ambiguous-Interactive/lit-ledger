@@ -7,6 +7,7 @@ from datetime import datetime
 import json
 import math
 import re
+from statistics import median
 import subprocess
 from urllib.parse import urlencode
 
@@ -28,24 +29,40 @@ def seconds(start: str, end: str) -> int:
 
 def measure_run(run: dict, jobs: list[dict]) -> dict:
     created = run["created_at"]
+    attempt = run["run_attempt"]
     gate = [
         j
         for j in jobs
         if j["name"] == "CI Success"
-        and j["run_attempt"] == run["run_attempt"]
+        and j["run_attempt"] == attempt
         and j["conclusion"] == "success"
     ]
     green = run["conclusion"] == "success"
     if green and (len(gate) != 1 or not gate[0]["completed_at"]):
         raise ValueError(f"Run {run['id']} is missing its successful final CI Success")
-    active = [
+    candidates = [
         j
         for j in jobs
         if j["started_at"]
         and j["completed_at"]
         and j["conclusion"] != "skipped"
         and j["started_at"] >= created
+        and j["run_attempt"] <= attempt
     ]
+    # Selective retries can return copies of earlier jobs with new IDs.
+    # Preserve every row in the earliest attempt that ran each execution.
+    first_attempt_by_execution = {}
+    active = []
+    for job in sorted(candidates, key=lambda job: job["run_attempt"]):
+        execution = (
+            job["name"],
+            job["started_at"],
+            job["completed_at"],
+            job["conclusion"],
+        )
+        job_attempt = job["run_attempt"]
+        if first_attempt_by_execution.setdefault(execution, job_attempt) == job_attempt:
+            active.append(job)
     failures = [
         s["completed_at"]
         for j in active
@@ -61,7 +78,7 @@ def measure_run(run: dict, jobs: list[dict]) -> dict:
         "runner_seconds": sum(
             seconds(j["started_at"], j["completed_at"]) for j in active
         ),
-        "attempts": run["run_attempt"],
+        "attempts": attempt,
         "jobs": [
             {
                 "name": j["name"],
@@ -87,11 +104,32 @@ def api(endpoint: str) -> dict | list:
 
 def pages(endpoint: str, key: str, **filters: str) -> Iterator[dict]:
     page = 1
+    count = 0
+    expected_total = None
+    seen_ids: set[int] = set()
     while True:
         params = urlencode(dict(filters, per_page=100, page=page))
-        records = api(f"{endpoint}?{params}")[key]
+        result = api(f"{endpoint}?{params}")
+        records = result[key]
+        total = result["total_count"]
+        count += len(records)
+        if expected_total is None:
+            expected_total = total
+        seen_ids.update(record["id"] for record in records)
+        if count != len(seen_ids) or total != expected_total:
+            raise ValueError(
+                f"GitHub results changed while paging {endpoint}; retry or shorten the time window"
+            )
         yield from records
+        if key == "workflow_runs" and count >= 1000:
+            if count == total == 1000:
+                return
+            raise ValueError(
+                "GitHub limits filtered workflow runs to 1,000 results; shorten the time window"
+            )
         if len(records) < 100:
+            if count != total:
+                raise ValueError(f"Incomplete GitHub results for {endpoint}")
             return
         page += 1
 
@@ -142,7 +180,11 @@ def cache_evidence(repo: str, run_id: int, attempt: int) -> dict:
             re.findall(r"Cache restored from key:", run.stdout, re.I)
         ),
         "miss_messages": len(
-            re.findall(r"Cache not found for input keys:", run.stdout, re.I)
+            re.findall(
+                r"Cache (?:is not found$|not found for input keys:)",
+                run.stdout,
+                re.I | re.M,
+            )
         ),
     }
 
@@ -155,6 +197,11 @@ def main() -> None:
     )
     parser.add_argument("--until", help="Last UTC date or timestamp (inclusive)")
     parser.add_argument("--samples", type=int, default=20)
+    parser.add_argument(
+        "--full-window",
+        action="store_true",
+        help="Include every completed PR run in the requested window in outcome and usage totals",
+    )
     parser.add_argument(
         "--cache-logs",
         action="store_true",
@@ -170,13 +217,18 @@ def main() -> None:
     green_prs = set()
     rows = []
     sample = []
-    for run in pages(
+    window = f"{args.since}..{args.until}" if args.until else f">={args.since}"
+    runs = pages(
         f"{base}/actions/workflows/ci.yml/runs",
         "workflow_runs",
         event="pull_request",
         status="completed",
-        created=f"{args.since}..{args.until}" if args.until else f">={args.since}",
-    ):
+        created=window,
+    )
+    if args.full_window:
+        # Validate the entire run listing before fetching any per-run jobs.
+        runs = iter(list(runs))
+    for run in runs:
         jobs = list(
             pages(f"{base}/actions/runs/{run['id']}/jobs", "jobs", filter="all")
         )
@@ -189,7 +241,7 @@ def main() -> None:
             **measure_run(run, jobs),
         }
         rows.append(row)
-        if run["conclusion"] == "success":
+        if run["conclusion"] == "success" and len(sample) < args.samples:
             number = pr_number(base, run)
             row["pr"] = number
             if number not in green_prs:
@@ -199,7 +251,7 @@ def main() -> None:
                     row["cache_logs"] = cache_evidence(
                         args.repo, run["id"], run["run_attempt"]
                     )
-        if len(sample) == args.samples:
+        if len(sample) == args.samples and not args.full_window:
             break
     verdicts = [r["verdict_seconds"] for r in sample]
     p95 = nearest_rank(verdicts, 0.95)
@@ -207,6 +259,7 @@ def main() -> None:
     report = {
         "green_pr_count": len(sample),
         "completed_run_count": len(rows),
+        "p50_green_pr_seconds": median(verdicts) if verdicts else None,
         "p95_green_pr_seconds": p95,
         "meets_5m_target": p95 < 300 if len(sample) >= 20 else None,
         "p95_initial_queue_seconds": nearest_rank(
@@ -227,15 +280,16 @@ def main() -> None:
         "green_sample_run_ids": [r["id"] for r in sample],
         "runs": rows,
     }
-    if args.nightly_workflow and rows:
+    if args.nightly_workflow and (rows or args.full_window):
+        nightly_since = args.since if args.full_window else rows[-1]["created_at"]
         nightly = pages(
             f"{base}/actions/workflows/{args.nightly_workflow}/runs",
             "workflow_runs",
             status="completed",
             event="schedule",
-            created=f"{rows[-1]['created_at']}..{args.until}"
-            if args.until
-            else f">={rows[-1]['created_at']}",
+            created=(
+                f"{nightly_since}..{args.until}" if args.until else f">={nightly_since}"
+            ),
         )
         report["nightly_runs"] = [
             {"url": r["html_url"], "conclusion": r["conclusion"]} for r in nightly

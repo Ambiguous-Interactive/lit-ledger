@@ -15,12 +15,14 @@ import {
   typeInto,
   userEvent,
   waitFor,
+  within,
   makeTestQueryClient,
 } from "@/test/test-utils";
 import { server } from "@/test/msw-server";
 import Settings from "@/pages/Settings";
 import { AppBody } from "@/App";
 import { AuthProvider } from "@/lib/auth-context";
+import realtimeManager, { type RealtimeEvent } from "@/lib/realtime";
 import { buildCustomTheme, builtInThemes } from "@/lib/themes";
 
 function installConfig(overrides: Record<string, string> = {}) {
@@ -849,8 +851,10 @@ describe("Settings", () => {
       ).toBeInTheDocument();
     });
 
-    it("Calibre Library Backup Restore dialog opens with a Target Path PathInputWithBrowser", async () => {
+    it("keeps the submitted Calibre restore in view until the request finishes", async () => {
       installConfig();
+      const preview = deferredResponse();
+      const requests: unknown[] = [];
       server.use(
         http.get("/api/backup/calibre/history", () =>
           HttpResponse.json({
@@ -875,15 +879,70 @@ describe("Settings", () => {
             meta: { total: 1, limit: 10, offset: 0 },
           }),
         ),
+        http.post("/api/backup/calibre/restore", async ({ request }) => {
+          requests.push(await request.json());
+          if (requests.length === 1) {
+            return HttpResponse.json(
+              { error: "Preview failed" },
+              { status: 503 },
+            );
+          }
+          await preview.response;
+          return HttpResponse.json({
+            data: {
+              dryRun: true,
+              filesRestored: 3,
+              bytesRestored: 1024,
+              dbRestored: true,
+            },
+          });
+        }),
       );
       const user = userEvent.setup();
       renderWithProviders(<Settings />);
       const restoreBtn = await screen.findByTitle(/restore from this backup/i);
       await user.click(restoreBtn);
-      const target = (await screen.findByLabelText(
-        /target path/i,
-      )) as HTMLInputElement;
-      expect(target).toBeInTheDocument();
+      expect(await screen.findByLabelText(/target path/i)).toHaveValue("/lib");
+      await user.click(screen.getByRole("button", { name: "Preview Restore" }));
+      expect(await screen.findByText("Restore failed")).toBeVisible();
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      await user.click(restoreBtn);
+      expect(screen.queryByText("Restore failed")).not.toBeInTheDocument();
+
+      try {
+        await user.click(
+          screen.getByRole("button", { name: "Preview Restore" }),
+        );
+        await waitFor(() => expect(requests).toHaveLength(2));
+        expect(requests[1]).toEqual({
+          backupId: 42,
+          targetPath: "/lib",
+          dryRun: true,
+          restoreDb: true,
+        });
+        await user.keyboard("{Escape}");
+        const dialog = screen.getByRole("dialog", {
+          name: "Restore from Backup",
+        });
+        expect(dialog).toBeVisible();
+        const restore = within(dialog);
+        expect(restore.getByLabelText(/target path/i)).toBeDisabled();
+        expect(restore.getByRole("button", { name: "Browse…" })).toBeDisabled();
+        expect(restore.getByLabelText(/dry run/i)).toBeDisabled();
+        expect(
+          restore.getByLabelText(/restore metadata database/i),
+        ).toBeDisabled();
+        expect(restore.getByLabelText(/path pattern filter/i)).toBeDisabled();
+        expect(restore.getByRole("button", { name: "Close" })).toBeDisabled();
+      } finally {
+        preview.finish();
+      }
+      expect(await screen.findByText("Dry Run", { exact: true })).toBeVisible();
+      await user.click(
+        screen.getByRole("button", { name: "Run Actual Restore" }),
+      );
+      expect(screen.getByLabelText(/target path/i)).toHaveValue("/lib");
+      expect(screen.getByRole("button", { name: "Restore Now" })).toBeEnabled();
     });
   });
 
@@ -897,6 +956,401 @@ describe("Settings", () => {
       expect(link.getAttribute("href")).toBe("/calibre/libraries");
     });
   });
+
+  const backupHistories = [
+    {
+      resource: "/api/backups",
+      empty: "No backups yet",
+      error: "Couldn't load database backups.",
+      trigger: "Delete backup",
+      dialog: "Delete Backup",
+    },
+    {
+      resource: "/api/backup/calibre/history",
+      empty: "No backup history yet",
+      error: "Couldn't load Calibre backup history.",
+      trigger: "Delete backup record",
+      dialog: "Delete Backup Record",
+    },
+  ];
+
+  function backupRecord(id: number) {
+    return {
+      id,
+      filename: `backup-${id}.zip`,
+      sourcePath: "/library",
+      destinationPath: "/backup",
+      status: "completed",
+      startedAt: "2026-01-02T00:00:00Z",
+      backupType: "full",
+      type: "manual",
+      sizeBytes: 1024,
+    };
+  }
+
+  it("reloads Calibre backup configuration after another session saves it", async () => {
+    installConfig();
+    let sourcePath = "/library";
+    server.use(
+      http.get("/api/backup/calibre/config", () =>
+        HttpResponse.json({
+          data: {
+            enabled: true,
+            sourcePath,
+            destinationPath: "/backup",
+            frequency: "daily",
+            time: "02:00",
+            dayOfWeek: "sunday",
+            verifyAfterBackup: true,
+            verifyFileHashes: false,
+            hashSamplePercentage: 10,
+            retentionCount: 5,
+            retentionDays: 30,
+            compression: false,
+            notifyOnSuccess: false,
+            notifyOnFailure: true,
+            maxBandwidthMbps: 0,
+          },
+        }),
+      ),
+    );
+    const subscribe = vi.spyOn(realtimeManager, "subscribe");
+    renderWithProviders(<Settings />);
+    const onConfigEvent = subscribe.mock.calls.findLast(([topics]) =>
+      topics.includes("config"),
+    )?.[1];
+    subscribe.mockRestore();
+    const field = await screen.findByLabelText("Source Path");
+    expect(field).toHaveValue("/library");
+
+    sourcePath = "/updated-library";
+    act(() => {
+      onConfigEvent?.({
+        v: 1,
+        topic: "config",
+        action: "updated",
+        invalidate: [["backups", "calibre", "config"]],
+        ts: "2026-01-02T00:00:00Z",
+        seq: 1,
+      });
+    });
+    await waitFor(() => expect(field).toHaveValue("/updated-library"));
+  });
+
+  it("refreshes Calibre backup status and the current history page on job events", async () => {
+    installConfig();
+    let latestStatus = "completed";
+    let secondPageLoads = 0;
+    server.use(
+      http.get("/api/backup/calibre/status", () =>
+        HttpResponse.json({
+          data: {
+            config: {
+              enabled: true,
+              sourcePath: "/library",
+              destinationPath: "/backup",
+            },
+            lastBackup: { ...backupRecord(11), status: latestStatus },
+          },
+        }),
+      ),
+      http.get("/api/backup/calibre/history", ({ request }) => {
+        const offset = Number(new URL(request.url).searchParams.get("offset"));
+        if (offset === 10) secondPageLoads += 1;
+        return HttpResponse.json({
+          data: [backupRecord(offset === 10 ? 1 : 11)],
+          meta: { total: 11, limit: 10, offset },
+        });
+      }),
+    );
+    const user = userEvent.setup();
+    const subscribe = vi.spyOn(realtimeManager, "subscribe");
+    renderWithProviders(<Settings />);
+    const onJobEvent = subscribe.mock.calls.findLast(([topics]) =>
+      topics.includes("jobs"),
+    )?.[1];
+    subscribe.mockRestore();
+    expect(onJobEvent).toBeDefined();
+    const runButton = screen.getByRole("button", { name: "Run Backup Now" });
+    await waitFor(() => expect(runButton).toBeEnabled());
+    await user.click(await screen.findByRole("button", { name: "Next" }));
+    await waitFor(() => expect(secondPageLoads).toBe(1));
+
+    const publishBackup = (action: RealtimeEvent["action"], seq: number) => {
+      act(() => {
+        onJobEvent?.({
+          v: 1,
+          topic: "jobs",
+          action,
+          resource: { type: "mega_backup", id: "11" },
+          invalidate: [
+            ["backups", "calibre", "history"],
+            ["backups", "calibre", "status"],
+          ],
+          ts: "2026-01-02T00:00:00Z",
+          seq,
+        });
+      });
+    };
+
+    latestStatus = "running";
+    publishBackup("created", 1);
+    expect(
+      await screen.findByRole("button", { name: "Backup Running..." }),
+    ).toBeDisabled();
+    await waitFor(() => expect(secondPageLoads).toBe(2));
+
+    latestStatus = "completed";
+    publishBackup("status", 2);
+    await waitFor(() =>
+      expect(runButton).toHaveAccessibleName("Run Backup Now"),
+    );
+    expect(runButton).toBeEnabled();
+    await waitFor(() => expect(secondPageLoads).toBe(3));
+  });
+
+  it("lets the operator retry an unavailable Calibre backup status", async () => {
+    installConfig();
+    let calls = 0;
+    server.use(
+      http.get("/api/backup/calibre/status", () => {
+        calls += 1;
+        return calls === 1
+          ? new HttpResponse(null, { status: 503 })
+          : HttpResponse.json({
+              data: {
+                config: {
+                  enabled: true,
+                  sourcePath: "/library",
+                  destinationPath: "/backup",
+                  frequency: "daily",
+                },
+              },
+            });
+      }),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(<Settings />);
+    const runBackup = screen.getByRole("button", { name: "Run Backup Now" });
+    const message = await screen.findByText(
+      "Couldn't load Calibre backup status.",
+    );
+    expect(runBackup).toBeDisabled();
+    expect(
+      screen.queryByText("Calibre library backup is not configured yet."),
+    ).not.toBeInTheDocument();
+    const errorState = message.closest("[data-error-state]") as HTMLElement;
+    await user.click(within(errorState).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(runBackup).toBeEnabled());
+    expect(screen.getByText("/library")).toBeVisible();
+  });
+
+  it("rechecks a running Calibre backup when no completion event arrives", async () => {
+    installConfig();
+    let status = "running";
+    server.use(
+      http.get("/api/backup/calibre/status", () =>
+        HttpResponse.json({
+          data: {
+            config: {
+              enabled: true,
+              sourcePath: "/library",
+              destinationPath: "/backup",
+            },
+            lastBackup: { ...backupRecord(1), status },
+          },
+        }),
+      ),
+    );
+    // Leave timeouts real so network interception and DOM assertions can settle.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const settings = renderWithProviders(<Settings />);
+    try {
+      expect(
+        await screen.findByRole("button", { name: "Backup Running..." }),
+      ).toBeDisabled();
+      status = "completed";
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(
+        await screen.findByRole("button", { name: "Run Backup Now" }),
+      ).toBeEnabled();
+    } finally {
+      settings.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(backupHistories)(
+    "lets the operator retry $resource after a load failure",
+    async ({ resource, empty, error, trigger }) => {
+      installConfig();
+      let calls = 0;
+      server.use(
+        http.get(resource, () => {
+          calls += 1;
+          return calls === 1
+            ? new HttpResponse(null, { status: 503 })
+            : HttpResponse.json({
+                data: [backupRecord(1)],
+                meta: { total: 1, limit: 10, offset: 0 },
+              });
+        }),
+      );
+      const user = userEvent.setup();
+      renderWithProviders(<Settings />);
+      const message = await screen.findByText(error);
+      expect(screen.queryByText(empty)).not.toBeInTheDocument();
+      const card = message.closest("[data-error-state]") as HTMLElement;
+      await user.click(within(card).getByRole("button", { name: "Retry" }));
+      expect(await screen.findByTitle(trigger, { exact: true })).toBeVisible();
+      expect(screen.queryByText(error)).not.toBeInTheDocument();
+    },
+  );
+
+  it.each(backupHistories)(
+    "returns to existing backups when the final page of $resource is deleted",
+    async ({ resource, empty, trigger, dialog }) => {
+      installConfig();
+      let total = 11;
+      const requests: number[] = [];
+      server.use(
+        http.get(resource, ({ request }) => {
+          const offset = Number(
+            new URL(request.url).searchParams.get("offset"),
+          );
+          requests.push(offset);
+          return HttpResponse.json({
+            data: Array.from(
+              { length: Math.min(10, Math.max(0, total - offset)) },
+              (_, i) => backupRecord(offset + i + 1),
+            ),
+            meta: { total, limit: 10, offset },
+          });
+        }),
+        http.delete(`${resource}/11`, () => {
+          total = 10;
+          return new HttpResponse(null, { status: 204 });
+        }),
+      );
+      const user = userEvent.setup();
+      renderWithProviders(<Settings />);
+      await user.click(await screen.findByRole("button", { name: "Next" }));
+      await user.click(await screen.findByTitle(trigger, { exact: true }));
+      await user.click(
+        within(screen.getByRole("dialog", { name: dialog })).getByRole(
+          "button",
+          { name: "Delete" },
+        ),
+      );
+      await waitFor(() => expect(requests.at(-1)).toBe(0));
+      expect(
+        await screen.findAllByTitle(trigger, { exact: true }),
+      ).toHaveLength(10);
+      expect(screen.queryByText(empty)).not.toBeInTheDocument();
+    },
+  );
+
+  it.each([
+    {
+      resource: "/api/backups",
+      trigger: "Delete backup",
+      title: "Delete Backup",
+      record: { filename: "catalog.zip", sizeBytes: 1024, type: "manual" },
+    },
+    {
+      resource: "/api/backup/calibre/history",
+      trigger: "Delete backup record",
+      title: "Delete Backup Record",
+      description: "Remove backup #42 from Lit Ledger's backup history?",
+      record: {
+        sourcePath: "/library",
+        destinationPath: "/backup",
+        backupType: "full",
+      },
+    },
+    {
+      resource: "/api/calibre/libraries",
+      trigger: "Delete library",
+      title: "Delete Calibre Library",
+      record: { name: "Fiction", libraryPath: "/library", isActive: true },
+    },
+  ])(
+    "shows deletion failures and keeps $title open while retrying",
+    async ({ resource, trigger, title, description, record }) => {
+      installConfig({ calibre_enabled: "true" });
+      const retry = deferredResponse();
+      const deletedIds: string[] = [];
+      let deleted = false;
+      server.use(
+        http.get(resource, () =>
+          HttpResponse.json({
+            data: deleted
+              ? []
+              : [
+                  {
+                    id: 42,
+                    status: "completed",
+                    startedAt: "2026-01-02T00:00:00Z",
+                    ...record,
+                  },
+                ],
+            meta: { total: deleted ? 0 : 1, limit: 10, offset: 0 },
+          }),
+        ),
+        http.delete(`${resource}/:id`, async ({ params }) => {
+          deletedIds.push(String(params.id));
+          if (deletedIds.length === 1) {
+            return HttpResponse.json(
+              { error: { message: "Verification is running." } },
+              { status: 409 },
+            );
+          }
+          await retry.response;
+          deleted = true;
+          return new HttpResponse(null, { status: 204 });
+        }),
+      );
+      const user = userEvent.setup();
+      renderWithProviders(<Settings />);
+      const open = await screen.findByTitle(trigger, { exact: true });
+      await user.click(open);
+      const dialog = () => within(screen.getByRole("dialog", { name: title }));
+      if (description) {
+        expect(dialog().getByText(description)).toBeVisible();
+      }
+      await user.click(dialog().getByRole("button", { name: "Delete" }));
+      expect(await dialog().findByRole("alert")).toHaveTextContent(
+        "Verification is running.",
+      );
+      await user.click(dialog().getByRole("button", { name: "Cancel" }));
+      await user.click(open);
+      expect(dialog().queryByRole("alert")).not.toBeInTheDocument();
+
+      try {
+        await user.click(dialog().getByRole("button", { name: "Delete" }));
+        await waitFor(() => expect(deletedIds).toEqual(["42", "42"]));
+        await user.keyboard("{Escape}");
+        expect(dialog().getByRole("button", { name: "Close" })).toBeDisabled();
+        expect(
+          dialog().getByRole("button", { name: "Deleting..." }),
+        ).toBeDisabled();
+      } finally {
+        retry.finish();
+      }
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("dialog", { name: title }),
+        ).not.toBeInTheDocument(),
+      );
+      await waitFor(() =>
+        expect(
+          screen.queryByTitle(trigger, { exact: true }),
+        ).not.toBeInTheDocument(),
+      );
+    },
+  );
 });
 
 // ---------------------------------------------------------------------------

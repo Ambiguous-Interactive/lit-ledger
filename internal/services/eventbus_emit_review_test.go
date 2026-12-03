@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -392,7 +393,12 @@ func TestMegaBackupService_NonRunningPaths_PublishEvents(t *testing.T) {
 	if err := svc.DeleteHistory(context.Background(), id); err != nil {
 		t.Fatalf("DeleteHistory: %v", err)
 	}
-	if _, ok := drainTopic(t, ch, eventbus.TopicJobs, eventbus.ActionDeleted, 2*time.Second); !ok {
-		t.Error("DeleteHistory: missing TopicJobs ActionDeleted frame")
+	deleted, ok := drainTopic(t, ch, eventbus.TopicJobs, eventbus.ActionDeleted, 2*time.Second)
+	if !ok {
+		t.Fatal("DeleteHistory: missing TopicJobs ActionDeleted frame")
+	}
+	statusKey := []string{"backups", "calibre", "status"}
+	if !slices.ContainsFunc(deleted.Invalidate, func(key []string) bool { return slices.Equal(key, statusKey) }) {
+		t.Errorf("DeleteHistory: invalidation keys %v omit %v", deleted.Invalidate, statusKey)
 	}
 }

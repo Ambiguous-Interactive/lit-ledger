@@ -142,7 +142,7 @@ func (s *UploadService) OpenPublishedEPUB(ctx context.Context, principal *AuthPr
 
 // OpenOPDSEPUB opens a published copy within the credential's library scope.
 func (s *UploadService) OpenOPDSEPUB(ctx context.Context, access db.OPDSAccess, id uuid.UUID) (*os.File, db.PublishedEPUBMedia, error) {
-	media, err := s.sessions.GetLibraryPublishedEPUBMedia(ctx, id.String(), access.UserID, access.LibraryID)
+	media, err := s.sessions.GetOPDSPublishedEPUBMedia(ctx, id.String(), access)
 	return s.openPublishedEPUBMedia(ctx, media, err)
 }
 

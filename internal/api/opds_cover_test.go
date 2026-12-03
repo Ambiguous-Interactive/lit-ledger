@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -16,19 +17,22 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/wallstop/lit-ledger/internal/api"
 	"github.com/wallstop/lit-ledger/internal/config"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/services"
 	"github.com/wallstop/lit-ledger/internal/storage"
 )
 
 func TestOPDSCoverFollowsPublishedCopyAccess(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
+	mediaRoot := filepath.Join(dir, "media")
 	e, database := setupTestServerWithoutDefaultAuth(t, &config.Config{
 		DBPath: filepath.Join(dir, "catalog.db"), DataDir: dir,
-		Storage: storage.Config{Kind: storage.KindLocal, LocalRoot: filepath.Join(dir, "media")},
+		Storage: storage.Config{Kind: storage.KindLocal, LocalRoot: mediaRoot},
 	})
 	library := seedBookAuthzLibrary(t, database, "Books with covers")
 	other := seedBookAuthzLibrary(t, database, "Other covers")
@@ -182,8 +186,38 @@ func TestOPDSCoverFollowsPublishedCopyAccess(t *testing.T) {
 		t.Fatalf("EPUB with a damaged cover could not be acquired unchanged, status = %d", got.Code)
 	}
 	_, remaining := issue(library.ID, reader.Token)
+	hash, err := models.HashOPDSCredential(device.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	access, err := db.NewOPDSRepository(database).Authenticate(t.Context(), hash)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if res := doRequestWithHeaders(t, e, http.MethodDelete, credentials+"?credentialId="+device.ID, "", bearer(reader.Token)); res.Code != http.StatusNoContent {
 		t.Fatalf("revoke OPDS credential = %d: %s", res.Code, res.Body)
+	}
+	// Retain the scope a request could have obtained just before revocation.
+	store, err := storage.NewLocalProvider(mediaRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("closing OPDS test storage: %v", err)
+		}
+	})
+	uploads := services.NewUploadService(db.NewUploadSessionRepository(database), store)
+	assetID := uuid.MustParse(with)
+	file, _, err := uploads.OpenOPDSEPUB(t.Context(), access, assetID)
+	if file != nil {
+		_ = file.Close()
+	}
+	if file != nil || !errors.Is(err, db.ErrNotFound) {
+		t.Errorf("stale OPDS access opened the EPUB or returned an unexpected error: %v", err)
+	}
+	if data, err := uploads.ReadOPDSEPUBCover(t.Context(), access, assetID); len(data) != 0 || !errors.Is(err, db.ErrNotFound) {
+		t.Errorf("stale OPDS access returned %d cover bytes and error %v", len(data), err)
 	}
 	if denied := doRequestRaw(t, e, http.MethodGet, cover, "", "", read); denied.Code != http.StatusUnauthorized {
 		t.Fatalf("revoked credential got cover status %d", denied.Code)

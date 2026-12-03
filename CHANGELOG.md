@@ -385,6 +385,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Security
 
+- OPDS EPUB and cover lookups recheck the reading-device credential before opening the copy. Revoking one device leaves the reader's other credentials active.
+
 - Update Expo's Windows development tooling to use `cross-spawn` 7.1.2, which includes the fix for CVE-2026-137199.
 
 - Bind regular web single sign-on to the browser that started it. A callback without the matching cookie leaves the pending sign-in usable in its original browser. A temporary state-store error preserves the cookie for retry.
@@ -409,6 +411,18 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   (GO-2026-6061, xDS RBAC and HTTP/2 transport server vulnerabilities).
 
 ### Fixed
+
+- Settings updates Calibre backup status and history as scheduled or remote backups start and finish, including while an older history page is open.
+  Saved Calibre backup configuration also refreshes across tabs.
+  Deletion confirmations identify the history record being removed, and active backups recover from missed completion events.
+
+- Settings shows a retry button when backup history or Calibre backup status fails to load. Deleting the last backup on a later page returns to the last available page.
+
+- Settings shows failed deletions in the database backup, Calibre backup, and Calibre library confirmation dialogs. The confirmation stays open until the request finishes.
+
+- Calibre backup previews and restores keep their settings and backup selection visible until the request finishes. Opening a new restore clears errors from the previous request.
+
+- OPDS uses case-insensitive ordering for EPUB titles and collection names. Recently added lists use the same title order when copies share a publication time.
 
 - Bulk metadata enrichment sends competing cover matches to review before saving them to a catalog book, including when provider titles differ only by labels such as Large Print Edition or 2nd ed. The job audit lists those books under Skipped so librarians can compare covers on the book page.
 

@@ -222,7 +222,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: backend-staticcheck-report
+          name: backend-staticcheck-report-attempt-${{ github.run_attempt }}
           path: staticcheck-report.txt
           retention-days: 14
           if-no-files-found: warn
@@ -275,11 +275,6 @@ jobs:
   test-backend-coverage:
     name: Test Backend Coverage
     runs-on: ubuntu-latest
-    # Coverage profiling uses atomic-mode instrumentation which is itself
-    # expensive on Ubuntu's slower runners; even WITHOUT -race the gated
-    # internal/db full-migration-per-contract path is the long pole here.
-    # 30m bounds a hang; the suite legitimately finishes well under this on
-    # a healthy runner.
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -289,6 +284,12 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          # Keep instrumented builds under their own key. An exact hit on the
+          # shared key prevents setup-go from saving the new coverage objects.
+          cache-dependency-path: |
+            go.mod
+            go.sum
+            scripts/run-backend-ci-tests.sh
 
       - name: Run tests with coverage
         shell: bash
@@ -297,7 +298,7 @@ jobs:
       - name: Upload coverage artifact
         uses: actions/upload-artifact@v7
         with:
-          name: backend-coverage-ubuntu-latest
+          name: backend-coverage-ubuntu-latest-attempt-${{ github.run_attempt }}
           path: coverage-ubuntu-latest.out
           retention-days: 14
 
@@ -423,7 +424,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: frontend-eslint-report
+          name: frontend-eslint-report-attempt-${{ github.run_attempt }}
           path: |
             web/eslint-report.json
             web/eslint-stack-report.json
@@ -518,11 +519,9 @@ jobs:
         run: npm run typecheck:e2e --workspace web
 
       - name: Download frontend assets
-        # actions/download-artifact v8
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        uses: ./.github/actions/download-frontend-assets
         with:
-          name: frontend-dist
-          path: web/dist
+          artifact-id: ${{ needs.frontend-assets.outputs.artifact-id }}
 
       - name: Install Playwright browser
         run: npm exec --workspace web -- playwright install --with-deps chromium
@@ -534,7 +533,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: frontend-e2e-diagnostics
+          name: frontend-e2e-diagnostics-attempt-${{ github.run_attempt }}
           path: |
             web/test-results
           retention-days: 14
@@ -586,6 +585,9 @@ jobs:
 
       - name: Typecheck mobile shell
         run: npm run typecheck:mobile
+
+      - name: Run mobile tests
+        run: npm run test:mobile
 
       - name: Check mobile unused exports
         run: npm run check:mobile-unused-exports
@@ -753,7 +755,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: backend-vulncheck-report
+          name: backend-vulncheck-report-attempt-${{ github.run_attempt }}
           path: vulncheck-report.txt
           retention-days: 14
           if-no-files-found: warn
@@ -788,6 +790,8 @@ jobs:
     name: Build Frontend Assets
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      artifact-id: ${{ steps.archive.outputs.artifact-id }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -818,9 +822,10 @@ jobs:
         run: python3 scripts/verify-frontend-dist.py web/dist
 
       - name: Upload frontend assets
+        id: archive
         uses: actions/upload-artifact@v7
         with:
-          name: frontend-dist
+          name: frontend-dist-attempt-${{ github.run_attempt }}
           path: web/dist
           if-no-files-found: error
           retention-days: 30
@@ -860,11 +865,9 @@ jobs:
           go-version-file: go.mod
 
       - name: Download frontend assets
-        # actions/download-artifact v8
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        uses: ./.github/actions/download-frontend-assets
         with:
-          name: frontend-dist
-          path: web/dist
+          artifact-id: ${{ needs.frontend-assets.outputs.artifact-id }}
 
       - name: Diagnostics (build matrix target)
         run: |
@@ -902,7 +905,7 @@ jobs:
       - name: Upload binary artifact
         uses: actions/upload-artifact@v7
         with:
-          name: lit-ledger-${{ matrix.target }}
+          name: lit-ledger-${{ matrix.target }}-attempt-${{ github.run_attempt }}
           path: ${{ steps.build-backend.outputs.artifact_path }}
           retention-days: 14
 
@@ -930,11 +933,9 @@ jobs:
           key: release-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum', '.goreleaser.yml') }}
 
       - name: Download frontend assets
-        # actions/download-artifact v8.0.2
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        uses: ./.github/actions/download-frontend-assets
         with:
-          name: frontend-dist
-          path: web/dist
+          artifact-id: ${{ needs.frontend-assets.outputs.artifact-id }}
 
       - name: Build release archives without publishing
         uses: goreleaser/goreleaser-action@v7

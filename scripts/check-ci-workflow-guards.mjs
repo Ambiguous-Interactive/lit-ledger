@@ -428,10 +428,13 @@ const validateFrontendJobs = (jobs, errors) => {
           `jobs.${TEST_FRONTEND_E2E_JOB_ID} Playwright diagnostics upload must configure artifact inputs`,
         );
       } else {
-        if (artifactWith.name !== "frontend-e2e-diagnostics") {
+        if (
+          artifactWith.name !==
+          "frontend-e2e-diagnostics-attempt-${{ github.run_attempt }}"
+        ) {
           record(
             errors,
-            `jobs.${TEST_FRONTEND_E2E_JOB_ID} Playwright diagnostics artifact must be named frontend-e2e-diagnostics`,
+            `jobs.${TEST_FRONTEND_E2E_JOB_ID} Playwright diagnostics artifact must include the run attempt`,
           );
         }
         const artifactPaths = String(artifactWith.path ?? "")

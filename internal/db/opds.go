@@ -167,7 +167,7 @@ var opdsTitlePatternEscaper = strings.NewReplacer("!", "!!", "%", "!%", "_", "!_
 // ErrOPDSCollectionNotFound indicates the requested collection is outside the credential's library or has been deleted.
 var ErrOPDSCollectionNotFound = errors.New("OPDS collection not found")
 
-// opdsAuthorizedLibrary is evaluated in the same snapshot as the feed page.
+// opdsAuthorizedLibrary is evaluated in the same snapshot as the data it protects.
 const opdsAuthorizedLibrary = `WITH authorized_library AS (
 	SELECT l.id FROM opds_credentials c
 	JOIN libraries l ON l.id = c.library_id
@@ -179,13 +179,13 @@ const opdsAuthorizedLibrary = `WITH authorized_library AS (
 func (r *OPDSRepository) ListCollections(ctx context.Context, access OPDSAccess, limit, offset int) ([]models.Collection, error) {
 	limit, offset = normalizePagination(limit, offset)
 	query := r.db.Dialect().RewritePlaceholders(opdsAuthorizedLibrary + `, collection_page AS (
-		SELECT c.id, c.name, c.updated_at
+		SELECT c.id, c.name, c.updated_at, LOWER(c.name) AS sort_name
 		FROM authorized_library l JOIN collections c ON c.library_id = l.id
-		ORDER BY c.name, c.id LIMIT ? OFFSET ?
+		ORDER BY sort_name, c.name, c.id LIMIT ? OFFSET ?
 	)
 	SELECT COALESCE(p.id, 0), COALESCE(p.name, ''), p.updated_at
 	FROM authorized_library l LEFT JOIN collection_page p ON TRUE
-	ORDER BY p.name, p.id`)
+	ORDER BY p.sort_name, p.name, p.id`)
 	//#nosec G701 -- fixed SQL with bound credential, scope, and pagination
 	rows, err := r.db.Reader().QueryContext(ctx, query, access.CredentialID, access.UserID, access.LibraryID, limit, offset)
 	if err != nil {
@@ -243,18 +243,19 @@ func (r *OPDSRepository) ListEPUBs(ctx context.Context, access OPDSAccess, filte
 		SELECT c.id, c.name FROM collections c
 		JOIN authorized_library l ON l.id = c.library_id WHERE c.id = ?
 	), asset_page AS (
-		SELECT b.library_id, b.id AS book_id, b.title, a.id AS asset_id, a.published_at, a.epub_cover_path
+		SELECT b.library_id, b.id AS book_id, b.title, LOWER(b.title) AS sort_title,
+		       a.id AS asset_id, a.published_at, a.epub_cover_path
 		FROM authorized_library l
 		JOIN books b ON b.library_id = l.id
 		JOIN editions e ON e.book_id = b.id AND e.is_physical = 0 AND e.format = 'epub'
 		JOIN storage_assets a ON ` + publishedEPUBAttachment + bookFilter + `
-		ORDER BY CASE WHEN ? THEN a.published_at END DESC, b.title, b.id, a.id LIMIT ? OFFSET ?
+		ORDER BY CASE WHEN ? THEN a.published_at END DESC, sort_title, b.title, b.id, a.id LIMIT ? OFFSET ?
 	)
 	SELECT c.name, COALESCE(p.asset_id, ''), COALESCE(p.title, ''), p.published_at, COALESCE(p.epub_cover_path, '') <> ''
 	FROM authorized_library l
 	LEFT JOIN selected_collection c ON TRUE
 	LEFT JOIN asset_page p ON p.library_id = l.id
-	ORDER BY CASE WHEN ? THEN p.published_at END DESC, p.title, p.book_id, p.asset_id`)
+	ORDER BY CASE WHEN ? THEN p.published_at END DESC, p.sort_title, p.title, p.book_id, p.asset_id`)
 	args = append(args, filter.RecentlyAdded, limit, offset, filter.RecentlyAdded)
 	//#nosec G701 -- fixed SQL with bound credential, scope, search, sort, and pagination
 	rows, err := r.db.Reader().QueryContext(ctx, query, args...)

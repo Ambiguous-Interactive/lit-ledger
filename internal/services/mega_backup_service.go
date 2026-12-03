@@ -430,8 +430,7 @@ func (s *MegaBackupService) DeleteHistory(ctx context.Context, id int64) error {
 }
 
 // publishHistoryDeleted emits a [eventbus.TopicJobs] delete event for a
-// removed mega-backup history record so the Settings history list
-// invalidates promptly.
+// removed mega-backup history record so Settings refreshes its history and status.
 func (s *MegaBackupService) publishHistoryDeleted(ctx context.Context, id int64) {
 	if s == nil || s.bus == nil {
 		return
@@ -441,10 +440,7 @@ func (s *MegaBackupService) publishHistoryDeleted(ctx context.Context, id int64)
 		eventbus.TopicJobs,
 		eventbus.ActionDeleted,
 		eventbus.WithResource("mega_backup_history", idStr),
-		eventbus.WithInvalidate(
-			[]string{"backups", "calibre", "history"},
-			[]string{"backups", "calibre", "history", idStr},
-		),
+		eventbus.WithInvalidate(megaBackupInvalidate(id)...),
 	)
 	s.bus.Publish(ctx, evt)
 }

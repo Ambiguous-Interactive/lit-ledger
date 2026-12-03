@@ -90,40 +90,34 @@ type PublishedEPUBMedia struct {
 	CoverPath       string
 }
 
+const publishedEPUBMediaQuery = `
+	SELECT a.storage_key, a.sha256, a.size_bytes, b.id, b.library_id, b.title, d.asset_id IS NOT NULL, a.epub_cover_path
+	FROM storage_assets a
+	LEFT JOIN koreader_documents d ON d.asset_id = a.id AND d.library_id = a.library_id
+	JOIN editions e ON e.id = a.edition_id AND e.is_physical = 0 AND e.format = 'epub'
+	JOIN books b ON b.id = e.book_id
+	WHERE a.id = ? AND ` + publishedEPUBAttachment
+
 // GetPublishedEPUBMedia finds a clean attachment in the caller's current library scope.
 func (r *UploadSessionRepository) GetPublishedEPUBMedia(ctx context.Context, id string, userID int64) (PublishedEPUBMedia, error) {
 	if err := requirePositiveUserID("EPUB asset visibility", userID); err != nil {
 		return PublishedEPUBMedia{}, err
 	}
-	return r.getPublishedEPUBMedia(ctx, id, userID, 0)
+	query := publishedEPUBMediaQuery + ` AND ` + visibleEPUBBook + bookVisibleToUserCondition("b.library_id") + `)`
+	args := appendBookVisibleToUserArgs([]any{id, userID, userID}, userID)
+	return r.readPublishedEPUBMedia(ctx, query, args...)
 }
 
-// GetLibraryPublishedEPUBMedia narrows download visibility to one library.
-func (r *UploadSessionRepository) GetLibraryPublishedEPUBMedia(ctx context.Context, id string, userID, libraryID int64) (PublishedEPUBMedia, error) {
-	if err := requirePositiveUserID("EPUB asset visibility", userID); err != nil {
-		return PublishedEPUBMedia{}, err
-	}
-	if libraryID <= 0 {
-		return PublishedEPUBMedia{}, ErrNotFound
-	}
-	return r.getPublishedEPUBMedia(ctx, id, userID, libraryID)
+// GetOPDSPublishedEPUBMedia checks the device credential and its library grant with the media lookup.
+func (r *UploadSessionRepository) GetOPDSPublishedEPUBMedia(ctx context.Context, id string, access OPDSAccess) (PublishedEPUBMedia, error) {
+	query := opdsAuthorizedLibrary + publishedEPUBMediaQuery + ` AND b.library_id IN (SELECT id FROM authorized_library)`
+	return r.readPublishedEPUBMedia(ctx, query, access.CredentialID, access.UserID, access.LibraryID, id)
 }
 
-func (r *UploadSessionRepository) getPublishedEPUBMedia(ctx context.Context, id string, userID, libraryID int64) (PublishedEPUBMedia, error) {
+func (r *UploadSessionRepository) readPublishedEPUBMedia(ctx context.Context, query string, args ...any) (PublishedEPUBMedia, error) {
 	var media PublishedEPUBMedia
-	if err := requirePositiveUserID("EPUB asset visibility", userID); err != nil {
-		return media, err
-	}
-	query := r.db.Dialect().RewritePlaceholders(`
-		SELECT a.storage_key, a.sha256, a.size_bytes, b.id, b.library_id, b.title, d.asset_id IS NOT NULL, a.epub_cover_path
-		FROM storage_assets a
-		LEFT JOIN koreader_documents d ON d.asset_id = a.id AND d.library_id = a.library_id
-		JOIN editions e ON e.id = a.edition_id AND e.is_physical = 0 AND e.format = 'epub'
-		JOIN books b ON b.id = e.book_id
-		WHERE a.id = ? AND (CAST(? AS BIGINT) = 0 OR b.library_id = ?) AND ` + publishedEPUBAttachment + ` AND ` +
-		visibleEPUBBook + bookVisibleToUserCondition("b.library_id") + `)`)
-	args := appendBookVisibleToUserArgs([]any{id, libraryID, libraryID, userID, userID}, userID)
-	//#nosec G701 -- fixed, dialect-rewritten SQL with bound asset and user IDs
+	query = r.db.Dialect().RewritePlaceholders(query)
+	//#nosec G701 -- callers compose fixed SQL and bind the asset, user and credential IDs
 	err := r.db.Reader().QueryRowContext(ctx, query, args...).
 		Scan(&media.StorageKey, &media.SHA256, &media.SizeBytes, &media.BookID, &media.LibraryID, &media.Title, &media.KOReaderIndexed, &media.CoverPath)
 	return media, uploadSessionError(err)

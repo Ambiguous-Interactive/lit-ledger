@@ -265,7 +265,7 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 		}
 		return id
 	}
-	collectionID := createCollection(first.ID, "Family & Friends", work, pendingWork)
+	collectionID := createCollection(first.ID, "family & friends", work, pendingWork)
 	emptyID := createCollection(first.ID, "To shelve")
 	foreignCollectionID := createCollection(second.ID, "Other library's collection", otherWork)
 	collectionPage := fmt.Sprintf("%s?collection=%d", catalog, collectionID)
@@ -284,7 +284,7 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 		title, href, content string
 	}{
 		{"All EPUBs", catalog, "Browse every published EPUB in this library."},
-		{"Collection: Family & Friends", collectionPage, "Browse published EPUBs in this collection."},
+		{"Collection: family & friends", collectionPage, "Browse published EPUBs in this collection."},
 		{"Collection: To shelve", fmt.Sprintf("%s?collection=%d", catalog, emptyID), "Browse published EPUBs in this collection."},
 	}
 	if len(browsePage.Entries) != len(wantNavigation) {
@@ -339,7 +339,7 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 		t.Fatal(err)
 	}
 	scopedDescription := searchDescription + fmt.Sprintf("?collection=%d", collectionID)
-	if collectionFeed.Title != "Family & Friends" || !slices.Contains(collectionFeed.Links, catalogLink{
+	if collectionFeed.Title != "family & friends" || !slices.Contains(collectionFeed.Links, catalogLink{
 		Rel: "search", Href: scopedDescription, Type: "application/opensearchdescription+xml",
 	}) {
 		t.Fatalf("unexpected collection title or search link: %+v", collectionFeed)

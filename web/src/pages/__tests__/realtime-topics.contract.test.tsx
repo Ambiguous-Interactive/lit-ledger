@@ -128,7 +128,7 @@ const pageCases: PageCase[] = [
   {
     name: "Settings",
     ui: <Settings />,
-    expectedTopics: ["config", "deps"],
+    expectedTopics: ["config", "deps", "jobs"],
   },
   {
     name: "EbookSync",

@@ -121,10 +121,11 @@ DialogOverlay.displayName = "DialogOverlay";
 function DialogContent({
   className,
   children,
+  closeButtonDisabled = false,
   "aria-labelledby": ariaLabelledBy,
   "aria-describedby": ariaDescribedBy,
   ...props
-}: React.ComponentPropsWithoutRef<"div">) {
+}: React.ComponentPropsWithoutRef<"div"> & { closeButtonDisabled?: boolean }) {
   const { open, setOpen } = useDialog();
   const contentRef = React.useRef<HTMLDivElement>(null);
   const autoTitleId = React.useId();
@@ -180,7 +181,11 @@ function DialogContent({
             element.getClientRects().length > 0 &&
             getComputedStyle(element).visibility === "visible",
         );
-        if (focusable.length === 0) return;
+        if (focusable.length === 0) {
+          e.preventDefault();
+          contentRef.current.focus();
+          return;
+        }
 
         const active = document.activeElement;
         const first = focusable[0];
@@ -216,7 +221,7 @@ function DialogContent({
       if (content && !content.contains(document.activeElement)) content.focus();
     });
     return () => cancelAnimationFrame(frame);
-  }, [open]);
+  }, [open, closeButtonDisabled]);
 
   if (!open) return null;
 
@@ -252,6 +257,7 @@ function DialogContent({
         <button
           type="button"
           className="absolute right-4 top-4 rounded-sm opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 disabled:pointer-events-none"
+          disabled={closeButtonDisabled}
           onClick={() => setOpen(false)}
         >
           <X className="h-4 w-4" />

@@ -314,10 +314,10 @@ gh workflow run ci-nightly-race.yml --ref main
 To measure a rollout with authenticated GitHub CLI access, set `ROLLOUT_UTC` to the UTC timestamp of the merge and run the reporter.
 
 ```bash
-python3 scripts/ci_timings.py --repo Ambiguous-Interactive/lit-ledger --since "${ROLLOUT_UTC:?Set the merge timestamp in UTC}" --cache-logs --nightly-workflow ci-nightly-race.yml > ci-timings.json
+python3 scripts/ci_timings.py --repo Ambiguous-Interactive/lit-ledger --since "${ROLLOUT_UTC:?Set the merge timestamp in UTC}" --full-window --cache-logs --nightly-workflow ci-nightly-race.yml > ci-timings.json
 ```
 
-The report samples the latest green run for each of 20 distinct PRs and includes failed, retried and cancelled runs in that time window. The five-minute target uses p95 from workflow creation through the successful required gate, including queueing. Job and step timings, initial queue, runner-minutes, time to first failure, optional cache observations and scheduled run outcomes support comparisons. Runner-minutes are elapsed job time summed across attempts before billing multipliers. A nightly failure requires inspection to determine whether PR coverage would have caught it.
+The report gives p50 and p95 from workflow creation to the successful required gate for the latest 20 distinct green PRs, including queueing. With `--full-window`, outcome counts, runner-minutes, time to first failure, and nightly results cover completed runs in the entire requested period. Use `--until` to reproduce a fixed cohort. Shorten the date range if GitHub's 1,000-run search limit is reached. The default stops after 20 distinct green PRs and starts the nightly window at the oldest PR run collected. Runner-minutes sum elapsed job time across attempts before billing multipliers. A nightly failure requires inspection to determine whether PR coverage would have caught it.
 
 ## Automated reviews
 
