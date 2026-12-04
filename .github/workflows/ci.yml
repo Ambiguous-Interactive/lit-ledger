@@ -955,13 +955,9 @@ jobs:
         run: ./scripts/smoke-release-binary.test.ps1
 
       - name: Check snapshot artifact ID
-        shell: pwsh
-        env:
-          WINDOWS_ARTIFACT_ID: ${{ needs.release-snapshot.outputs.windows-artifact-id }}
-        run: |
-          if ($env:WINDOWS_ARTIFACT_ID -notmatch '^[1-9][0-9]*$') {
-            throw 'Release snapshot did not return a valid Windows archive artifact ID'
-          }
+        uses: ./.github/actions/require-single-artifact-id
+        with:
+          artifact-id: ${{ needs.release-snapshot.outputs.windows-artifact-id }}
 
       - name: Download Windows ARM64 release archive
         # actions/download-artifact v8.0.2

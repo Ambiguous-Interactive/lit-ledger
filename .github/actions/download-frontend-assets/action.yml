@@ -8,14 +8,9 @@ runs:
   using: composite
   steps:
     - name: Verify frontend artifact ID
-      shell: bash
-      env:
-        FRONTEND_ARTIFACT_ID: ${{ inputs.artifact-id }}
-      run: |
-        if [[ ! "$FRONTEND_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
-          echo "::error::Frontend build did not return a valid artifact ID"
-          exit 1
-        fi
+      uses: ./.github/actions/require-single-artifact-id
+      with:
+        artifact-id: ${{ inputs.artifact-id }}
 
     - name: Download verified frontend build
       # actions/download-artifact v8.0.2

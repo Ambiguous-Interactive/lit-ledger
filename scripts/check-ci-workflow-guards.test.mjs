@@ -2396,8 +2396,8 @@ test("required CI uploads keep artifacts from earlier attempts", () => {
   }
 });
 
-test("the frontend downloader requires one artifact ID", () => {
-  const action = parse(
+test("frontend and Windows downloads verify the same artifact ID they consume", () => {
+  const frontend = parse(
     readFileSync(
       new URL(
         "../.github/actions/download-frontend-assets/action.yml",
@@ -2406,28 +2406,65 @@ test("the frontend downloader requires one artifact ID", () => {
       "utf8",
     ),
   );
-  const [verify, download] = action.runs.steps;
-  assert.equal(verify.env.FRONTEND_ARTIFACT_ID, "${{ inputs.artifact-id }}");
-  assert.equal(verify.if, undefined);
-  assert.equal(verify["continue-on-error"], undefined);
-  assert.match(download.uses, /^actions\/download-artifact@/);
-  assert.deepEqual(download.with, {
-    "artifact-ids": "${{ inputs.artifact-id }}",
-    path: "web/dist",
-  });
+  const { jobs } = parse(
+    readFileSync(
+      new URL("../.github/workflows/ci.yml", import.meta.url),
+      "utf8",
+    ),
+  );
+  for (const [steps, id, path] of [
+    [frontend.runs.steps, "${{ inputs.artifact-id }}", "web/dist"],
+    [
+      jobs["smoke-windows-arm64"].steps,
+      "${{ needs.release-snapshot.outputs.windows-artifact-id }}",
+      "release-snapshot",
+    ],
+  ]) {
+    const downloadIndex = steps.findIndex((step) =>
+      step.uses?.startsWith("actions/download-artifact@"),
+    );
+    assert.ok(downloadIndex > 0);
+    const verify = steps[downloadIndex - 1];
+    assert.equal(verify.uses, "./.github/actions/require-single-artifact-id");
+    assert.deepEqual(verify.with, { "artifact-id": id });
+    assert.equal(verify.if, undefined);
+    assert.equal(verify["continue-on-error"], undefined);
+    assert.equal(steps[downloadIndex].if, undefined);
+    assert.deepEqual(steps[downloadIndex].with, { "artifact-ids": id, path });
+  }
+});
 
+test("artifact ID validation rejects lists, whitespace, and invalid IDs", () => {
+  const actionFile = new URL(
+    "../.github/actions/require-single-artifact-id/action.yml",
+    import.meta.url,
+  );
+  const { inputs, runs } = parse(readFileSync(actionFile, "utf8"));
+  assert.equal(inputs["artifact-id"].required, true);
+  assert.equal(runs.using, "node24");
+  const entrypoint = fileURLToPath(new URL(runs.main, actionFile));
   for (const [id, status] of [
     ["31", 0],
+    ["9007199254740991", 0],
     ["", 1],
     ["0", 1],
+    ["031", 1],
+    ["-31", 1],
     ["31,32", 1],
     ["31invalid", 1],
+    ["31\n", 1],
+    ["31\r\n", 1],
+    [" 31", 1],
+    ["9007199254740993", 1],
   ]) {
-    const result = spawnSync(verify.shell, ["-c", verify.run], {
-      env: { ...process.env, FRONTEND_ARTIFACT_ID: id },
+    const result = spawnSync(process.execPath, [entrypoint], {
+      env: { ...process.env, "INPUT_ARTIFACT-ID": id },
       encoding: "utf8",
     });
-    assert.equal(result.status, status, result.error ?? result.stdout);
+    assert.equal(result.status, status, JSON.stringify(id));
+    if (status !== 0) {
+      assert.match(result.stderr, /Expected one positive artifact ID/);
+    }
   }
 });
 
