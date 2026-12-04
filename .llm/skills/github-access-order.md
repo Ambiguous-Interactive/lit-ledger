@@ -25,6 +25,23 @@ Try these in order. Do not jump to `gh` because it is the most familiar.
 Rationale: each step down the list adds a credential the environment may not
 have. Steps 1 and 2 work with what the user already authorized.
 
+### Owner-provisioned token in `.env.local`
+
+The owner may provision a token in the gitignored `.env.local` as
+`GITHUB_PERSONAL_ACCESS_TOKEN`. That is an authorized credential for tier 3,
+and for git over HTTPS when the SSH remote fails host-key verification. Load
+it per command and never print it. Do not `cat`, `grep` or echo the file:
+inspect it only through output that hides values, such as line counts or
+variable names.
+
+```bash
+set -a && . ./.env.local >/dev/null 2>&1 && set +a \
+  && export GH_TOKEN="$GITHUB_PERSONAL_ACCESS_TOKEN" && gh issue list
+# git over HTTPS through gh's credential helper (no token in argv or config):
+git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+  push https://github.com/Ambiguous-Interactive/lit-ledger.git HEAD:refs/heads/<branch>
+```
+
 ## Minimize GitHub API Calls
 
 - Use the worktree and local Git history for files, diffs, and commit

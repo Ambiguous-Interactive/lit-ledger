@@ -57,6 +57,28 @@ When work lands, do **not** check the box in `PLAN.md`. Instead:
 4. If the whole phase is done, replace its section with a one-row status entry
    and archive the section body under `progress/`.
 
+## Focus Queue And Item Issues
+
+The `## Focus queue` section at the top of `PLAN.md` is the ordered work list
+that `/goal` sessions run ([GOAL.md](../../GOAL.md),
+[prompt](../prompts/goal.md)). Each line is one session-sized item with an ID,
+one sentence and its issue number. The tracker issue mirrors the queue with
+checkboxes. A landed item is deleted from `PLAN.md` and shown checked on the
+tracker. `[owner]` items wait on the "Waiting on the owner" list.
+
+Each item issue holds the detail: context with file paths, scope, and one block
+that every session updates:
+
+```
+Hypothesis: <change and expected effect>
+Metric: <one number or one before/after capture> | Baseline: <value @ sha>
+Gate: <the value that counts as done>
+Next: <one action that fits one session>
+```
+
+Split an item that can't fit one session into lettered items (S3a, S3b) in
+both places before starting it.
+
 ## Writing A New Item
 
 - State intent and acceptance, not implementation. One bullet, at most a few

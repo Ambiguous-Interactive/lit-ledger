@@ -17,13 +17,74 @@
 > revision passes the [pre-merge gates](.llm/skills/mandatory-gates.md#tier-3-full-verify--pre-merge)
 > and review feedback is resolved. The merge requires no separate owner approval.
 
+## Focus queue
+
+Tracker: [#360](https://github.com/Ambiguous-Interactive/lit-ledger/issues/360).
+Goal, tracks, and session loop: [GOAL.md](./GOAL.md). Kickoff prompt:
+[.llm/prompts/goal.md](./.llm/prompts/goal.md). Decisions:
+[ADR 0011](./docs/adr/0011-open-source-cloud-split.md).
+
+Take the first item that is not blocked. Its issue carries the
+Hypothesis / Metric / Baseline / Gate / Next block; read it first. When the
+item's whole gate passes, delete its line here in the PR that lands it, and
+the tracker shows it checked. Split an item that cannot fit one session into
+lettered items in place. `[owner]` items wait on the list below.
+
+- [ ] **O1** License gate: CI fails on copyleft in shipped artifacts (#361).
+- [ ] **O2** Secret-scan gate on pushes and the public export (#362).
+- [ ] **S1** Two-way OpenAPI parity with a shrink-only allowlist (#363).
+- [ ] **S2** `GET /api/server-info` capability endpoint (#364).
+- [ ] **O3** Relicense to MIT-0; CONTRIBUTING (DCO), SECURITY, CoC (#365).
+- [ ] **S3a** Boot on Postgres via `DB_DIALECT`/`DATABASE_URL`; measure gap (#366).
+- [ ] **M1** Mobile data layer, server compatibility check, `eas.json` (#367).
+- [ ] **S3b** Close the Postgres parity gap from S3a; split as needed (#368).
+- [ ] **O4** `[owner]` Permanent Go module path and bundle id (#369).
+- [ ] **O5** Untrack binaries; public export exclusion manifest (#370).
+- [ ] **S4** `[owner]` S3 storage provider; needs AWS SDK approval (#371).
+- [ ] **M2** Mobile library switcher, browse, and search (#372).
+- [ ] **O6** Build and verify the public export tree (#373).
+- [ ] **S6** Default native redirect for the official app (#374).
+- [ ] **M3** Mobile book detail; open in an external reader (#375).
+- [ ] **O7** `[owner]` Cutover to the public repo with a fresh commit (#376).
+- [ ] **C1** `[owner]` Bootstrap private `lit-ledger-cloud` (#377).
+- [ ] **C2** Terraform state bootstrap and low-cost main stack (#378).
+- [ ] **M4** Mobile progress, status, and invite deep links (#379).
+- [ ] **C3** Zero-downtime deploy with automatic rollback (#380).
+- [ ] **S5** Production config guard, readiness, DB job leases (#381).
+- [ ] **C4** `[owner]` Go live at `library.litledger.io` (#382).
+- [ ] **M5** Mobile settings, account deletion, server switching (#383).
+- [ ] **C5** Backups, restore drill, budgets, alarms (#384).
+- [ ] **M6** `[owner]` App store readiness and internal test tracks (#385).
+- [ ] **C6** `litledger.io` docs and self-hosting site (#386).
+
+Deferred (`lane:defer`): push relay (#387), sign-in without an OIDC
+provider (#388), multi-tenant hosting.
+
+### Waiting on the owner
+
+- O4: pick the Go module path (`litledger.io/lit-ledger` vanity or
+  `github.com/ambiguous-interactive/lit-ledger`) and confirm bundle id
+  `io.litledger.app`; confirm the MIT-0 copyright holder for O3.
+- S4: approve the AWS SDK for Go v2 dependency.
+- O5: confirm provenance of `design-system/uploads/pasted-*.png` or approve
+  its replacement.
+- O7 and C1: rename this repo to `lit-ledger-archive`, then create public
+  `lit-ledger` and private `lit-ledger-cloud`.
+- C4: AWS account and budget owner, `litledger.io` DNS delegation to
+  Route53, and the OIDC identity provider choice.
+- M6: Apple Developer, Google Play, and EAS accounts.
+
 ## North Star
 
 A self-hosted library platform that feels as easy to use as Plex, but built
 around books, reading progress, family/friend access, trusted private
 libraries, open protocols, and strong operator control.
 
-- Web, iOS, and Android apps in this monorepo.
+- A public, MIT-0 server and protocol in this repo, with official iOS and
+  Android apps that connect to any Lit Ledger server.
+- A private, single-tenant managed deployment at `library.litledger.io` for
+  the owner's family and invited users, run from `lit-ledger-cloud`
+  ([ADR 0011](./docs/adr/0011-open-source-cloud-split.md)).
 - OIDC account login plus invite-based membership.
 - Library/collection sharing with explicit roles.
 - Per-user reading status, progress, reviews, recommendations, notifications,
@@ -44,7 +105,11 @@ public media redistribution or app-store-hostile content sharing.
 
 | Area                   | Decision                                                                                                                              |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Monorepo               | Keep backend, web, mobile apps, shared TypeScript packages, docs, and IaC in this repository.                                         |
+| Monorepo               | Public monorepo: backend, web, mobile apps, shared TypeScript packages, and docs. IaC and ops live in private `lit-ledger-cloud`.     |
+| License                | MIT-0 (MIT fallback). No GPL-family code linked into shipped artifacts; enforced by a CI license gate.                                |
+| Publication            | Public repo starts from a fresh single commit of a verified export; session logs stay private. See ADR 0011.                          |
+| Hosting                | Single tenant at `library.litledger.io` plus a `demo` library for app review; `litledger.io` serves docs. Multi-tenant is deferred.   |
+| App identity           | Official apps accept any server URL and check `GET /api/server-info`. Proposed bundle id `io.litledger.app`, pending the owner (O4).  |
 | Mobile framework       | Expo / React Native, located at `apps/mobile`.                                                                                        |
 | Shared API client      | Generate TypeScript clients from `docs/openapi.yaml` into `packages/api-client`.                                                      |
 | Shared domain types    | Add `packages/domain` for TypeScript roles, enums, DTO helpers, feature flags, and client-safe constants.                             |
@@ -516,7 +581,7 @@ client experience.
   `packages/api-client`, shared types from `packages/domain`, shared
   design-system tokens and mobile component patterns, secure token storage, and
   push notification support.
-- V1 flows: configure server URL, redeem invite, OIDC login using native auth
+- V1 flows: configure server URL (checked through `GET /api/server-info`), redeem invite, OIDC login using native auth
   with PKCE, browse authorized libraries and collections, search the catalog,
   view book details and available variants/assets, download/open clean
   authorized files in external reader apps, update reading status/progress,
@@ -570,6 +635,8 @@ Make the platform and mobile apps safe to publish and operate.
   data deletion, upload safety, no public unauthenticated media access, and an
   app privacy manifest where required.
 - Add EAS Submit only after release gates are satisfied.
+- Point app review notes at the reviewer-only `demo` library on
+  `library.litledger.io` (ADR 0011).
 
 ### Acceptance Criteria
 
