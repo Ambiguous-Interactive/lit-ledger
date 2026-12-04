@@ -1172,19 +1172,12 @@ export const checkCiNightlyRaceWorkflow = (workflow) => {
       `nightly race workflow ${CI_NIGHTLY_RACE_JOB_ID} runs-on must be ${CI_NIGHTLY_RACE_RUNS_ON} so every required OS matrix leg actually runs on that OS`,
     );
   }
-  const steps = asArray(job.steps);
-  const raceStep = steps.find((step) => {
-    if (!step || typeof step !== "object") return false;
-    const goTestLines = extractGoTestInvocations(stepRun(step));
-    return goTestLines.some((line) => goTestLineHasFlag(line, "-race"));
+  requireStrictRunStep(job, errors, {
+    jobId: CI_NIGHTLY_RACE_JOB_ID,
+    name: "Run race tests",
+    line: "bash scripts/run-backend-ci-tests.sh race",
   });
-  if (!raceStep) {
-    record(
-      errors,
-      `nightly race workflow ${CI_NIGHTLY_RACE_JOB_ID} job must run \`go test -race\`; without -race the whole workflow is redundant with the PR-path test-backend job`,
-    );
-  }
-  const nightlyGoTestLines = steps.flatMap((step) =>
+  const nightlyGoTestLines = asArray(job.steps).flatMap((step) =>
     extractGoTestInvocations(stepRun(step)),
   );
   for (const flag of CI_NIGHTLY_RACE_FORBIDDEN_COVERAGE_FLAGS) {

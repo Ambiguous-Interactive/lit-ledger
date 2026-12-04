@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ "$#" -ne 2 || ( "$1" != shard && "$1" != coverage ) || -z "$2" ]]; then
-    printf 'Usage: bash scripts/run-backend-ci-tests.sh shard {1/1|1/2|2/2}\n       bash scripts/run-backend-ci-tests.sh coverage PROFILE\n' >&2
+mode=${1:-}
+if ! { [[ "$#" -eq 1 && "$mode" == race ]] ||
+    [[ "$#" -eq 2 && ( "$mode" == shard || "$mode" == coverage ) && -n "$2" ]]; }; then
+    printf 'Usage: bash scripts/run-backend-ci-tests.sh shard {1/1|1/2|2/2}\n       bash scripts/run-backend-ci-tests.sh coverage PROFILE\n       bash scripts/run-backend-ci-tests.sh race\n' >&2
     exit 2
 fi
 
-mode=$1
 shard=1/1
 if [[ "$mode" == shard ]]; then
     shard=$2
@@ -16,9 +17,12 @@ if [[ "$mode" == shard ]]; then
     fi
 fi
 
-# Windows uses no host C toolchain on this path. Race testing runs nightly.
+# The nightly race detector requires a host C toolchain on Linux and macOS.
 export CGO_ENABLED=0
-if [[ "$mode" == shard ]]; then
+if [[ "$mode" == race ]]; then
+    export CGO_ENABLED=1
+    echo "Nightly race diagnostics: matrix.os=${BACKEND_TEST_MATRIX_OS:-local} race=enabled CGO_ENABLED=$CGO_ENABLED"
+elif [[ "$mode" == shard ]]; then
     echo "shell diagnostics: bash_version=${BASH_VERSION:-unknown}"
     echo "Backend test diagnostics: matrix.os=${BACKEND_TEST_MATRIX_OS:-local} race=disabled CGO_ENABLED=$CGO_ENABLED shuffle=on count=1"
 else
@@ -45,6 +49,12 @@ if [[ "$mode" == coverage ]]; then
     echo "Coverage-testing ${#packages[@]} backend packages"
     # Coverage is Ubuntu-only and needs a longer per-package timeout.
     go test -timeout=20m -shuffle=on -count=1 -tags fts5 -coverprofile="$2" "${packages[@]}"
+elif [[ "$mode" == race ]]; then
+    echo "Race-testing ${#packages[@]} backend packages"
+    # Four of five Ubuntu nightlies exceeded the previous 25m per-package
+    # timeout in internal/api and internal/db while still making progress
+    # (e.g. run 30345659516). The separate coverage job owns coverage reports.
+    go test -race -timeout=50m -shuffle=on -count=1 -tags fts5 "${packages[@]}"
 else
     echo "Testing ${#packages[@]} backend packages"
     echo "Backend packages under test (count=${#packages[@]}):"

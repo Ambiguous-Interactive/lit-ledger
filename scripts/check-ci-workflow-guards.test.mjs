@@ -49,6 +49,7 @@ const backendShardCommand =
   'bash scripts/run-backend-ci-tests.sh shard "${{ matrix.shard }}"';
 const backendCoverageCommand =
   "bash scripts/run-backend-ci-tests.sh coverage coverage-ubuntu-latest.out";
+const backendRaceCommand = "bash scripts/run-backend-ci-tests.sh race";
 const baseWorkflow = () => ({
   on: {
     pull_request: {
@@ -1680,7 +1681,7 @@ const baseNightlyWorkflow = () => ({
       steps: [
         {
           name: "Run race tests",
-          run: "go test -race -timeout=25m -shuffle=on -count=1 -tags fts5 ./...",
+          run: backendRaceCommand,
         },
       ],
     },
@@ -1818,15 +1819,25 @@ test("nightly race workflow must run on matrix.os", () => {
   );
 });
 
-test("nightly race workflow must run go test with -race", () => {
-  const workflow = baseNightlyWorkflow();
-  workflow.jobs["test-backend-race"].steps[0].run =
-    "go test -timeout=25m -shuffle=on -count=1 -tags fts5 ./...";
-  const errors = checkCiNightlyRaceWorkflow(workflow);
-  assert.ok(
-    errors.some((e) => e.includes("must run `go test -race`")),
-    `expected missing-race violation, got: ${JSON.stringify(errors)}`,
-  );
+test("nightly race workflow must run the race mode and propagate failures", () => {
+  const cases = [
+    [{ run: backendCoverageCommand }, "must include step 'Run race tests'"],
+    [
+      { run: `${backendRaceCommand}\necho 'test complete'` },
+      "must run exactly",
+    ],
+    [{ if: "${{ false }}" }, "step must not set if"],
+    [{ "continue-on-error": true }, "step must not set continue-on-error"],
+  ];
+  for (const [change, message] of cases) {
+    const workflow = baseNightlyWorkflow();
+    Object.assign(workflow.jobs["test-backend-race"].steps[0], change);
+    const errors = checkCiNightlyRaceWorkflow(workflow);
+    assert.ok(
+      errors.some((e) => e.includes(message)),
+      JSON.stringify(errors),
+    );
+  }
 });
 
 test("nightly race workflow must not combine race with coverage", () => {
@@ -2861,7 +2872,7 @@ exit "$BACKEND_FIXTURE_STATUS"
   }
 });
 
-test("backend CI script selects the shard, reports failures, and writes coverage with the expected flags", (t) => {
+test("backend CI script runs shard, coverage, and nightly race tests with the expected flags", (t) => {
   const repo = fileURLToPath(new URL("../", import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), "lit-ledger backend CI "));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -2890,7 +2901,7 @@ if [[ "$2" == -json ]]; then
     if [[ "$BACKEND_FIXTURE_BAD_JSON" == 1 ]]; then
         printf '%s\\n' 'malformed JSON'
     fi
-else
+elif [[ "$7" == -coverprofile=* ]]; then
     printf 'mode: set\\n' > "\${7#-coverprofile=}"
 fi
 exit "$BACKEND_FIXTURE_STATUS"
@@ -2936,6 +2947,8 @@ done < "$3"
     { mode: "shard", arg: "2/2", status: 17, badJson: true },
     { mode: "shard", arg: "1/2", status: 17, cleanupFails: true },
     { mode: "coverage", arg: join(dir, "profile.out"), status: 0 },
+    { mode: "race", status: 0 },
+    { mode: "race", status: 17 },
   ];
   for (const {
     mode,
@@ -2962,11 +2975,14 @@ done < "$3"
     };
     const result = spawnSync(
       "bash",
-      ["scripts/run-backend-ci-tests.sh", mode, arg],
+      ["scripts/run-backend-ci-tests.sh", mode, ...(arg ? [arg] : [])],
       { cwd: repo, env, encoding: "utf8" },
     );
     assert.equal(result.status, status, result.stderr);
-    assert.match(result.stdout, /windows\r?\narm64\r?\n0/);
+    assert.match(
+      result.stdout,
+      mode === "race" ? /windows\r?\narm64\r?\n1/ : /windows\r?\narm64\r?\n0/,
+    );
     const inventory = spawnSync(
       "bash",
       ["scripts/list-backend-packages.sh", mode === "shard" ? arg : "1/1"],
@@ -2976,7 +2992,9 @@ done < "$3"
     const packages = inventory.stdout.trim().split(/\r?\n/);
     assert.deepEqual(readFileSync(argsLog, "utf8").trim().split(/\r?\n/), [
       "test",
-      ...(mode === "shard" ? ["-json", "-timeout=10m"] : ["-timeout=20m"]),
+      ...(mode === "shard" ? ["-json", "-timeout=10m"] : []),
+      ...(mode === "coverage" ? ["-timeout=20m"] : []),
+      ...(mode === "race" ? ["-race", "-timeout=50m"] : []),
       "-shuffle=on",
       "-count=1",
       "-tags",
@@ -2986,6 +3004,8 @@ done < "$3"
     ]);
     if (mode === "coverage") {
       assert.match(readFileSync(arg, "utf8"), /^mode: set/);
+    } else if (mode === "race") {
+      assert.match(result.stdout, /Nightly race diagnostics:.*race=enabled/);
     } else if (status === 0) {
       assert.match(
         result.stdout,
