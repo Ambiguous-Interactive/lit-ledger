@@ -909,6 +909,9 @@ jobs:
         with:
           path: ${{ runner.temp }}/lit-ledger-release-build
           key: release-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum', '.goreleaser.yml') }}
+          # Go hashes compile inputs. A dependency edit leaves unrelated objects reusable.
+          restore-keys: |
+            release-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
 
       - name: Download frontend assets
         uses: ./.github/actions/download-frontend-assets

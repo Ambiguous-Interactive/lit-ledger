@@ -2310,6 +2310,32 @@ test("CI starts independent checks immediately and shares one same-run frontend 
   );
 });
 
+test("release snapshots reuse Go objects across input hash changes", () => {
+  const { jobs } = parse(
+    readFileSync(
+      new URL("../.github/workflows/ci.yml", import.meta.url),
+      "utf8",
+    ),
+  );
+  const steps = jobs["release-snapshot"].steps;
+  const setup = steps.find((step) =>
+    step.uses?.startsWith("actions/setup-go@"),
+  );
+  const cache = steps.find((step) => step.uses?.startsWith("actions/cache@"));
+  const build = steps.find((step) =>
+    step.uses?.startsWith("goreleaser/goreleaser-action@"),
+  );
+  const prefix = `release-build-v1-\${{ runner.os }}-\${{ runner.arch }}-\${{ steps.${setup.id}.outputs.go-version }}-`;
+  assert.equal(
+    cache.with.key,
+    prefix + "${{ hashFiles('go.mod', 'go.sum', '.goreleaser.yml') }}",
+  );
+  assert.equal(cache.with["restore-keys"]?.trim(), prefix);
+  assert.equal(cache.with.path, "${{ runner.temp }}/lit-ledger-release-build");
+  assert.equal(build.env.GOCACHE, cache.with.path);
+  assert.ok(steps.indexOf(cache) < steps.indexOf(build));
+});
+
 test("CI runs the checkout's PostgreSQL service contracts with the mapped port", () => {
   const { jobs } = parse(
     readFileSync(
