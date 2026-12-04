@@ -1,6 +1,6 @@
 # Skill: Static Analysis Gates
 
-<!-- trigger: errcheck, gosec, govulncheck, nilaway, eslint security, no-floating-promises, await-thenable, golangci-lint, lint gate, static analysis | Project linter / static-analysis gate policy: errcheck, gosec, govulncheck, nilaway (Go) and security/type-aware ESLint (frontend) | Core -->
+<!-- trigger: errcheck, gosec, govulncheck, nilaway, eslint security, no-floating-promises, await-thenable, golangci-lint, lint gate, static analysis, license gate, go-licenses, copyleft, GPL | Project linter / static-analysis gate policy: errcheck, gosec, govulncheck, nilaway (Go), security/type-aware ESLint (frontend) and the dependency license gate | Core -->
 
 **Trigger**: Touching lint configuration, adding a `//#nosec` /
 `exclude-functions` entry, debugging a CI lint failure, or extending the
@@ -44,6 +44,26 @@ used) and fails on any called vulnerability not listed in
 `GOTOOLCHAIN_OVERRIDE=1` to scan against the host runtime stdlib instead;
 `GOVULNCHECK_STALE_FAIL_DAYS=<N>` (default 90) tunes the review_by
 hard-fail window for emergencies.
+
+## Dependency licenses (`make check-licenses`)
+
+The `License Check` CI job fails when a shipped artifact depends on a
+package whose license `scripts/license-policy.json` does not allow. It
+reports Go modules in `./cmd/server` and `./cmd/supervisor` for every
+release target with go-licenses (pinned by commit, cached in
+`.cache/tools`), and the production npm closure of every workspace with
+`npm ls --omit=dev --package-lock-only`. Use the npm version pinned in
+`packageManager`; older npm rejects the lockfile.
+
+- Do not use `npm sbom --omit dev`: it drops any package that some
+  workspace lists as a devDependency, so react vanished from web's closure.
+- Do not use go-licenses `--ignore`: it matches by string prefix.
+- A package whose code ships in a bundle belongs in `dependencies`, even
+  when only the bundler reads it (tailwindcss's CSS ships in `web/dist`).
+- A package outside the allowlist needs an exception for one artifact
+  with a written reason. An exception that matches nothing fails the gate.
+- The validator rejects copyleft ids on the allowlist. MPL-2.0 is the one
+  weak-copyleft license allowed, and only with its written condition.
 
 ## Go: gosec
 

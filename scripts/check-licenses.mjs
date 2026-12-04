@@ -1,0 +1,1014 @@
+#!/usr/bin/env node
+// Dependency license gate for the artifacts Lit Ledger ships.
+import { execFile } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+import { cliArgs } from "./lib/cli-argv.mjs";
+import { isMainModule } from "./lib/esm-entrypoint.mjs";
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const execFileAsync = promisify(execFile);
+
+// go-licenses publishes no release binaries, so the gate installs it with
+// `go install` at an immutable commit, as CI does for govulncheck. The
+// commit is the pin; it is the v2.0.1 tag.
+export const GO_LICENSES_MODULE = "github.com/google/go-licenses/v2";
+export const GO_LICENSES_VERSION = "v2.0.1";
+export const GO_LICENSES_COMMIT = "3e084b0caf710f7bfead967567539214f598c0a2";
+export const GO_PACKAGES = ["./cmd/server", "./cmd/supervisor"];
+export const GO_BUILD_TAGS = "fts5";
+// The dependency graph differs by GOOS (go-winio on Windows, go-isatty on
+// Darwin and Windows), so every release target is reported.
+export const GO_TARGETS = ["linux", "darwin", "windows"].flatMap((goos) =>
+  ["amd64", "arm64"].map((goarch) => ({ goos, goarch })),
+);
+export const ECOSYSTEMS = ["go", "npm"];
+// The license marker for a package that declares none, as in SPDX.
+export const NO_LICENSE = "NOASSERTION";
+
+const DEFAULT_POLICY = join(repoRoot, "scripts", "license-policy.json");
+const MIN_REASON_LENGTH = 20;
+// Copyleft and similar reciprocal or restrictive licenses that the
+// allowlist may not list. MPL-2.0 is the one weak-copyleft license #361
+// allows, and only with a written condition.
+const COPYLEFT_PREFIXES = [
+  "AGPL",
+  "APSL",
+  "CC-BY-NC",
+  "CC-BY-SA",
+  "CDDL",
+  "CECILL",
+  "CERN-OHL-S",
+  "CERN-OHL-W",
+  "copyleft-next",
+  "CPAL",
+  "CPL",
+  "eCos",
+  "EPL",
+  "EUPL",
+  "GFDL",
+  "GPL",
+  "IPL",
+  "LGPL",
+  "LiLiQ-R",
+  "MPL",
+  "MS-RL",
+  "NPL",
+  "NPOSL",
+  "OCLC",
+  "ODbL",
+  "OSET-PL",
+  "OSL",
+  "QPL",
+  "RPL",
+  "RPSL",
+  "SimPL",
+  "Sleepycat",
+  "SPL",
+  "SSPL",
+  "UCL",
+];
+const CONDITIONAL_COPYLEFT = new Set(["mpl-2.0"]);
+
+const HELP = `Usage: check-licenses.mjs [--policy=PATH] [--inventory=PATH]
+                         [--write-inventory=PATH] [--report=PATH]
+
+Fails when a shipped artifact depends on a package whose license the
+policy (default scripts/license-policy.json) does not allow.
+
+  Go   ${GO_LICENSES_MODULE}@${GO_LICENSES_VERSION} report over
+       ${GO_PACKAGES.join(" ")} for ${GO_TARGETS.map(({ goos, goarch }) => `${goos}/${goarch}`).join(", ")}
+  npm  npm ls --omit=dev --package-lock-only for every workspace
+
+  --inventory=PATH        evaluate a saved inventory instead of collecting
+  --write-inventory=PATH  save the collected inventory as JSON
+  --report=PATH           write a Markdown report
+
+Exit codes:
+  0  every package is allowed or excepted
+  1  violations, stale exceptions or policy errors
+  2  argument, I/O or collection error
+`;
+
+class UsageError extends Error {}
+
+const tokenizeExpression = (expression) =>
+  expression.match(/\(|\)|[^\s()]+/g) ?? [];
+
+const OPERATORS = new Set(["AND", "OR", "WITH"]);
+
+// Parses an SPDX license expression. Operators are case-sensitive, as the
+// SPDX specification requires, so "MIT or GPL-2.0" does not parse.
+const parseExpression = (expression) => {
+  const tokens = tokenizeExpression(expression);
+  let position = 0;
+  const peek = () => tokens[position];
+  const take = () => tokens[position++];
+  const isTerm = (token) =>
+    token !== undefined &&
+    token !== "(" &&
+    token !== ")" &&
+    !OPERATORS.has(token);
+
+  const parseAtom = () => {
+    const token = take();
+    if (token === "(") {
+      const inner = parseOr();
+      if (take() !== ")") {
+        throw new Error("unbalanced parenthesis");
+      }
+      return inner;
+    }
+    if (!isTerm(token)) {
+      throw new Error(`unexpected ${token ?? "end of expression"}`);
+    }
+    if (peek() !== "WITH") {
+      return { id: token };
+    }
+    take();
+    const exception = take();
+    if (!isTerm(exception)) {
+      throw new Error("WITH needs an exception id");
+    }
+    return { id: `${token} WITH ${exception}` };
+  };
+  const parseSequence = (operator, parseTerm) => {
+    const terms = [parseTerm()];
+    while (peek() === operator) {
+      take();
+      terms.push(parseTerm());
+    }
+    return terms.length === 1 ? terms[0] : { operator, terms };
+  };
+  const parseAnd = () => parseSequence("AND", parseAtom);
+  const parseOr = () => parseSequence("OR", parseAnd);
+
+  const tree = parseOr();
+  if (position !== tokens.length) {
+    throw new Error(`unexpected ${tokens[position]}`);
+  }
+  return tree;
+};
+
+const satisfies = (node, allowedIds) => {
+  if (node.operator === "OR") {
+    return node.terms.some((term) => satisfies(term, allowedIds));
+  }
+  if (node.operator === "AND") {
+    return node.terms.every((term) => satisfies(term, allowedIds));
+  }
+  return allowedIds.has(node.id.toLowerCase());
+};
+
+// Returns whether the expression is satisfied by the allowed ids, with the
+// reason when it is not. SPDX ids match case-insensitively.
+export const checkLicense = (expression, allowedIds) => {
+  if (
+    typeof expression !== "string" ||
+    expression.trim() === "" ||
+    expression.trim().toUpperCase() === NO_LICENSE
+  ) {
+    return { allowed: false, detail: "no license declared" };
+  }
+  let tree;
+  try {
+    tree = parseExpression(expression);
+  } catch (error) {
+    return {
+      allowed: false,
+      detail: `not an SPDX expression (${error.message})`,
+    };
+  }
+  const allowed = new Set([...allowedIds].map((id) => id.toLowerCase()));
+  return satisfies(tree, allowed)
+    ? { allowed: true }
+    : { allowed: false, detail: "not on the allowlist" };
+};
+
+export const isLicenseAllowed = (expression, allowedIds) =>
+  checkLicense(expression, allowedIds).allowed;
+
+const isNonEmptyString = (value) =>
+  typeof value === "string" && value.trim() !== "";
+
+const isWrittenReason = (value) =>
+  typeof value === "string" && value.trim().length >= MIN_REASON_LENGTH;
+
+const exceptionKey = ({ artifact, package: name, license }) =>
+  `${artifact}\t${name}\t${license}`;
+
+const isArtifactId = (value) =>
+  typeof value === "string" && /^(go|npm:\S+)$/.test(value);
+
+export const validatePolicy = (policy) => {
+  if (!policy || typeof policy !== "object" || Array.isArray(policy)) {
+    return ["the policy must be a JSON object"];
+  }
+  const errors = [];
+  if (!Array.isArray(policy.allowed) || policy.allowed.length === 0) {
+    errors.push("policy.allowed must be a non-empty array");
+  }
+  const seenIds = new Set();
+  for (const [index, entry] of (policy.allowed ?? []).entries()) {
+    const id = entry?.id;
+    if (typeof id !== "string" || !/^[A-Za-z0-9.+-]+$/.test(id)) {
+      errors.push(`policy.allowed[${index}].id must be an SPDX license id`);
+      continue;
+    }
+    const key = id.toLowerCase();
+    if (key === NO_LICENSE.toLowerCase()) {
+      errors.push(
+        `policy.allowed must not list ${NO_LICENSE}; a package without a license needs a reasoned exception`,
+      );
+    }
+    if (seenIds.has(key)) {
+      errors.push(`policy.allowed has a duplicate id ${id}`);
+    }
+    seenIds.add(key);
+    const isCopyleft = COPYLEFT_PREFIXES.some((prefix) =>
+      key.startsWith(prefix.toLowerCase()),
+    );
+    if (isCopyleft && !CONDITIONAL_COPYLEFT.has(key)) {
+      errors.push(
+        `policy.allowed must not list the copyleft license ${id}; a dependency that forces it needs a reasoned exception`,
+      );
+    } else if (isCopyleft && !isWrittenReason(entry.condition)) {
+      errors.push(
+        `policy.allowed ${id} is weak copyleft and needs a written condition`,
+      );
+    }
+  }
+
+  for (const field of ["aggregation", "exceptions"]) {
+    if (!Array.isArray(policy[field])) {
+      errors.push(`policy.${field} must be an array`);
+    }
+  }
+  for (const [index, entry] of (policy.aggregation ?? []).entries()) {
+    for (const field of ["component", "license"]) {
+      if (!isNonEmptyString(entry?.[field])) {
+        errors.push(`policy.aggregation[${index}].${field} must be a string`);
+      }
+    }
+    if (!isWrittenReason(entry?.reason)) {
+      errors.push(
+        `policy.aggregation[${index}].reason must explain the aggregation in at least ${MIN_REASON_LENGTH} characters`,
+      );
+    }
+  }
+
+  const seenExceptions = new Set();
+  for (const [index, entry] of (policy.exceptions ?? []).entries()) {
+    if (!isArtifactId(entry?.artifact)) {
+      errors.push(
+        `policy.exceptions[${index}].artifact must name one artifact: go or npm:<workspace>`,
+      );
+    }
+    for (const field of ["package", "license"]) {
+      if (!isNonEmptyString(entry?.[field])) {
+        errors.push(`policy.exceptions[${index}].${field} must be a string`);
+      }
+    }
+    if (!isWrittenReason(entry?.reason)) {
+      errors.push(
+        `policy.exceptions[${index}].reason must explain the exception in at least ${MIN_REASON_LENGTH} characters`,
+      );
+    }
+    const key = exceptionKey(entry ?? {});
+    if (seenExceptions.has(key)) {
+      errors.push(`policy.exceptions[${index}] duplicates an earlier entry`);
+    }
+    seenExceptions.add(key);
+  }
+  return errors;
+};
+
+const assertInventory = (inventory) => {
+  if (!Array.isArray(inventory?.artifacts)) {
+    throw new UsageError("the inventory must have an artifacts array");
+  }
+  for (const artifact of inventory.artifacts) {
+    if (
+      !isNonEmptyString(artifact?.id) ||
+      !ECOSYSTEMS.includes(artifact.ecosystem) ||
+      !Array.isArray(artifact.packages) ||
+      !artifact.packages.every((pkg) => isNonEmptyString(pkg?.name))
+    ) {
+      throw new UsageError(
+        `inventory artifact ${JSON.stringify(artifact?.id)} needs an id, a known ecosystem and named packages`,
+      );
+    }
+  }
+};
+
+export const evaluateInventory = (inventory, policy) => {
+  assertInventory(inventory);
+  const policyErrors = validatePolicy(policy);
+  const allowedIds = (policy?.allowed ?? [])
+    .map((entry) => entry?.id)
+    .filter((id) => typeof id === "string");
+  const exceptions = Array.isArray(policy?.exceptions) ? policy.exceptions : [];
+  const usedExceptions = new Set();
+  const violations = [];
+  const excepted = [];
+
+  const artifacts = inventory.artifacts.map((artifact) => {
+    const results = artifact.packages.map((collected) => {
+      const pkg = {
+        ...collected,
+        license: isNonEmptyString(collected.license)
+          ? collected.license
+          : NO_LICENSE,
+      };
+      const verdict = checkLicense(pkg.license, allowedIds);
+      if (verdict.allowed) {
+        return { ...pkg, status: "allowed" };
+      }
+      const exception = exceptions.find(
+        (entry) =>
+          entry?.artifact === artifact.id &&
+          entry?.package === pkg.name &&
+          entry?.license === pkg.license,
+      );
+      if (exception) {
+        usedExceptions.add(exception);
+        const result = {
+          ...pkg,
+          status: "excepted",
+          reason: exception.reason,
+        };
+        excepted.push({ ...result, artifact: artifact.id });
+        return result;
+      }
+      const result = { ...pkg, status: "violation", detail: verdict.detail };
+      violations.push({ ...result, artifact: artifact.id });
+      return result;
+    });
+    return { ...artifact, results };
+  });
+
+  const staleExceptions = exceptions.filter(
+    (entry) => !usedExceptions.has(entry),
+  );
+  return {
+    ok:
+      policyErrors.length === 0 &&
+      violations.length === 0 &&
+      staleExceptions.length === 0,
+    artifacts,
+    violations,
+    excepted,
+    staleExceptions,
+    policyErrors,
+  };
+};
+
+// Parses `go-licenses report` CSV: library,license URL,license name.
+export const parseGoLicensesCsv = (text) =>
+  text.split(/\r?\n/).flatMap((line, index) => {
+    if (line.trim() === "") {
+      return [];
+    }
+    const first = line.indexOf(",");
+    const last = line.lastIndexOf(",");
+    if (first < 0 || first === last) {
+      throw new Error(
+        `go-licenses report line ${index + 1} is not "library,url,license": ${line}`,
+      );
+    }
+    return [
+      {
+        name: line.slice(0, first),
+        url: line.slice(first + 1, last),
+        license: line.slice(last + 1),
+      },
+    ];
+  });
+
+const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+const comparePackages = (a, b) =>
+  compareText(a.name, b.name) ||
+  compareText(a.version ?? "", b.version ?? "") ||
+  compareText(a.license ?? "", b.license ?? "");
+
+const asExpressionTerm = (license) =>
+  /\s/.test(license) ? `(${license})` : license;
+
+// Merges per-target go-licenses rows into one package per library. A
+// library with several license files ships under all of them, so its
+// licenses join with AND. Only the main module's root library is
+// first-party. go-licenses --ignore matches by string prefix, which would
+// also hide a sibling module such as <module>-extras or code under the
+// module that carries its own license file.
+export const goPackagesFromReports = (reports, mainModule) => {
+  const libraries = new Map();
+  const firstParty = new Set();
+  for (const { target, rows } of reports) {
+    for (const { name, license: reported, url } of rows) {
+      // go-licenses reports "Unknown" when it finds no license file.
+      const license = reported === "Unknown" ? NO_LICENSE : reported;
+      if (name === mainModule) {
+        firstParty.add(name);
+        continue;
+      }
+      const entry = libraries.get(name) ?? {
+        name,
+        licenses: new Set(),
+        url,
+        targets: [],
+      };
+      entry.licenses.add(license);
+      if (!entry.targets.includes(target)) {
+        entry.targets.push(target);
+      }
+      libraries.set(name, entry);
+    }
+  }
+  const packages = [...libraries.values()]
+    .map(({ name, licenses, url, targets }) => ({
+      name,
+      license: [...licenses]
+        .sort(compareText)
+        .map((license) =>
+          licenses.size > 1 ? asExpressionTerm(license) : license,
+        )
+        .join(" AND "),
+      url,
+      targets,
+    }))
+    .sort(comparePackages);
+  return { packages, firstParty: [...firstParty] };
+};
+
+const isInstalledNode = (node) =>
+  ["version", "path", "resolved"].some(
+    (field) => typeof node?.[field] === "string",
+  );
+
+// Flattens `npm ls --all --json --long` output into unique third-party
+// packages. npm prints an optional peer that is not installed as an empty
+// entry; anything with a version, path or resolved URL is installed, even
+// a file: dependency without a version. A workspace link is first-party
+// only at the paths npm prints for that workspace: its folder and its
+// node_modules link. An alias such as "x": "npm:y@1" is keyed by x, but the
+// package is y, so the name comes from the node and the alias is kept for
+// the report. `incomplete` lists packages whose required
+// dependencies never appear as children, which means npm printed a
+// truncated tree.
+export const npmPackagesFromTree = (tree, workspacePaths = new Map()) => {
+  const packages = new Map();
+  const firstParty = new Set();
+  const resolvedNames = new Set();
+  const unresolvedNames = new Set();
+  const required = new Map();
+  const printed = new Map();
+
+  const visit = (node) => {
+    for (const [edgeName, child] of Object.entries(node?.dependencies ?? {})) {
+      if (!isInstalledNode(child)) {
+        unresolvedNames.add(edgeName);
+        visit(child);
+        continue;
+      }
+      resolvedNames.add(edgeName);
+      const name = isNonEmptyString(child.name) ? child.name : edgeName;
+      const version = typeof child.version === "string" ? child.version : "";
+      const key = `${name}@${version || (child.path ?? child.resolved)}`;
+
+      const optional = new Set(Object.keys(child.optionalDependencies ?? {}));
+      const declared = required.get(key) ?? new Set();
+      for (const dependency of Object.keys(child._dependencies ?? {})) {
+        if (!optional.has(dependency)) {
+          declared.add(dependency);
+        }
+      }
+      required.set(key, declared);
+      const children = printed.get(key) ?? new Set();
+      for (const [childName, grandchild] of Object.entries(
+        child.dependencies ?? {},
+      )) {
+        if (isInstalledNode(grandchild)) {
+          children.add(childName);
+        }
+      }
+      printed.set(key, children);
+
+      const isWorkspaceLink =
+        workspacePaths.get(name)?.has(child.path) === true &&
+        (child.resolved === undefined ||
+          String(child.resolved).startsWith("file:"));
+      if (isWorkspaceLink) {
+        firstParty.add(key);
+      } else if (!packages.has(key)) {
+        packages.set(key, {
+          name,
+          version,
+          ...(name === edgeName ? {} : { alias: edgeName }),
+          license: isNonEmptyString(child.license) ? child.license : NO_LICENSE,
+        });
+      }
+      visit(child);
+    }
+  };
+  visit(tree);
+
+  return {
+    packages: [...packages.values()].sort(comparePackages),
+    firstParty: [...firstParty].sort(compareText),
+    unresolved: [...unresolvedNames]
+      .filter((name) => !resolvedNames.has(name))
+      .sort(compareText),
+    incomplete: [...required]
+      .flatMap(([key, declared]) => {
+        const missing = [...declared].filter(
+          (dependency) => !printed.get(key).has(dependency),
+        );
+        return missing.length > 0 ? [`${key} -> ${missing.join(", ")}`] : [];
+      })
+      .sort(compareText),
+  };
+};
+
+const run = async (file, args, options) => {
+  try {
+    return await execFileAsync(file, args, {
+      maxBuffer: 256 * 1024 * 1024,
+      ...options,
+    });
+  } catch (error) {
+    const output = [error.stderr, error.stdout]
+      .filter(Boolean)
+      .join("\n")
+      .trim();
+    const exit = error.code === undefined ? "" : ` (exit ${error.code})`;
+    throw new Error(
+      `${[file, ...args].join(" ")} failed${exit}${output ? `:\n${output.slice(-4000)}` : ""}`,
+      { cause: error },
+    );
+  }
+};
+
+const goModText = () => readFileSync(join(repoRoot, "go.mod"), "utf8");
+
+// Builds for the host with the exact toolchain go.mod pins, as
+// scripts/run-govulncheck.sh does, so a local GOTOOLCHAIN=local or a newer
+// host Go reports the same graph CI reports. GOTOOLCHAIN_OVERRIDE=1 keeps
+// the caller's GOTOOLCHAIN.
+const hostEnv = () => {
+  const env = { ...process.env };
+  delete env.GOOS;
+  delete env.GOARCH;
+  if (env.GOTOOLCHAIN_OVERRIDE === "1") {
+    return env;
+  }
+  const toolchain = goModText().match(/^toolchain\s+(\S+)/m)?.[1];
+  if (!toolchain) {
+    throw new Error("go.mod has no toolchain directive to pin");
+  }
+  return { ...env, GOTOOLCHAIN: toolchain };
+};
+
+const installGoLicenses = async () => {
+  const dir = join(
+    repoRoot,
+    ".cache",
+    "tools",
+    "go-licenses",
+    GO_LICENSES_COMMIT,
+    `${process.platform}_${process.arch}`,
+  );
+  const binary = join(
+    dir,
+    process.platform === "win32" ? "go-licenses.exe" : "go-licenses",
+  );
+  if (!existsSync(binary)) {
+    mkdirSync(dir, { recursive: true });
+    await run(
+      "go",
+      ["install", `${GO_LICENSES_MODULE}@${GO_LICENSES_COMMIT}`],
+      {
+        cwd: repoRoot,
+        env: { ...hostEnv(), GOBIN: dir },
+      },
+    );
+  }
+  return binary;
+};
+
+const goMainModule = () => {
+  const match = goModText().match(/^module\s+(\S+)/m);
+  if (!match) {
+    throw new Error("go.mod has no module line");
+  }
+  return match[1];
+};
+
+const withPathPrefix = (env, dir) => {
+  const key = Object.keys(env).find((name) => name.toUpperCase() === "PATH");
+  return {
+    ...env,
+    [key ?? "PATH"]: env[key] ? `${dir}${delimiter}${env[key]}` : dir,
+  };
+};
+
+const collectGo = async () => {
+  const binary = await installGoLicenses();
+  // go-licenses recognizes standard library packages by GOROOT, and its
+  // `go list` calls use the first go on PATH. Point both at the toolchain
+  // go.mod selects, so a toolchain switch cannot make every stdlib import
+  // look like a package without module info.
+  const goroot = (
+    await run("go", ["env", "GOROOT"], { cwd: repoRoot, env: hostEnv() })
+  ).stdout.trim();
+  const env = withPathPrefix(hostEnv(), join(goroot, "bin"));
+  const mainModule = goMainModule();
+  const reports = await Promise.all(
+    GO_TARGETS.map(async ({ goos, goarch }) => {
+      const { stdout } = await run(binary, ["report", ...GO_PACKAGES], {
+        cwd: repoRoot,
+        env: {
+          ...env,
+          GOROOT: goroot,
+          GOOS: goos,
+          GOARCH: goarch,
+          CGO_ENABLED: "0",
+          GOFLAGS: `-tags=${GO_BUILD_TAGS}`,
+        },
+      });
+      const rows = parseGoLicensesCsv(stdout);
+      if (rows.length === 0) {
+        throw new Error(
+          `go-licenses reported no libraries for ${goos}/${goarch}`,
+        );
+      }
+      return { target: `${goos}/${goarch}`, rows };
+    }),
+  );
+
+  return {
+    id: "go",
+    ecosystem: "go",
+    title: `Go binaries ${GO_PACKAGES.join(", ")}`,
+    targets: GO_TARGETS.map(({ goos, goarch }) => `${goos}/${goarch}`),
+    ...goPackagesFromReports(reports, mainModule),
+  };
+};
+
+const matchesWorkspacePattern = (location, pattern) => {
+  if (/[?[\]{}!]|\*\*/.test(pattern)) {
+    throw new Error(`unsupported workspace pattern ${pattern}`);
+  }
+  const parts = location.split("/");
+  const patternParts = pattern.replace(/\/+$/, "").split("/");
+  return (
+    parts.length === patternParts.length &&
+    patternParts.every((part, index) => part === "*" || part === parts[index])
+  );
+};
+
+const lockfileWorkspaces = () => {
+  const lock = JSON.parse(
+    readFileSync(join(repoRoot, "package-lock.json"), "utf8"),
+  );
+  const patterns = lock.packages?.[""]?.workspaces ?? [];
+  return Object.entries(lock.packages ?? {})
+    .filter(
+      ([location]) =>
+        location !== "" &&
+        patterns.some((pattern) => matchesWorkspacePattern(location, pattern)),
+    )
+    .map(([location, entry]) => ({
+      name: entry.name ?? location.split("/").pop(),
+      location,
+    }))
+    .sort((a, b) => compareText(a.name, b.name));
+};
+
+const npmInvocation = (args) =>
+  process.platform === "win32"
+    ? {
+        file: process.env.ComSpec ?? "cmd.exe",
+        args: ["/d", "/s", "/c", "npm", ...args],
+      }
+    : { file: "npm", args };
+
+// npm ls --json reports tree problems, such as an invalid lockfile entry,
+// as an error object on stdout.
+const npmLsProblem = (error) => {
+  try {
+    const { error: problem } = JSON.parse(error.cause?.stdout ?? "");
+    return problem?.summary ? `${problem.code}: ${problem.summary}` : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+// Older npm releases validate lockfile overrides differently, so name the
+// pinned npm when the one on PATH is not it.
+const npmVersionHint = async () => {
+  const pinned = readJson(
+    join(repoRoot, "package.json"),
+    "package.json",
+  ).packageManager;
+  const { file, args } = npmInvocation(["--version"]);
+  const actual = (await run(file, args, { cwd: repoRoot })).stdout.trim();
+  return pinned === `npm@${actual}`
+    ? ""
+    : ` The repository pins ${pinned} in package.json packageManager, and this run used npm@${actual}.`;
+};
+
+const collectNpm = async () => {
+  const workspaces = lockfileWorkspaces();
+  if (workspaces.length === 0) {
+    throw new Error("package-lock.json lists no workspaces");
+  }
+  const workspacePaths = new Map(
+    workspaces.map(({ name, location }) => [
+      name,
+      new Set([
+        resolve(repoRoot, location),
+        resolve(repoRoot, "node_modules", name),
+      ]),
+    ]),
+  );
+  return Promise.all(
+    workspaces.map(async ({ name: workspace }) => {
+      // Command-line flags outrank npmrc files and npm_config_* variables,
+      // so a depth or link setting there cannot shrink the tree.
+      const { file, args } = npmInvocation([
+        "ls",
+        "--all",
+        "--depth=Infinity",
+        "--link=false",
+        "--global=false",
+        "--omit=dev",
+        "--package-lock-only",
+        "--json",
+        "--long",
+        `--workspace=${workspace}`,
+      ]);
+      let stdout;
+      try {
+        ({ stdout } = await run(file, args, { cwd: repoRoot }));
+      } catch (error) {
+        const problem = npmLsProblem(error);
+        if (!problem) {
+          throw error;
+        }
+        throw new Error(
+          `npm ls --workspace=${workspace} reported ${problem}.${await npmVersionHint()}`,
+          { cause: error },
+        );
+      }
+      const { incomplete, ...flattened } = npmPackagesFromTree(
+        JSON.parse(stdout),
+        workspacePaths,
+      );
+      if (incomplete.length > 0) {
+        throw new Error(
+          `npm ls --workspace=${workspace} printed a truncated tree; required dependencies are missing under ${incomplete.slice(0, 5).join("; ")}`,
+        );
+      }
+      return {
+        id: `npm:${workspace}`,
+        ecosystem: "npm",
+        title: `npm workspace ${workspace}`,
+        ...flattened,
+      };
+    }),
+  );
+};
+
+const collectInventory = async () => {
+  const [go, npm] = await Promise.all([collectGo(), collectNpm()]);
+  return { artifacts: [go, ...npm] };
+};
+
+const label = ({ name, version, alias }) =>
+  `${version ? `${name}@${version}` : name}${alias ? ` (as ${alias})` : ""}`;
+
+const escapeCell = (value) =>
+  String(value ?? "")
+    .replaceAll("|", "\\|")
+    .replaceAll("\n", " ");
+
+const table = (header, rows) =>
+  [
+    `| ${header.join(" | ")} |`,
+    `| ${header.map(() => "---").join(" | ")} |`,
+    ...rows.map((row) => `| ${row.map(escapeCell).join(" | ")} |`),
+  ].join("\n");
+
+const artifactCounts = (artifact) => {
+  const count = (status) =>
+    artifact.results.filter((result) => result.status === status).length;
+  return {
+    packages: artifact.results.length,
+    excepted: count("excepted"),
+    violations: count("violation"),
+  };
+};
+
+const outcomeLine = (result) =>
+  `${result.violations.length} violations, ${result.staleExceptions.length} stale exceptions, ${result.policyErrors.length} policy errors`;
+
+export const renderReport = (result, { policyPath = DEFAULT_POLICY } = {}) => {
+  const lines = [
+    "# Dependency license report",
+    "",
+    `Policy: \`${relativeToRepo(policyPath)}\`. Go: \`${GO_LICENSES_MODULE}@${GO_LICENSES_VERSION}\` (\`${GO_LICENSES_COMMIT.slice(0, 7)}\`) \`report\` over ${GO_PACKAGES.map((pkg) => `\`${pkg}\``).join(", ")}. npm: \`npm ls --omit=dev --package-lock-only\` per workspace.`,
+    "",
+    `Result: **${result.ok ? "pass" : "fail"}**, ${outcomeLine(result)}.`,
+    "",
+    table(
+      [
+        "Artifact",
+        "Packages",
+        "Outside the allowlist",
+        "Excepted",
+        "Violations",
+      ],
+      result.artifacts.map((artifact) => {
+        const counts = artifactCounts(artifact);
+        return [
+          artifact.id,
+          counts.packages,
+          counts.excepted + counts.violations,
+          counts.excepted,
+          counts.violations,
+        ];
+      }),
+    ),
+  ];
+
+  const sections = [
+    [
+      "Violations",
+      result.violations.map((v) => [v.artifact, label(v), v.license, v.detail]),
+      ["Artifact", "Package", "License", "Problem"],
+    ],
+    [
+      "Stale exceptions",
+      result.staleExceptions.map((e) => [e.artifact, e.package, e.license]),
+      ["Artifact", "Package", "License"],
+    ],
+    ["Policy errors", result.policyErrors.map((error) => [error]), ["Error"]],
+    [
+      "Exceptions",
+      result.excepted.map((e) => [e.artifact, label(e), e.license, e.reason]),
+      ["Artifact", "Package", "License", "Reason"],
+    ],
+  ];
+  for (const [title, rows, header] of sections) {
+    if (rows.length > 0) {
+      lines.push("", `## ${title}`, "", table(header, rows));
+    }
+  }
+
+  lines.push("", "## Packages by license");
+  for (const artifact of result.artifacts) {
+    const byLicense = new Map();
+    for (const pkg of artifact.results) {
+      const key = pkg.license;
+      byLicense.set(key, [...(byLicense.get(key) ?? []), label(pkg)]);
+    }
+    const extra = [];
+    if (artifact.targets?.length) {
+      extra.push(`Targets: ${artifact.targets.join(", ")}.`);
+    }
+    if (artifact.firstParty?.length) {
+      extra.push(`First-party, skipped: ${artifact.firstParty.join(", ")}.`);
+    }
+    if (artifact.unresolved?.length) {
+      extra.push(
+        `Optional peers not installed: ${artifact.unresolved.join(", ")}.`,
+      );
+    }
+    lines.push("", `### ${artifact.id}`, "");
+    if (extra.length > 0) {
+      lines.push(extra.join(" "), "");
+    }
+    if (byLicense.size === 0) {
+      lines.push("No third-party packages.");
+    }
+    // A list, not a table: a Markdown formatter pads every table row to the
+    // widest cell, and one cell lists hundreds of packages.
+    for (const [license, pkgs] of [...byLicense].sort(
+      ([a, aPkgs], [b, bPkgs]) =>
+        bPkgs.length - aPkgs.length || compareText(a, b),
+    )) {
+      lines.push(
+        `- **${escapeCell(license)}** (${pkgs.length}): ${pkgs.join(", ")}`,
+      );
+    }
+  }
+  return `${lines.join("\n")}\n`;
+};
+
+const relativeToRepo = (path) =>
+  path.startsWith(`${repoRoot}/`) || path.startsWith(`${repoRoot}\\`)
+    ? path.slice(repoRoot.length + 1).replaceAll("\\", "/")
+    : path;
+
+const summaryLines = (result) => {
+  const lines = result.artifacts.map((artifact) => {
+    const counts = artifactCounts(artifact);
+    return `${artifact.id}: ${counts.packages} packages, ${counts.excepted} excepted, ${counts.violations} violations`;
+  });
+  for (const v of result.violations) {
+    lines.push(
+      `VIOLATION ${v.artifact} ${label(v)} (${v.license}): ${v.detail}`,
+    );
+  }
+  for (const e of result.staleExceptions) {
+    lines.push(
+      `STALE EXCEPTION ${e.artifact} ${e.package} (${e.license}): no package needs it; remove it from the policy`,
+    );
+  }
+  for (const error of result.policyErrors) {
+    lines.push(`POLICY ERROR ${error}`);
+  }
+  lines.push(
+    `License gate ${result.ok ? "passed" : "failed"}: ${outcomeLine(result)}.`,
+  );
+  return lines;
+};
+
+const parseArgs = (args) => {
+  const options = { policy: DEFAULT_POLICY };
+  const keys = {
+    "--policy": "policy",
+    "--inventory": "inventory",
+    "--write-inventory": "writeInventory",
+    "--report": "report",
+  };
+  for (const arg of args) {
+    if (arg === "--help" || arg === "-h") {
+      options.help = true;
+      continue;
+    }
+    const separator = arg.indexOf("=");
+    const key = keys[separator > 0 ? arg.slice(0, separator) : arg];
+    const value = separator > 0 ? arg.slice(separator + 1) : "";
+    if (!key || value === "") {
+      throw new UsageError(`unknown or incomplete argument: ${arg}`);
+    }
+    options[key] = resolve(value);
+  }
+  return options;
+};
+
+const readJson = (path, what) => {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new UsageError(`cannot read ${what} ${path}: ${error.message}`);
+  }
+};
+
+export const main = async (args = cliArgs()) => {
+  let options;
+  try {
+    options = parseArgs(args);
+  } catch (error) {
+    process.stderr.write(`${error.message}\n\n${HELP}`);
+    return 2;
+  }
+  if (options.help) {
+    process.stdout.write(HELP);
+    return 0;
+  }
+
+  try {
+    const policy = readJson(options.policy, "policy");
+    const inventory = options.inventory
+      ? readJson(options.inventory, "inventory")
+      : await collectInventory();
+    if (options.writeInventory) {
+      writeFileSync(
+        options.writeInventory,
+        `${JSON.stringify(inventory, null, 2)}\n`,
+      );
+    }
+    const result = evaluateInventory(inventory, policy);
+    if (options.report) {
+      writeFileSync(
+        options.report,
+        renderReport(result, { policyPath: options.policy }),
+      );
+    }
+    process.stdout.write(`${summaryLines(result).join("\n")}\n`);
+    return result.ok ? 0 : 1;
+  } catch (error) {
+    process.stderr.write(`License gate could not run: ${error.message}\n`);
+    return 2;
+  }
+};
+
+if (isMainModule(import.meta.url)) {
+  process.exitCode = await main();
+}

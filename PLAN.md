@@ -30,7 +30,6 @@ item's whole gate passes, delete its line here in the PR that lands it, and
 the tracker shows it checked. Split an item that cannot fit one session into
 lettered items in place. `[owner]` items wait on the list below.
 
-- [ ] **O1** License gate: CI fails on copyleft in shipped artifacts (#361).
 - [ ] **O2** Secret-scan gate on pushes and the public export (#362).
 - [ ] **S1** Two-way OpenAPI parity with a shrink-only allowlist (#363).
 - [ ] **S2** `GET /api/server-info` capability endpoint (#364).

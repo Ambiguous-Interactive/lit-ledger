@@ -30,6 +30,8 @@ import {
   GATE_ACTION_REF,
   GATE_JOB_ID,
   GATE_JOBS_INPUT,
+  LICENSE_CHECK_JOB_ID,
+  LICENSE_CHECK_STEPS,
   LINT_FRONTEND_JOB_ID,
   LIVE_REQUIRED_CHECK_JOB_ID,
   PLAN_DOC_CONSISTENCY_JOB_ID,
@@ -165,6 +167,11 @@ const baseWorkflow = () => ({
           run: "node --test scripts/check-plan-aws-lowcost.test.mjs",
         },
       ],
+    },
+    [LICENSE_CHECK_JOB_ID]: {
+      "timeout-minutes": 15,
+      "runs-on": "ubuntu-latest",
+      steps: LICENSE_CHECK_STEPS.map(({ name, line }) => ({ name, run: line })),
     },
     "test-frontend": {
       "timeout-minutes": 30,
@@ -307,6 +314,7 @@ const baseWorkflow = () => ({
         "test-backend-coverage",
         "lint-frontend",
         PLAN_DOC_CONSISTENCY_JOB_ID,
+        LICENSE_CHECK_JOB_ID,
         "test-frontend",
         "test-frontend-e2e",
         "frontend-assets",
@@ -947,6 +955,143 @@ test("frontend jobs must gate lint, typecheck, coverage, and e2e checks", () => 
       want,
       `${name} should fail with targeted diagnostic`,
     );
+  }
+});
+
+test("license check job must run the blocking license gate", () => {
+  const licenseStep = (workflow, name) =>
+    workflow.jobs[LICENSE_CHECK_JOB_ID].steps.find(
+      (step) => step.name === name,
+    );
+  const cases = [
+    ...LICENSE_CHECK_STEPS.map(({ name, line }) => ({
+      name: `missing ${name}`,
+      mutate: (workflow) => {
+        workflow.jobs[LICENSE_CHECK_JOB_ID].steps = workflow.jobs[
+          LICENSE_CHECK_JOB_ID
+        ].steps.filter((step) => step.name !== name);
+      },
+      want: [`jobs.${LICENSE_CHECK_JOB_ID} must run ${line}`],
+    })),
+    {
+      name: "missing job",
+      mutate: (workflow) => {
+        delete workflow.jobs[LICENSE_CHECK_JOB_ID];
+        workflow.jobs[GATE_JOB_ID].needs = workflow.jobs[
+          GATE_JOB_ID
+        ].needs.filter((id) => id !== LICENSE_CHECK_JOB_ID);
+      },
+      want: [`jobs.${LICENSE_CHECK_JOB_ID} must exist`],
+    },
+    {
+      name: "job-level continue-on-error",
+      mutate: (workflow) => {
+        workflow.jobs[LICENSE_CHECK_JOB_ID]["continue-on-error"] = true;
+      },
+      want: [`jobs.${LICENSE_CHECK_JOB_ID} must not set continue-on-error`],
+    },
+    {
+      name: "gate step continue-on-error",
+      mutate: (workflow) => {
+        licenseStep(workflow, "Check dependency licenses")[
+          "continue-on-error"
+        ] = true;
+      },
+      want: [
+        `jobs.${LICENSE_CHECK_JOB_ID} dependency license gate step must not set continue-on-error`,
+      ],
+    },
+    {
+      name: "gate step skipped with if",
+      mutate: (workflow) => {
+        licenseStep(workflow, "Check dependency licenses").if = "${{ false }}";
+      },
+      want: [
+        `jobs.${LICENSE_CHECK_JOB_ID} dependency license gate step must not set if`,
+      ],
+    },
+    ...["shell", "env", "working-directory"].map((key) => ({
+      name: `gate step sets ${key}`,
+      mutate: (workflow) => {
+        licenseStep(workflow, "Check dependency licenses")[key] =
+          key === "env" ? { npm_config_depth: "0" } : "web";
+      },
+      want: [
+        `jobs.${LICENSE_CHECK_JOB_ID} dependency license gate step must not set ${key}`,
+      ],
+    })),
+    ...["npm_config_link", "GOFLAGS", "CGO_ENABLED"].map((key) => ({
+      name: `job env sets ${key}`,
+      mutate: (workflow) => {
+        workflow.jobs[LICENSE_CHECK_JOB_ID].env = { [key]: "x", CI: "true" };
+      },
+      want: [
+        `jobs.${LICENSE_CHECK_JOB_ID} must not set ${key}; npm and Go settings change what the gate collects`,
+      ],
+    })),
+    {
+      name: "job default shell",
+      mutate: (workflow) => {
+        workflow.jobs[LICENSE_CHECK_JOB_ID].defaults = {
+          run: { shell: "true {0}" },
+        };
+      },
+      want: [
+        `jobs.${LICENSE_CHECK_JOB_ID} must not set defaults.run.shell; it would change how the license gate runs`,
+      ],
+    },
+    {
+      name: "workflow default shell",
+      mutate: (workflow) => {
+        workflow.defaults = { run: { shell: "true {0}" } };
+      },
+      want: [
+        "workflow must not set defaults.run.shell; it would change how the license gate runs",
+      ],
+    },
+    {
+      name: "workflow default working directory",
+      mutate: (workflow) => {
+        workflow.defaults = { run: { "working-directory": "web" } };
+      },
+      want: [
+        "workflow must not set defaults.run.working-directory; it would change how the license gate runs",
+      ],
+    },
+    {
+      name: "workflow env sets npm config",
+      mutate: (workflow) => {
+        workflow.env = { ...workflow.env, npm_config_depth: "0" };
+      },
+      want: [
+        "workflow env must not set npm_config_depth; npm and Go settings change what the license gate collects",
+      ],
+    },
+    {
+      name: "job skipped on pull requests",
+      mutate: (workflow) => {
+        workflow.jobs[LICENSE_CHECK_JOB_ID].if = "github.event_name == 'push'";
+      },
+      want: [
+        `jobs.${LICENSE_CHECK_JOB_ID} must not declare an if (normal jobs run on every triggering event)`,
+      ],
+    },
+    {
+      name: "gate step made advisory",
+      mutate: (workflow) => {
+        licenseStep(workflow, "Check dependency licenses").run =
+          "node scripts/check-licenses.mjs --report=license-report.md || true";
+      },
+      want: [
+        `jobs.${LICENSE_CHECK_JOB_ID} must run node scripts/check-licenses.mjs --report=license-report.md`,
+      ],
+    },
+  ];
+
+  for (const { name, mutate, want } of cases) {
+    const workflow = baseWorkflow();
+    mutate(workflow);
+    assert.deepEqual(checkCiWorkflowGuards(workflow), want, name);
   }
 });
 

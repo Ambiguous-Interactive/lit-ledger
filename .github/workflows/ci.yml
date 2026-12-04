@@ -757,6 +757,55 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
+  license-check:
+    name: License Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Fails when a shipped artifact depends on a package whose license
+    # scripts/license-policy.json does not allow. npm ls reads only
+    # package-lock.json, so this job needs no npm ci. The pinned npm matters:
+    # older npm releases reject the lockfile's overrides.
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+
+      - name: Set up project npm
+        uses: ./.github/actions/setup-npm
+
+      - name: Test license gate
+        run: node --test scripts/check-licenses.test.mjs
+
+      - name: Check dependency licenses
+        run: node scripts/check-licenses.mjs --report=license-report.md
+
+      - name: Publish license report summary
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          if [[ -f license-report.md ]]; then
+            cat license-report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload license report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: license-report-attempt-${{ github.run_attempt }}
+          path: license-report.md
+          retention-days: 14
+          if-no-files-found: warn
+
   supervisor-integration:
     name: Supervisor Compose Integration
     runs-on: ubuntu-latest
@@ -1010,6 +1059,7 @@ jobs:
       - dev-script-reliability
       - dev-script-reliability-windows
       - vulncheck-backend
+      - license-check
       - supervisor-integration
       - frontend-assets
       - build

@@ -83,6 +83,19 @@ export const LINT_FRONTEND_JOB_ID = "lint-frontend";
 export const TEST_FRONTEND_JOB_ID = "test-frontend";
 export const TEST_FRONTEND_E2E_JOB_ID = "test-frontend-e2e";
 export const PLAN_DOC_CONSISTENCY_JOB_ID = "plan-doc-consistency";
+export const LICENSE_CHECK_JOB_ID = "license-check";
+export const LICENSE_CHECK_STEPS = [
+  {
+    name: "Test license gate",
+    line: "node --test scripts/check-licenses.test.mjs",
+    label: "license gate tests",
+  },
+  {
+    name: "Check dependency licenses",
+    line: "node scripts/check-licenses.mjs --report=license-report.md",
+    label: "dependency license gate",
+  },
+];
 export const TEST_FRONTEND_E2E_DIAGNOSTICS_ACTION_REF =
   "actions/upload-artifact@v7";
 export const DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID =
@@ -494,6 +507,76 @@ const validatePlanDocConsistencyJob = (jobs, errors) => {
       label,
       message: `jobs.${PLAN_DOC_CONSISTENCY_JOB_ID} must run ${line}`,
     });
+  }
+};
+
+// The license gate keeps copyleft code out of shipped artifacts, so its
+// steps stay blocking and cannot be skipped.
+const LICENSE_CHECK_FORBIDDEN_ENV = /^(npm_config_|GO|CGO_)/i;
+
+const validateLicenseCheckJob = (workflow, errors) => {
+  // A default shell such as `true {0}` would turn every run step into a
+  // no-op that exits 0, so the job and the workflow keep the runner's shell.
+  for (const [scope, defaults] of [
+    ["workflow", workflow?.defaults],
+    [
+      `jobs.${LICENSE_CHECK_JOB_ID}`,
+      workflow?.jobs?.[LICENSE_CHECK_JOB_ID]?.defaults,
+    ],
+  ]) {
+    for (const key of ["shell", "working-directory"]) {
+      if (hasOwn(defaults?.run, key)) {
+        record(
+          errors,
+          `${scope} must not set defaults.run.${key}; it would change how the license gate runs`,
+        );
+      }
+    }
+  }
+  for (const key of Object.keys(workflow?.env ?? {})) {
+    if (LICENSE_CHECK_FORBIDDEN_ENV.test(key)) {
+      record(
+        errors,
+        `workflow env must not set ${key}; npm and Go settings change what the license gate collects`,
+      );
+    }
+  }
+  const job = workflow?.jobs?.[LICENSE_CHECK_JOB_ID];
+  if (!job || typeof job !== "object" || Array.isArray(job)) {
+    record(errors, `jobs.${LICENSE_CHECK_JOB_ID} must exist`);
+    return;
+  }
+  if (hasOwn(job, "continue-on-error")) {
+    record(
+      errors,
+      `jobs.${LICENSE_CHECK_JOB_ID} must not set continue-on-error`,
+    );
+  }
+  for (const key of Object.keys(job.env ?? {})) {
+    if (LICENSE_CHECK_FORBIDDEN_ENV.test(key)) {
+      record(
+        errors,
+        `jobs.${LICENSE_CHECK_JOB_ID} must not set ${key}; npm and Go settings change what the gate collects`,
+      );
+    }
+  }
+  for (const { name, line, label } of LICENSE_CHECK_STEPS) {
+    const index = requireStrictRunStep(job, errors, {
+      jobId: LICENSE_CHECK_JOB_ID,
+      name,
+      line,
+      label,
+      message: `jobs.${LICENSE_CHECK_JOB_ID} must run ${line}`,
+    });
+    const step = asArray(job.steps)[index];
+    for (const key of ["shell", "env", "working-directory"]) {
+      if (hasOwn(step, key)) {
+        record(
+          errors,
+          `jobs.${LICENSE_CHECK_JOB_ID} ${label} step must not set ${key}`,
+        );
+      }
+    }
   }
 };
 
@@ -1028,6 +1111,7 @@ export const checkCiWorkflowGuards = (workflow) => {
   validateShardInventories(jobs, errors);
   validateFrontendJobs(jobs, errors);
   validatePlanDocConsistencyJob(jobs, errors);
+  validateLicenseCheckJob(workflow, errors);
   validateWindowsDevReliabilityJob(jobs, errors);
   validateApiContractsJob(jobs, errors);
 
