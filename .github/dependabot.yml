@@ -29,7 +29,8 @@ updates:
           - "patch"
 
   # Root JavaScript/tooling dependencies
-  # One weekly bundled PR for all root npm updates.
+  # The first matching group wins. Keep Expo SDK compatibility changes
+  # together and leave a PR slot for the rest of the root workspace.
   - package-ecosystem: "npm"
     directory: "/"
     target-branch: "main"
@@ -39,7 +40,7 @@ updates:
       time: "02:00"
       timezone: "UTC"
     rebase-strategy: "auto"
-    open-pull-requests-limit: 1
+    open-pull-requests-limit: 2
     labels:
       - "dependencies"
       - "area-tooling"
@@ -48,6 +49,22 @@ updates:
       prefix: "chore(npm)"
       include: "scope"
     groups:
+      npm-root-expo-sdk:
+        patterns:
+          - "expo"
+          - "expo-*"
+          - "@expo/*"
+          - "react"
+          - "react-dom"
+          - "@types/react"
+          - "react-native"
+          - "react-native-*"
+          - "@react-native/*"
+          - "typescript"
+        update-types:
+          - "major"
+          - "minor"
+          - "patch"
       npm-root-all-updates:
         patterns:
           - "*"

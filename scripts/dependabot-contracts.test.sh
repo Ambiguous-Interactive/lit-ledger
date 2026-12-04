@@ -240,4 +240,65 @@ assert_no_prerelease_in_deps() {
 assert_no_prerelease_in_deps "$WEB_PACKAGE_JSON"
 assert_no_prerelease_in_deps "$ROOT_PACKAGE_JSON"
 
+if ! node --input-type=module - "$DEPENDABOT_CONFIG" <<'EOF'
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { matchesGlob } from "node:path/posix";
+import { parse } from "yaml";
+
+const { updates } = parse(readFileSync(process.argv[2], "utf8"));
+const root = updates.find(
+  (entry) => entry["package-ecosystem"] === "npm" && entry.directory === "/",
+);
+assert.ok(root, "root npm updater is required");
+const limit = root["open-pull-requests-limit"];
+assert.ok(
+  Number.isInteger(limit) && limit >= 2,
+  "a pending Expo SDK PR must leave room for unrelated npm updates",
+);
+
+const groups = Object.entries(root.groups);
+function matches(pattern, name) {
+  return pattern === "*" || matchesGlob(name, pattern);
+}
+function firstGroup(name, updateType) {
+  return groups.find(
+    ([, group]) =>
+      (group["applies-to"] ?? "version-updates") === "version-updates" &&
+      (group["update-types"]?.includes(updateType) ?? true) &&
+      group.patterns?.some((pattern) => matches(pattern, name)) &&
+      !group["exclude-patterns"]?.some((pattern) => matches(pattern, name)),
+  )?.[0];
+}
+
+const examplesByGroup = {
+  "npm-root-expo-sdk": [
+    "expo",
+    "expo-router",
+    "@expo/fingerprint",
+    "react",
+    "react-dom",
+    "@types/react",
+    "react-native",
+    "react-native-screens",
+    "typescript",
+  ],
+  "npm-root-all-updates": ["prettier", "vitest", "@babel/parser"],
+};
+for (const [group, names] of Object.entries(examplesByGroup)) {
+  for (const name of names) {
+    for (const type of ["major", "minor", "patch"]) {
+      assert.equal(firstGroup(name, type), group, `${name} ${type} must use ${group}`);
+    }
+  }
+}
+EOF
+then
+    contract_record_failure \
+        "Expo SDK updates must have a separate root npm PR group" \
+        "$DEPENDABOT_CONFIG" \
+        "expo-sdk-group" \
+        "group mobile dependencies first and leave a PR slot for unrelated npm updates"
+fi
+
 contract_finish

@@ -77,8 +77,10 @@
     "eslint-plugin-jsx-a11y@6.10.2": {
       "eslint": "^10.0.0"
     },
-    "@expo/fingerprint": {
-      "minimatch": "^11.0.9"
+    "expo": {
+      "@expo/fingerprint": {
+        "minimatch": "^11.0.9"
+      }
     }
   },
   "license": "MIT"

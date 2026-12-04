@@ -6,6 +6,7 @@
     "orientation": "portrait",
     "scheme": "litledger",
     "userInterfaceStyle": "automatic",
+    "platforms": ["ios", "android"],
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.wallstopstudios.litledger"

@@ -259,6 +259,11 @@ CI, release builds, and the devcontainer use Node.js 26 with npm 12.2.3.
 For a local checkout, install the npm version declared in `package.json`
 before running `npm ci`.
 
+To refresh compatible npm dependencies from a clean checkout, run
+`npm update --strict-peer-deps`, then `npm run guard:workspace-deps` and
+`npm audit`. Review the resulting root lockfile diff. With npm 12.2.3,
+the lockfile-only form can reject Tailwind's bundled registry dependency.
+
 To capture the same dependency-install diagnostics as frontend CI, run
 `bash scripts/npm-ci-with-diagnostics.sh` from the repository root. It writes
 `npm-ci-install.log` and `npm-ci-install-diagnostics.json`.
@@ -268,6 +273,13 @@ After a clean workspace install, run
 dependency check from CI. The check contacts Expo's SDK version service.
 Exit code 1 reports a dependency mismatch. Exit code 2 reports incomplete
 validation, including a network failure or fallback to Expo's bundled map.
+
+To bundle the iOS and Android apps, run this command from the repository root.
+Expo writes the Hermes bundles to `apps/mobile/dist`.
+
+```bash
+npm exec --workspace @lit-ledger/mobile -- expo export --max-workers 2 --platform all --output-dir dist
+```
 
 Put the Go toolchain specified in `go.mod` on your PATH so `go` and `gofmt`
 use the same version. Run `make lint-backend` to use the same package

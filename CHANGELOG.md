@@ -412,6 +412,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Exporting all Expo platforms bundles the iOS and Android apps together.
+
 - Settings updates Calibre backup status and history as scheduled or remote backups start and finish, including while an older history page is open.
   Saved Calibre backup configuration also refreshes across tabs.
   Deletion confirmations identify the history record being removed, and active backups recover from missed completion events.
