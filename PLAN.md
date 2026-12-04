@@ -34,27 +34,29 @@ lettered items in place. `[owner]` items wait on the list below.
 - [ ] **O2** Secret-scan gate on pushes and the public export (#362).
 - [ ] **S1** Two-way OpenAPI parity with a shrink-only allowlist (#363).
 - [ ] **S2** `GET /api/server-info` capability endpoint (#364).
-- [ ] **O3** Relicense to MIT-0; CONTRIBUTING (DCO), SECURITY, CoC (#365).
+- [ ] **O3** Relicense to MIT-0 (Ambiguous Interactive); DCO, SECURITY, CoC (#365).
 - [ ] **S3a** Boot on Postgres via `DB_DIALECT`/`DATABASE_URL`; measure gap (#366).
 - [ ] **M1** Mobile data layer, server compatibility check, `eas.json` (#367).
 - [ ] **S3b** Close the Postgres parity gap from S3a; split as needed (#368).
-- [ ] **O4** `[owner]` Permanent Go module path and bundle id (#369).
+- [ ] **O4** Module `github.com/Ambiguous-Interactive/lit-ledger`, id `io.litledger.app` (#369).
 - [ ] **O5** Untrack binaries; public export exclusion manifest (#370).
-- [ ] **S4** `[owner]` S3 storage provider; needs AWS SDK approval (#371).
+- [ ] **S4** S3 storage provider on the approved AWS SDK for Go v2 (#371).
 - [ ] **M2** Mobile library switcher, browse, and search (#372).
 - [ ] **O6** Build and verify the public export tree (#373).
 - [ ] **S6** Default native redirect for the official app (#374).
 - [ ] **M3** Mobile book detail; open in an external reader (#375).
-- [ ] **O7** `[owner]` Cutover to the public repo with a fresh commit (#376).
-- [ ] **C1** `[owner]` Bootstrap private `lit-ledger-cloud` (#377).
-- [ ] **C2** Terraform state bootstrap and low-cost main stack (#378).
+- [ ] **O7** Scripted zero-touch cutover to the public repo, fresh commit (#376).
+- [ ] **C1** Create and bootstrap private `lit-ledger-cloud` via the API (#377).
+- [ ] **C0** Own AWS OIDC deploy role, provisioned from signal-fish-cloud (#390).
+- [ ] **C2** Port signal-fish-cloud's CDK app to the low-cost stack (#378).
 - [ ] **M4** Mobile progress, status, and invite deep links (#379).
 - [ ] **C3** Zero-downtime deploy with automatic rollback (#380).
 - [ ] **S5** Production config guard, readiness, DB job leases (#381).
-- [ ] **C4** `[owner]` Go live at `library.litledger.io` (#382).
+- [ ] **C4** `[owner: nameservers]` Go live at `library.litledger.io` (#382).
 - [ ] **M5** Mobile settings, account deletion, server switching (#383).
 - [ ] **C5** Backups, restore drill, budgets, alarms (#384).
-- [ ] **M6** `[owner]` App store readiness and internal test tracks (#385).
+- [ ] **M6** `[owner: app record]` iOS: fastlane TestFlight and App Store (#385).
+- [ ] **M6b** `[owner: Play setup]` Android: Play internal-track builds (#391).
 - [ ] **C6** `litledger.io` docs and self-hosting site (#386).
 
 Deferred (`lane:defer`): push relay (#387), sign-in without an OIDC
@@ -62,17 +64,16 @@ provider (#388), multi-tenant hosting.
 
 ### Waiting on the owner
 
-- O4: pick the Go module path (`litledger.io/lit-ledger` vanity or
-  `github.com/ambiguous-interactive/lit-ledger`) and confirm bundle id
-  `io.litledger.app`; confirm the MIT-0 copyright holder for O3.
-- S4: approve the AWS SDK for Go v2 dependency.
-- O5: confirm provenance of `design-system/uploads/pasted-*.png` or approve
-  its replacement.
-- O7 and C1: rename this repo to `lit-ledger-archive`, then create public
-  `lit-ledger` and private `lit-ledger-cloud`.
-- C4: AWS account and budget owner, `litledger.io` DNS delegation to
-  Route53, and the OIDC identity provider choice.
-- M6: Apple Developer, Google Play, and EAS accounts.
+Zero-touch rule: agents automate every step through the agent GitHub token
+or GitHub Actions secrets. Only steps with no vendor API wait here.
+
+- C4: switch the `litledger.io` nameservers at Squarespace Domains to the
+  four Route53 servers C2 creates (posted on #382). Squarespace has no DNS API.
+- M6: create the App Store Connect app record for `io.litledger.app` once.
+  Apple's API cannot create apps. If the org App Store Connect key lacks App
+  Manager, add a stronger key as `ASC_API_KEY*` in `lit-ledger-cloud`.
+- M6b: create the Play Console app, accept its declarations, and store a
+  release service account as `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`.
 
 ## North Star
 
@@ -103,26 +104,26 @@ public media redistribution or app-store-hostile content sharing.
 
 ## Locked Decisions
 
-| Area                   | Decision                                                                                                                              |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Monorepo               | Public monorepo: backend, web, mobile apps, shared TypeScript packages, and docs. IaC and ops live in private `lit-ledger-cloud`.     |
-| License                | MIT-0 (MIT fallback). No GPL-family code linked into shipped artifacts; enforced by a CI license gate.                                |
-| Publication            | Public repo starts from a fresh single commit of a verified export; session logs stay private. See ADR 0011.                          |
-| Hosting                | Single tenant at `library.litledger.io` plus a `demo` library for app review; `litledger.io` serves docs. Multi-tenant is deferred.   |
-| App identity           | Official apps accept any server URL and check `GET /api/server-info`. Proposed bundle id `io.litledger.app`, pending the owner (O4).  |
-| Mobile framework       | Expo / React Native, located at `apps/mobile`.                                                                                        |
-| Shared API client      | Generate TypeScript clients from `docs/openapi.yaml` into `packages/api-client`.                                                      |
-| Shared domain types    | Add `packages/domain` for TypeScript roles, enums, DTO helpers, feature flags, and client-safe constants.                             |
-| Authentication         | OIDC account login with invite-based membership. Native/mobile auth uses authorization code with PKCE.                                |
-| Identity key           | Store OIDC issuer + subject as the stable identity. Email is mutable profile/contact metadata.                                        |
-| Sharing model          | Libraries are the root shareable resource. Collections are optional groupings inside libraries.                                       |
-| Access model           | Membership roles: instance admin, library admin, contributor, reader, revoked.                                                        |
-| Production DB          | Postgres on AWS RDS. SQLite can remain local/single-node only if parity tests stay green.                                             |
-| Production storage     | S3 for media and backups on AWS; local filesystem provider for development/self-hosted single-node mode.                              |
-| Production persistence | Production app runtime is disposable: no durable app state on host; durable records live in RDS and durable blobs/backups live in S3. |
-| Deployment             | AWS low-cost EC2 bootstrap in `us-west-1` with private RDS Postgres, S3, SSM, Route53, Caddy, and optional ECS/Fargate/ALB scale-up.  |
-| Upload safety          | Uploaded files must pass background validation/scanning before appearing anywhere user-visible.                                       |
-| Ereader interop        | OPDS for catalog/download; separate progress-sync/plugin APIs for reader integrations.                                                |
+| Area                   | Decision                                                                                                                                                     |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Monorepo               | Public monorepo: backend, web, mobile apps, shared TypeScript packages, and docs. IaC and ops live in private `lit-ledger-cloud`.                            |
+| License                | MIT-0 (MIT fallback). No GPL-family code linked into shipped artifacts; enforced by a CI license gate.                                                       |
+| Publication            | Public repo starts from a fresh single commit of a verified export; session logs stay private. See ADR 0011.                                                 |
+| Hosting                | Single tenant at `library.litledger.io` plus a `demo` library for app review; `litledger.io` serves docs. Multi-tenant is deferred.                          |
+| App identity           | Official apps accept any server URL and check `GET /api/server-info`. Bundle id `io.litledger.app`; Go module `github.com/Ambiguous-Interactive/lit-ledger`. |
+| Mobile framework       | Expo / React Native, located at `apps/mobile`.                                                                                                               |
+| Shared API client      | Generate TypeScript clients from `docs/openapi.yaml` into `packages/api-client`.                                                                             |
+| Shared domain types    | Add `packages/domain` for TypeScript roles, enums, DTO helpers, feature flags, and client-safe constants.                                                    |
+| Authentication         | OIDC account login with invite-based membership. Native/mobile auth uses authorization code with PKCE.                                                       |
+| Identity key           | Store OIDC issuer + subject as the stable identity. Email is mutable profile/contact metadata.                                                               |
+| Sharing model          | Libraries are the root shareable resource. Collections are optional groupings inside libraries.                                                              |
+| Access model           | Membership roles: instance admin, library admin, contributor, reader, revoked.                                                                               |
+| Production DB          | Postgres on AWS RDS. SQLite can remain local/single-node only if parity tests stay green.                                                                    |
+| Production storage     | S3 for media and backups on AWS; local filesystem provider for development/self-hosted single-node mode.                                                     |
+| Production persistence | Production app runtime is disposable: no durable app state on host; durable records live in RDS and durable blobs/backups live in S3.                        |
+| Deployment             | AWS low-cost EC2 bootstrap in `us-west-1` with private RDS Postgres, S3, SSM, Route53, Caddy, and optional ECS/Fargate/ALB scale-up.                         |
+| Upload safety          | Uploaded files must pass background validation/scanning before appearing anywhere user-visible.                                                              |
+| Ereader interop        | OPDS for catalog/download; separate progress-sync/plugin APIs for reader integrations.                                                                       |
 
 ## Phase Status
 
@@ -354,6 +355,9 @@ OPDS XML/feed validation, OPDS authorization, progress conflict/idempotency,
 and integration token scope/revocation tests.
 
 ## Phase 10: Right-Sized AWS Production Skeleton
+
+C1 moves this phase to `lit-ledger-cloud`; C2 implements it in AWS CDK by
+porting signal-fish-cloud's `infra/` app instead of Terraform (ADR 0011).
 
 ### Goal
 

@@ -51,6 +51,13 @@ changes.
      item is checked, and the next item is named.
    - Close the item's issue when its gate is met. Never close #360.
 
+**Zero-touch rule:** automate every step yourself, using the agent GitHub
+token (see [github-access-order](./.llm/skills/github-access-order.md)) or
+GitHub Actions secrets. That includes repo creation and renames, settings,
+rulesets, issue transfers, generated signing keys, and deploys. A manual step
+is allowed only where the vendor offers no API, and then it needs exact
+one-time instructions on the item's issue.
+
 When an item needs an owner decision or an owner-only action:
 
 - Add it to "Waiting on the owner" in PLAN.md and on #360.

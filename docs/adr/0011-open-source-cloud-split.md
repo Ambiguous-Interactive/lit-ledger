@@ -97,6 +97,53 @@ Two capabilities are deferred:
 | Cloud          | There is no infrastructure as code. `cmd/server/main.go` always opens SQLite. The S3 provider returns "not implemented".                                               |
 | Mobile         | `apps/mobile` is Expo 58 with server-URL entry and OIDC/PKCE sign-in only. There is no `eas.json`. The bundle id is `com.wallstopstudios.litledger`.                   |
 
+## Owner decisions and automation (2026-12-04)
+
+**Identifiers and license**
+
+- **Go module:** `github.com/Ambiguous-Interactive/lit-ledger`, with the
+  org's exact case.
+- **Bundle id:** `io.litledger.app`.
+- **License holder:** "Ambiguous Interactive", as in `signal-fish-server`.
+- **AWS SDK:** the AWS SDK for Go v2 is approved for the S3 provider.
+- **Design-system image:** the pasted image in `design-system/uploads/` came
+  from an owner Claude Design session, so it may be published.
+
+**Zero-touch rule**
+
+Agents automate every step with the agent GitHub token or Actions secrets,
+including repo creation, rename, archive, rulesets and issue transfer. A
+manual step is allowed only where no vendor API exists:
+
+- `litledger.io` uses Squarespace Domains nameservers, and Squarespace offers
+  no DNS API. The owner switches them to Route53 once.
+- Apple's API cannot create an App Store Connect app record.
+  [Apps API](https://developer.apple.com/documentation/appstoreconnectapi/apps)
+- A new Google Play app is created in Play Console before automated uploads.
+  [Expo Android submit](https://docs.expo.dev/submit/android-manual/)
+
+**Cloud repo and deploys**
+
+- **Deploys run only from `lit-ledger-cloud`.** That covers the server and
+  both app stores. Secrets never reach the public repo or fork PRs. The
+  public repo publishes signed GHCR images with `GITHUB_TOKEN` only.
+- **Infrastructure is AWS CDK in TypeScript,** ported from
+  `signal-fish-cloud`, not new Terraform. That repo already deploys the same
+  shape in this account:
+  - `us-west-1`
+  - Graviton EC2 and private RDS `db.t4g.micro`
+  - S3, no NAT
+  - Cognito and a Budget
+  - a GitHub OIDC deploy role
+- **Secret values can't be copied between repos,** so `lit-ledger-cloud`
+  gets its own OIDC role. A dispatchable workflow in `signal-fish-cloud`
+  creates it with that repo's existing credentials. No long-lived keys move.
+- **Identity:** a Cognito user pool with native email accounts and passkeys
+  is the OIDC issuer for the family instance. Invitations gate membership.
+- **App builds:** iOS and Android build on GitHub runners with
+  `expo prebuild` and fastlane, using the App Store Connect API key. No Expo
+  account is required.
+
 ## Consequences
 
 - PLAN.md's focus queue orders the work. Tracker #360 mirrors it.
