@@ -114,8 +114,22 @@ func setupTestDB(t *testing.T) *db.DB {
 	return services.OpenSQLiteTestFixture(t, "test.db")
 }
 
-// createTestCalibreDB creates a minimal Calibre metadata.db at dir and returns the directory path.
-func createTestCalibreDB(t *testing.T, dir string) string {
+// createTestCalibreDB creates a minimal Calibre metadata.db and applies any seed SQL.
+func createTestCalibreDB(t *testing.T, dir string, seedSQL ...string) string {
+	t.Helper()
+	buildTestCalibreDB(t, dir, func(tx *sql.Tx) {
+		t.Helper()
+		for _, statement := range seedSQL {
+			if _, err := tx.ExecContext(t.Context(), statement); err != nil {
+				t.Fatalf("seeding calibre data: %v", err)
+			}
+		}
+	})
+	return dir
+}
+
+// buildTestCalibreDB commits the schema and seed data together before the test opens the database.
+func buildTestCalibreDB(t *testing.T, dir string, seed func(*sql.Tx)) {
 	t.Helper()
 
 	dbPath := filepath.Join(dir, "metadata.db")
@@ -123,29 +137,30 @@ func createTestCalibreDB(t *testing.T, dir string) string {
 	if err != nil {
 		t.Fatalf("opening test calibre db: %v", err)
 	}
-	defer cdb.Close()
+	defer func() {
+		if err := cdb.Close(); err != nil {
+			t.Fatalf("closing test calibre db: %v", err)
+		}
+	}()
 
-	if _, err := cdb.Exec(calibreSchema); err != nil {
+	tx, err := cdb.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatalf("starting test calibre transaction: %v", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(t.Context(), calibreSchema); err != nil {
 		t.Fatalf("creating calibre schema: %v", err)
 	}
-
-	return dir
+	seed(tx)
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("committing test calibre fixture: %v", err)
+	}
 }
 
 // createTestCalibreDBWithBooks creates a Calibre metadata.db with seed books and authors.
 func createTestCalibreDBWithBooks(t *testing.T, dir string) string {
 	t.Helper()
-
-	dbPath := filepath.Join(dir, "metadata.db")
-	cdb, err := sql.Open(db.DriverName(), dbPath)
-	if err != nil {
-		t.Fatalf("opening test calibre db: %v", err)
-	}
-	defer cdb.Close()
-
-	if _, err := cdb.Exec(calibreSchema); err != nil {
-		t.Fatalf("creating calibre schema: %v", err)
-	}
 
 	seedSQL := `
 		INSERT INTO books (id, title, sort, timestamp, pubdate, series_index, author_sort, path, has_cover, last_modified)
@@ -170,11 +185,8 @@ func createTestCalibreDBWithBooks(t *testing.T, dir string) string {
 			(1, 1, 'A comprehensive guide to the Go programming language.'),
 			(2, 2, 'Best practices for the Java platform.');
 	`
-	if _, err := cdb.Exec(seedSQL); err != nil {
-		t.Fatalf("seeding calibre data: %v", err)
-	}
 
-	return dir
+	return createTestCalibreDB(t, dir, seedSQL)
 }
 
 // newSyncService creates a CalibreSyncService backed by the given test database.
@@ -777,44 +789,36 @@ func TestCalibreSyncService_ListLibraries(t *testing.T) {
 func createTestCalibreDBWithFormats(t *testing.T, dir string, books []seedBookWithFormats) string {
 	t.Helper()
 
-	dbPath := filepath.Join(dir, "metadata.db")
-	cdb, err := sql.Open(db.DriverName(), dbPath)
-	if err != nil {
-		t.Fatalf("opening test calibre db: %v", err)
-	}
-	defer cdb.Close()
-
-	if _, err := cdb.Exec(calibreSchema); err != nil {
-		t.Fatalf("creating calibre schema: %v", err)
-	}
-
-	for _, sb := range books {
-		if _, err := cdb.Exec(
-			`INSERT INTO books (id, title, sort, timestamp, pubdate, series_index, author_sort, path, has_cover, last_modified)
-			 VALUES (?, ?, '', '2020-01-01', '2020-01-01', 0.0, '', ?, 0, '2024-01-01')`,
-			sb.id, sb.title, sb.relPath,
-		); err != nil {
-			t.Fatalf("seed book %d: %v", sb.id, err)
-		}
-		bookDir := filepath.Join(dir, sb.relPath)
-		if err := os.MkdirAll(bookDir, 0o755); err != nil {
-			t.Fatalf("mkdir %s: %v", bookDir, err)
-		}
-		for _, fm := range sb.formats {
-			if _, err := cdb.Exec(
-				`INSERT INTO data (book, format, uncompressed_size, name) VALUES (?, ?, ?, ?)`,
-				sb.id, strings.ToUpper(fm.format), len(fm.content), fm.name,
+	buildTestCalibreDB(t, dir, func(tx *sql.Tx) {
+		t.Helper()
+		for _, sb := range books {
+			if _, err := tx.ExecContext(t.Context(),
+				`INSERT INTO books (id, title, sort, timestamp, pubdate, series_index, author_sort, path, has_cover, last_modified)
+				 VALUES (?, ?, '', '2020-01-01', '2020-01-01', 0.0, '', ?, 0, '2024-01-01')`,
+				sb.id, sb.title, sb.relPath,
 			); err != nil {
-				t.Fatalf("seed data %d/%s: %v", sb.id, fm.format, err)
+				t.Fatalf("seed book %d: %v", sb.id, err)
 			}
-			if !fm.skipFile {
-				abs := filepath.Join(bookDir, fm.name+"."+fm.format)
-				if err := os.WriteFile(abs, []byte(fm.content), 0o644); err != nil {
-					t.Fatalf("write %s: %v", abs, err)
+			bookDir := filepath.Join(dir, sb.relPath)
+			if err := os.MkdirAll(bookDir, 0o755); err != nil {
+				t.Fatalf("mkdir %s: %v", bookDir, err)
+			}
+			for _, fm := range sb.formats {
+				if _, err := tx.ExecContext(t.Context(),
+					`INSERT INTO data (book, format, uncompressed_size, name) VALUES (?, ?, ?, ?)`,
+					sb.id, strings.ToUpper(fm.format), len(fm.content), fm.name,
+				); err != nil {
+					t.Fatalf("seed data %d/%s: %v", sb.id, fm.format, err)
+				}
+				if !fm.skipFile {
+					abs := filepath.Join(bookDir, fm.name+"."+fm.format)
+					if err := os.WriteFile(abs, []byte(fm.content), 0o644); err != nil {
+						t.Fatalf("write %s: %v", abs, err)
+					}
 				}
 			}
 		}
-	}
+	})
 
 	return dir
 }
@@ -1643,17 +1647,6 @@ func TestSyncErrorWrapDoesNotDoubleAndIncludesLibraryLabel(t *testing.T) {
 func createTestCalibreDBWithEnrichment(t *testing.T, dir string) string {
 	t.Helper()
 
-	dbPath := filepath.Join(dir, "metadata.db")
-	cdb, err := sql.Open(db.DriverName(), dbPath)
-	if err != nil {
-		t.Fatalf("opening test calibre db: %v", err)
-	}
-	defer cdb.Close()
-
-	if _, err := cdb.Exec(calibreSchema); err != nil {
-		t.Fatalf("creating calibre schema: %v", err)
-	}
-
 	seed := `
 		INSERT INTO books (id, title, sort, timestamp, pubdate, series_index, author_sort, path, has_cover, last_modified)
 		VALUES
@@ -1694,10 +1687,7 @@ func createTestCalibreDBWithEnrichment(t *testing.T, dir string) string {
 		INSERT INTO comments (id, book, text) VALUES
 			(1000, 10, 'A long-form description from Calibre comments.');
 	`
-	if _, err := cdb.Exec(seed); err != nil {
-		t.Fatalf("seeding enrichment data: %v", err)
-	}
-	return dir
+	return createTestCalibreDB(t, dir, seed)
 }
 
 // TestCalibreSyncService_EnrichmentEndToEnd verifies Slice-B: a full sync
@@ -1903,15 +1893,6 @@ func TestCalibreSyncService_NoPublisherOrSeriesLeavesFKsNil(t *testing.T) {
 	ctx := context.Background()
 
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "metadata.db")
-	cdb, err := sql.Open(db.DriverName(), dbPath)
-	if err != nil {
-		t.Fatalf("opening test calibre db: %v", err)
-	}
-	if _, err := cdb.Exec(calibreSchema); err != nil {
-		cdb.Close()
-		t.Fatalf("creating calibre schema: %v", err)
-	}
 	seed := `
 		INSERT INTO books (id, title, sort, timestamp, pubdate, series_index, author_sort, path, has_cover, last_modified)
 		VALUES (20, 'No Publisher No Series', 'No Publisher No Series', '2021-01-01T00:00:00+00:00', '2021-01-01T00:00:00+00:00', 1.0, 'Solo, Han', 'Han Solo/No Publisher No Series (20)', 0, '2024-01-15T10:30:00+00:00');
@@ -1919,11 +1900,7 @@ func TestCalibreSyncService_NoPublisherOrSeriesLeavesFKsNil(t *testing.T) {
 		INSERT INTO authors (id, name, sort, link) VALUES (20, 'Han Solo', 'Solo, Han', '');
 		INSERT INTO books_authors_link (id, book, author) VALUES (200, 20, 20);
 	`
-	if _, err := cdb.Exec(seed); err != nil {
-		cdb.Close()
-		t.Fatalf("seeding no-publisher/series data: %v", err)
-	}
-	cdb.Close()
+	createTestCalibreDB(t, dir, seed)
 
 	lib, err := svc.AddLibrary(ctx, "No Publisher Library", dir)
 	if err != nil {
@@ -1971,15 +1948,6 @@ func TestCalibreSyncService_SeriesPositionZeroIsPersisted(t *testing.T) {
 	ctx := context.Background()
 
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "metadata.db")
-	cdb, err := sql.Open(db.DriverName(), dbPath)
-	if err != nil {
-		t.Fatalf("opening test calibre db: %v", err)
-	}
-	if _, err := cdb.Exec(calibreSchema); err != nil {
-		cdb.Close()
-		t.Fatalf("creating calibre schema: %v", err)
-	}
 	seed := `
 		INSERT INTO books (id, title, sort, timestamp, pubdate, series_index, author_sort, path, has_cover, last_modified)
 		VALUES (30, 'Prequel', 'Prequel', '2021-01-01T00:00:00+00:00', '2021-01-01T00:00:00+00:00', 0.0, 'Author, A.', 'A Author/Prequel (30)', 0, '2024-01-15T10:30:00+00:00');
@@ -1990,11 +1958,7 @@ func TestCalibreSyncService_SeriesPositionZeroIsPersisted(t *testing.T) {
 		INSERT INTO series (id, name, sort) VALUES (31, 'Prequel Series', 'Prequel Series');
 		INSERT INTO books_series_link (id, book, series) VALUES (301, 30, 31);
 	`
-	if _, err := cdb.Exec(seed); err != nil {
-		cdb.Close()
-		t.Fatalf("seeding prequel series data: %v", err)
-	}
-	cdb.Close()
+	createTestCalibreDB(t, dir, seed)
 
 	lib, err := svc.AddLibrary(ctx, "Prequel Library", dir)
 	if err != nil {
