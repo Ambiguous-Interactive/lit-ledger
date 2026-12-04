@@ -33,7 +33,7 @@ ENV CGO_ENABLED=0
 RUN go build -tags fts5 -ldflags="-s -w" -o /app/bin/lit-ledger ./cmd/server
 
 # Stage 3: Minimal runtime image
-FROM alpine:3.24
+FROM alpine:3.25
 
 # RUNTIME_GID is the explicit gid of the shared 'runtime' group used by both
 # this image and lit-ledger-supervisor. The supervisor sidecar chowns the

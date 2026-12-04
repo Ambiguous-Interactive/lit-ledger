@@ -114,7 +114,7 @@ services:
     restart: unless-stopped
 
   lit-ledger-dep-state-init:
-    image: alpine:3.24
+    image: alpine:3.25
     container_name: lit-ledger-dep-state-init
     command: ["/bin/sh", "/host-repo/scripts/dep-state-init.sh"]
     environment:
@@ -164,7 +164,7 @@ services:
       # Go-side defaults in internal/supervisor/dockerspecs.go; bumping
       # any of these is a deliberate operator action.
       SUPERVISOR_IMAGE_CALIBRE: ${SUPERVISOR_IMAGE_CALIBRE:-linuxserver/calibre:9.19.0}
-      SUPERVISOR_IMAGE_OLLAMA: ${SUPERVISOR_IMAGE_OLLAMA:-ollama/ollama:0.40.20}
+      SUPERVISOR_IMAGE_OLLAMA: ${SUPERVISOR_IMAGE_OLLAMA:-ollama/ollama:0.40.21}
       # Calibre persists on a repo-backed host bind so operators can inspect
       # the LinuxServer /config tree directly. Ollama defaults to a Docker
       # named volume so mutable model/runtime state stays out of git. The
@@ -268,7 +268,7 @@ services:
     # under the `llm` profile for backward compat with operators who pull
     # the model up manually; the auto-host path through the supervisor
     # uses container_name lit-ledger-ollama from docker/docker-compose.dependencies.yml.
-    image: ollama/ollama:0.40.20
+    image: ollama/ollama:0.40.21
     container_name: lit-ledger-ollama-standalone
     labels:
       managed-by: operator

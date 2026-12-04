@@ -336,6 +336,10 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Changed
 
+- Use Alpine 3.25 for the app and supervisor runtime images, Docker dependency-state initialization, and the development ownership-repair helper.
+
+- Update the supervised and standalone Ollama images to 0.40.21.
+
 - Update the web HTML sanitizer to DOMPurify 3.5.1 and the mobile workspace to Expo 58.1.1 and Expo Router 58.0.34.
 
 - Update Vite's React plugin to 6.3.1.

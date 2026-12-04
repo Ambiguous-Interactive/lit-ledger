@@ -2375,6 +2375,87 @@ test("PostgreSQL service contracts reject a blank DSN", () => {
   }
 });
 
+test("CI runs the checkout's supervisor Compose integration check", () => {
+  const { jobs } = parse(
+    readFileSync(
+      new URL("../.github/workflows/ci.yml", import.meta.url),
+      "utf8",
+    ),
+  );
+  const step = jobs["supervisor-integration"].steps.find(
+    (item) => item.name === "Run supervisor compose integration test",
+  );
+  assert.equal(step.run, "bash scripts/run-supervisor-compose-ci.sh");
+  assert.equal(step.env?.RUN_DOCKER_INTEGRATION, "1");
+  assert.equal(step.if, undefined);
+  assert.equal(step["continue-on-error"], undefined);
+});
+
+test("supervisor Compose check requires opt-in and a reachable Docker daemon", (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), "supervisor-ci-"));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const checkout = join(fixture, "checkout");
+  const alternate = join(fixture, "alternate");
+  const bin = join(fixture, "bin");
+  mkdirSync(bin);
+  for (const root of [checkout, alternate]) {
+    mkdirSync(join(root, "scripts"), { recursive: true });
+  }
+  copyFileSync(
+    fileURLToPath(new URL("./run-supervisor-compose-ci.sh", import.meta.url)),
+    join(checkout, "scripts", "run-supervisor-compose-ci.sh"),
+  );
+  writeFileSync(
+    join(bin, "docker"),
+    '#!/usr/bin/env bash\n[[ -f scripts/run-supervisor-compose-ci.sh ]] || exit 5\ncase "$1" in\n  compose) echo compose ;;\n  info) echo daemon; exit "$DAEMON_STATUS" ;;\n  *) exit 5 ;;\nesac\n',
+    { mode: 0o755 },
+  );
+  writeFileSync(
+    join(bin, "go"),
+    '#!/usr/bin/env bash\nprintf "integration=%s %s\\n" "$RUN_DOCKER_INTEGRATION" "$*"\n',
+    { mode: 0o755 },
+  );
+
+  for (const { optIn, daemonStatus, expectedStatus } of [
+    { optIn: undefined, daemonStatus: 0, expectedStatus: 1 },
+    { optIn: "true", daemonStatus: 0, expectedStatus: 1 },
+    { optIn: "1", daemonStatus: 1, expectedStatus: 1 },
+    { optIn: "1", daemonStatus: 0, expectedStatus: 0 },
+  ]) {
+    const env = {
+      ...process.env,
+      PATH: [bin, process.env.PATH].join(delimiter),
+      CDPATH: "../alternate",
+      DAEMON_STATUS: String(daemonStatus),
+    };
+    delete env.RUN_DOCKER_INTEGRATION;
+    if (optIn !== undefined) env.RUN_DOCKER_INTEGRATION = optIn;
+    const result = spawnSync("bash", ["scripts/run-supervisor-compose-ci.sh"], {
+      cwd: checkout,
+      env,
+      encoding: "utf8",
+    });
+    assert.equal(result.status, expectedStatus, result.error ?? result.stderr);
+    if (optIn !== "1") {
+      assert.equal(result.stdout, "");
+      assert.match(
+        result.stderr,
+        /RUN_DOCKER_INTEGRATION=1.*disposable Docker host and checkout/,
+      );
+      continue;
+    }
+    assert.match(result.stdout, /^compose\ndaemon\n/);
+    if (daemonStatus === 0) {
+      assert.match(
+        result.stdout,
+        /^integration=1 test -tags=docker_integration -timeout=10m -count=1 -run=\^TestSupervisorComposeSocket \.\/internal\/supervisor\/\.\.\.$/m,
+      );
+    } else {
+      assert.doesNotMatch(result.stdout, /^integration=/m);
+    }
+  }
+});
+
 test("required CI uploads keep artifacts from earlier attempts", () => {
   const { jobs } = parse(
     readFileSync(

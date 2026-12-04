@@ -76,7 +76,7 @@ RUN go build \
 # -----------------------------------------------------------------------------
 # Stage 2: minimal runtime image. Non-root by construction.
 # -----------------------------------------------------------------------------
-FROM alpine:3.24
+FROM alpine:3.25
 
 # DOCKER_GID is the gid of the host's docker daemon group. 999 is the
 # convention on Debian/Ubuntu/Alpine; override per host when needed:
@@ -129,7 +129,7 @@ COPY --from=builder /out/lit-ledger-supervisor /usr/local/bin/lit-ledger-supervi
 ENV SUPERVISOR_SOCKET_PATH=/run/lit-ledger/supervisor.sock \
     SUPERVISOR_NETWORK_NAME=lit-ledger-deps \
     SUPERVISOR_IMAGE_CALIBRE=linuxserver/calibre:9.19.0 \
-    SUPERVISOR_IMAGE_OLLAMA=ollama/ollama:0.40.20
+    SUPERVISOR_IMAGE_OLLAMA=ollama/ollama:0.40.21
 
 USER supervisor
 

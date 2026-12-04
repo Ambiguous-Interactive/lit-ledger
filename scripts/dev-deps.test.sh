@@ -100,7 +100,7 @@ cleanup_temp_repo_root() {
   if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     docker run --rm \
       -v "$temp_root:/target" \
-      alpine:3.24 \
+      alpine:3.25 \
       /bin/sh -c "chown -R $(id -u):$(id -g) /target" >/dev/null 2>&1 || true
     rm -rf "$temp_root" 2>/dev/null || true
   fi
