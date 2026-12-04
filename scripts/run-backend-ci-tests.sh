@@ -61,4 +61,16 @@ else
         exit "$status"
     fi
     jq -rc 'select(.Test == null and (.Action == "pass" or .Action == "skip")) | {Package, Action, Elapsed}' "$events"
+
+    echo 'Slowest passing top-level tests (elapsed seconds)'
+    jq -nrc '
+        reduce inputs as $event ([];
+            if $event.Action == "pass" and ($event.Test | type == "string")
+                and ($event.Test | contains("/") | not)
+                and ($event.Elapsed | type == "number")
+            then (. + [$event | {Package, Test, Elapsed}])
+                | sort_by(-.Elapsed, .Package, .Test)[:10]
+            else . end
+        ) | .[]
+    ' "$events"
 fi

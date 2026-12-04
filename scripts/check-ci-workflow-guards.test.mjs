@@ -2880,6 +2880,13 @@ if [[ "$2" == -json ]]; then
     printf '%s\\n' '{"Action":"pass","Package":"fixture","Elapsed":1.25}'
     printf '%s\\n' '{"Action":"pass","Package":"fixture","Test":"TestCase"}'
     printf '%s\\n' '{"Action":"skip","Package":"fixture/skip","Elapsed":0}'
+    printf '%s\\n' '{"Action":"pass","Package":"fixture","Test":"TestSkippedSibling/Nested","Elapsed":50}'
+    printf '%s\\n' '{"Action":"skip","Package":"fixture","Test":"TestSkipped","Elapsed":40}'
+    printf '%s\\n' '{"Action":"pass","Package":"fixture/other","Test":"TestSlow","Elapsed":20}'
+    printf '%s\\n' '{"Action":"pass","Package":"fixture","Test":"TestSlow","Elapsed":20}'
+    for speed in 1 2 3 4 5 6 7 8 9; do
+        printf '{"Action":"pass","Package":"fixture","Test":"Test%s","Elapsed":%s}\\n' "$speed" "$speed"
+    done
     if [[ "$BACKEND_FIXTURE_BAD_JSON" == 1 ]]; then
         printf '%s\\n' 'malformed JSON'
     fi
@@ -2890,35 +2897,32 @@ exit "$BACKEND_FIXTURE_STATUS"
 `,
     { mode: 0o755 },
   );
-  writeFileSync(
-    join(dir, "jq"),
-    String.raw`#!/usr/bin/env bash
+  const hasJq =
+    spawnSync("bash", ["-c", "command -v jq"], { cwd: repo }).status === 0;
+  if (!hasJq) {
+    t.diagnostic(
+      "jq is unavailable. The shim covers launcher behavior without verifying timing rankings.",
+    );
+    writeFileSync(
+      join(dir, "jq"),
+      String.raw`#!/usr/bin/env bash
 set -euo pipefail
-exec 3< "$3"
-IFS= read -r first <&3
-[[ "$first" == '{"Action":"output","Output":"diagnostic output\n"}' ]]
 case "$1" in
-    -rc)
-        [[ "$2" == 'select(.Test == null and (.Action == "pass" or .Action == "skip")) | {Package, Action, Elapsed}' ]]
-        printf '%s\n' '{"Package":"fixture","Action":"pass","Elapsed":1.25}' '{"Package":"fixture/skip","Action":"skip","Elapsed":0}'
-        ;;
-    -jr)
-        [[ "$2" == 'select(.Output) | .Output' ]]
-        printf '%s\n' 'diagnostic output'
-        ;;
-    *)
-        exit 1
-        ;;
+    -rc) printf '%s\n' '{"Package":"fixture","Action":"pass","Elapsed":1.25}' '{"Package":"fixture/skip","Action":"skip","Elapsed":0}' ;;
+    -nrc) : ;;
+    -jr) printf '%s\n' 'diagnostic output' ;;
+    *) exit 1 ;;
 esac
-while IFS= read -r event <&3; do
+while IFS= read -r event; do
     if [[ "$event" == 'malformed JSON' ]]; then
         printf '%s\n' 'fixture jq parse error' >&2
         exit 4
     fi
-done
+done < "$3"
 `,
-    { mode: 0o755 },
-  );
+      { mode: 0o755 },
+    );
+  }
   const cleanupShimDir = join(dir, "cleanup-failure");
   mkdirSync(cleanupShimDir);
   writeFileSync(
@@ -2992,10 +2996,27 @@ done
         /\{"Package":"fixture\/skip","Action":"skip","Elapsed":0\}/,
       );
       assert.doesNotMatch(result.stdout, /diagnostic output|TestCase/);
+      assert.match(result.stdout, /Slowest passing top-level tests/);
+      if (hasJq) {
+        const slowTests = result.stdout
+          .split(/\r?\n/)
+          .filter((line) => line.startsWith("{") && line.includes('"Test":'))
+          .map((line) => JSON.parse(line));
+        assert.deepEqual(slowTests, [
+          { Package: "fixture", Test: "TestSlow", Elapsed: 20 },
+          { Package: "fixture/other", Test: "TestSlow", Elapsed: 20 },
+          ...[9, 8, 7, 6, 5, 4, 3, 2].map((speed) => ({
+            Package: "fixture",
+            Test: `Test${speed}`,
+            Elapsed: speed,
+          })),
+        ]);
+      }
     } else {
       assert.match(result.stdout, /diagnostic output/);
+      assert.doesNotMatch(result.stdout, /Slowest passing top-level tests/);
     }
-    if (badJson) assert.match(result.stderr, /fixture jq parse error/);
+    if (badJson) assert.match(result.stderr, /parse error/i);
     if (cleanupFails) assert.match(result.stderr, /fixture cleanup error/);
     const eventFiles = readdirSync(dir).filter((name) =>
       name.startsWith("lit-ledger-go-test-events."),
