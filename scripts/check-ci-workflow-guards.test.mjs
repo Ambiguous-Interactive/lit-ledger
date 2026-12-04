@@ -2310,6 +2310,86 @@ test("CI starts independent checks immediately and shares one same-run frontend 
   );
 });
 
+test("CI builds and verifies frontend assets before uploading them", () => {
+  const { jobs } = parse(
+    readFileSync(
+      new URL("../.github/workflows/ci.yml", import.meta.url),
+      "utf8",
+    ),
+  );
+  const steps = jobs["frontend-assets"].steps;
+  const build = steps.find(
+    (step) => step.run === "bash scripts/build-frontend-assets.sh",
+  );
+  const upload = steps.find((step) =>
+    step.uses?.startsWith("actions/upload-artifact@"),
+  );
+  assert.ok(build, "frontend CI must use the checkout build command");
+  assert.ok(upload);
+  assert.equal(build.if, undefined);
+  assert.equal(build["continue-on-error"], undefined);
+  assert.ok(steps.indexOf(build) < steps.indexOf(upload));
+  assert.equal(upload.if, undefined);
+});
+
+function runFrontendAssetsBuildFixture(t, { installStatus, bundleExists }) {
+  const checkout = mkdtempSync(join(tmpdir(), "frontend-assets-"));
+  t.after(() => rmSync(checkout, { recursive: true, force: true }));
+  const scripts = join(checkout, "scripts");
+  const dist = join(checkout, "web", "dist");
+  const bin = join(checkout, "bin");
+  mkdirSync(scripts);
+  mkdirSync(dist, { recursive: true });
+  mkdirSync(bin);
+  for (const name of ["build-frontend-assets.sh", "verify-frontend-dist.py"]) {
+    copyFileSync(new URL(`./${name}`, import.meta.url), join(scripts, name));
+  }
+  writeFileSync(
+    join(scripts, "report-frontend-compiler.mjs"),
+    'console.log("compiler report");\n',
+  );
+  writeFileSync(
+    join(bin, "npm"),
+    `#!/usr/bin/env bash
+printf 'npm %s\n' "$*"
+if [[ $1 == ci ]]; then
+  exit "$FIXTURE_INSTALL_STATUS"
+fi
+`,
+    { mode: 0o755 },
+  );
+  writeFileSync(join(dist, "index.html"), '<script src="/bundle.js"></script>');
+  if (bundleExists) writeFileSync(join(dist, "bundle.js"), "// Prior build\n");
+
+  return spawnSync("bash", [join(scripts, "build-frontend-assets.sh")], {
+    cwd: bin,
+    env: {
+      ...process.env,
+      PATH: [bin, process.env.PATH].join(delimiter),
+      FIXTURE_INSTALL_STATUS: String(installStatus),
+    },
+    encoding: "utf8",
+  });
+}
+
+test("the frontend build command rejects a missing referenced asset", (t) => {
+  const result = runFrontendAssetsBuildFixture(t, {
+    installStatus: 0,
+    bundleExists: false,
+  });
+  assert.equal(result.status, 1, result.error ?? result.stderr);
+  assert.match(result.stderr, /Missing or empty frontend asset.*bundle\.js/);
+});
+
+test("the frontend build command stops after an install failure even with an existing artifact", (t) => {
+  const result = runFrontendAssetsBuildFixture(t, {
+    installStatus: 17,
+    bundleExists: true,
+  });
+  assert.equal(result.status, 17, result.error ?? result.stderr);
+  assert.equal(result.stdout.trim(), "npm ci");
+});
+
 test("release snapshots reuse Go objects across input hash changes", () => {
   const { jobs } = parse(
     readFileSync(

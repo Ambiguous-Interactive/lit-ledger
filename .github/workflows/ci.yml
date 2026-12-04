@@ -795,20 +795,8 @@ jobs:
       - name: Set up project npm
         uses: ./.github/actions/setup-npm
 
-      - name: Install dependencies and build shared packages
-        run: |
-          set -euo pipefail
-          npm ci
-          npm run build:packages
-
-      - name: Report frontend compiler configuration
-        run: node scripts/report-frontend-compiler.mjs
-
-      - name: Build frontend
-        run: npm run build --workspace web
-
-      - name: Verify frontend assets
-        run: python3 scripts/verify-frontend-dist.py web/dist
+      - name: Build and verify frontend assets
+        run: bash scripts/build-frontend-assets.sh
 
       - name: Upload frontend assets
         id: archive
