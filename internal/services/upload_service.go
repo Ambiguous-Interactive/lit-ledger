@@ -41,6 +41,7 @@ type UploadService struct {
 	validationWake chan struct{}
 	clamdSocket    string
 	scanWake       chan struct{}
+	coverWake      chan struct{}
 	coverWork      *semaphore.Weighted
 }
 
@@ -51,6 +52,7 @@ func NewUploadService(sessions *db.UploadSessionRepository, store *storage.Local
 	applyOptions(service, opts)
 	if store != nil {
 		service.validationWake = make(chan struct{}, 1)
+		service.coverWake = make(chan struct{}, 1)
 	}
 	return service
 }

@@ -129,8 +129,7 @@ func decodeEPUBCover(member *zip.File, expectedFormat string) image.Image {
 	return cover
 }
 
-// ReadOPDSEPUBCover serves a normalized raster from the same scoped copy as
-// the download. The EPUB remains the source of both the book and its cover.
+// ReadOPDSEPUBCover serves embedded or generated art for the same scoped copy as the download.
 func (s *UploadService) ReadOPDSEPUBCover(ctx context.Context, access db.OPDSAccess, id uuid.UUID) ([]byte, error) {
 	if err := s.coverWork.Acquire(ctx, 1); err != nil {
 		return nil, err
@@ -141,7 +140,13 @@ func (s *UploadService) ReadOPDSEPUBCover(ctx context.Context, access db.OPDSAcc
 		return nil, err
 	}
 	defer func() { _ = file.Close() }()
-	if media.CoverPath == "" || media.SizeBytes <= 0 || media.SizeBytes > db.MaxStagedUploadBytes {
+	if media.SizeBytes <= 0 || media.SizeBytes > db.MaxStagedUploadBytes {
+		return nil, db.ErrNotFound
+	}
+	if media.CoverPath == "" {
+		if media.GeneratedCoverSHA256 != "" {
+			return s.readGeneratedEPUBCover(ctx, id, media.GeneratedCoverSHA256)
+		}
 		return nil, db.ErrNotFound
 	}
 	reader := &epubArchiveReader{ctx: ctx, source: file, remaining: maxEPUBDirectoryRead}

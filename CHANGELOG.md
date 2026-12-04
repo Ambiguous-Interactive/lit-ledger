@@ -336,6 +336,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Changed
 
+- Generate OPDS covers in the background for published EPUBs with missing or unreadable embedded cover art. Uploaded EPUBs remain unchanged.
+
 - Use the libc version required by the SQLite driver to keep catalog access and backups on its supported dependency pairing.
 
 - Update the Calibre dependency image to 9.20.0 and the local observability image to Grafana OTel LGTM 0.42.0.

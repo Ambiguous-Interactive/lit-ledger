@@ -171,7 +171,7 @@ func (s *IdentityCleanupService) run(ctx context.Context) {
 			})
 		})
 		uploads.Go(func() {
-			s.runUploadWork(ctx, nil, s.interval, "EPUB cover indexing", func(ctx context.Context, _ bool) error {
+			s.runUploadWork(ctx, staging.coverWake, s.interval, "EPUB cover indexing", func(ctx context.Context, _ bool) error {
 				return staging.indexPendingEPUBCovers(ctx)
 			})
 		})

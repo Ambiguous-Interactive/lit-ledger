@@ -80,20 +80,21 @@ func (r *UploadSessionRepository) ListPublishedEPUBs(ctx context.Context, bookID
 
 // PublishedEPUBMedia carries the storage and catalog fields needed for download.
 type PublishedEPUBMedia struct {
-	StorageKey      string
-	SHA256          string
-	SizeBytes       int64
-	BookID          int64
-	LibraryID       int64
-	Title           string
-	KOReaderIndexed bool
-	CoverPath       string
+	StorageKey           string
+	SHA256               string
+	SizeBytes            int64
+	BookID               int64
+	LibraryID            int64
+	Title                string
+	KOReaderIndexed      bool
+	CoverPath            string
+	GeneratedCoverSHA256 string
 }
 
 const effectiveEPUBCoverPath = `COALESCE(NULLIF(a.epub_cover_path, ''), a.epub_extended_cover_path, '')`
 
 const publishedEPUBMediaQuery = `
-	SELECT a.storage_key, a.sha256, a.size_bytes, b.id, b.library_id, b.title, d.asset_id IS NOT NULL, ` + effectiveEPUBCoverPath + `
+	SELECT a.storage_key, a.sha256, a.size_bytes, b.id, b.library_id, b.title, d.asset_id IS NOT NULL, ` + effectiveEPUBCoverPath + `, ` + generatedEPUBCoverSHA256 + `
 	FROM storage_assets a
 	LEFT JOIN koreader_documents d ON d.asset_id = a.id AND d.library_id = a.library_id
 	JOIN editions e ON e.id = a.edition_id AND e.is_physical = 0 AND e.format = 'epub'
@@ -121,7 +122,7 @@ func (r *UploadSessionRepository) readPublishedEPUBMedia(ctx context.Context, qu
 	query = r.db.Dialect().RewritePlaceholders(query)
 	//#nosec G701 -- callers compose fixed SQL and bind the asset, user and credential IDs
 	err := r.db.Reader().QueryRowContext(ctx, query, args...).
-		Scan(&media.StorageKey, &media.SHA256, &media.SizeBytes, &media.BookID, &media.LibraryID, &media.Title, &media.KOReaderIndexed, &media.CoverPath)
+		Scan(&media.StorageKey, &media.SHA256, &media.SizeBytes, &media.BookID, &media.LibraryID, &media.Title, &media.KOReaderIndexed, &media.CoverPath, &media.GeneratedCoverSHA256)
 	return media, uploadSessionError(err)
 }
 

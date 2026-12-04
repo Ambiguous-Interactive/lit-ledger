@@ -3,6 +3,7 @@ package api_test
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/xml"
@@ -16,7 +17,9 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/wallstop/lit-ledger/internal/api"
@@ -43,7 +46,8 @@ func TestOPDSCoverFollowsPublishedCopyAccess(t *testing.T) {
 	seedBookAuthzMembership(t, database, library.ID, uploader.UserID, models.InvitationRoleContributor)
 	seedBookAuthzMembership(t, database, library.ID, reader.UserID, models.InvitationRoleReader)
 	seedBookAuthzMembership(t, database, other.ID, outsider.UserID, models.InvitationRoleReader)
-	book := seedBookAuthzBook(t, database, models.Book{Title: "EPUB with a cover", Source: "manual", LibraryID: library.ID})
+	const title = "The Paper Observatory"
+	book := seedBookAuthzBook(t, database, models.Book{Title: title, Source: "manual", LibraryID: library.ID})
 	const credentials = "/api/opds-credentials"
 	const coverRel = "http://opds-spec.org/image"
 	type credential struct{ ID, Username, Token string }
@@ -80,7 +84,7 @@ func TestOPDSCoverFollowsPublishedCopyAccess(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.FinishValidation(t.Context(), session.StorageKey, models.UploadEPUBMetadata{Title: "EPUB with a cover"}, ""); err != nil {
+		if err := repo.FinishValidation(t.Context(), session.StorageKey, models.UploadEPUBMetadata{Title: title}, ""); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := repo.StartScan(t.Context(), session.StorageKey, false); err != nil {
@@ -96,7 +100,8 @@ func TestOPDSCoverFollowsPublishedCopyAccess(t *testing.T) {
 		return asset.Data.ID
 	}
 	with := upload("ef07cd66-d323-4fdb-bdde-e0f47927da43", opdsCoverFixture(t, false))
-	without := upload("ef07cd66-d323-4fdb-bdde-e0f47927da44", privateIntakeEPUB(t))
+	coverlessEPUB := privateIntakeEPUB(t)
+	without := upload("ef07cd66-d323-4fdb-bdde-e0f47927da44", coverlessEPUB)
 	damagedEPUB := opdsCoverFixture(t, true)
 	damaged := upload("ef07cd66-d323-4fdb-bdde-e0f47927da45", damagedEPUB)
 	withGIF := upload("ef07cd66-d323-4fdb-bdde-e0f47927da46", opdsGIFCoverFixture(t))
@@ -119,7 +124,7 @@ func TestOPDSCoverFollowsPublishedCopyAccess(t *testing.T) {
 	if err := collections.AddBook(t.Context(), collectionID, book, nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/opds", "/opds?q=EPUB", fmt.Sprintf("/opds?collection=%d", collectionID)} {
+	for _, path := range []string{"/opds", "/opds?q=Observatory", fmt.Sprintf("/opds?collection=%d", collectionID)} {
 		feedResponse := doRequestRaw(t, e, http.MethodGet, path, "", "", read)
 		var parsed struct {
 			Entries []struct {
@@ -218,6 +223,61 @@ func TestOPDSCoverFollowsPublishedCopyAccess(t *testing.T) {
 	if got := doRequestRaw(t, e, http.MethodGet, "/opds/epubs/"+damaged, "", "", read); got.Code != http.StatusOK || got.Body.String() != damagedEPUB {
 		t.Fatalf("EPUB with a damaged cover could not be acquired unchanged, status = %d", got.Code)
 	}
+	generatedStore, err := storage.NewLocalProvider(mediaRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = generatedStore.Close() })
+	worker := services.NewIdentityCleanupService(db.NewOIDCAuthStateRepository(database), db.NewSessionRepository(database),
+		db.NewInvitationRepository(database), services.IdentityCleanupConfig{Interval: 100 * time.Millisecond}).
+		WithUploadStaging(services.NewUploadService(db.NewUploadSessionRepository(database), generatedStore))
+	if err := worker.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := worker.Stop(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	for asset, original := range map[string]string{without: coverlessEPUB, damaged: damagedEPUB} {
+		url := "/opds/epubs/" + asset + "/cover"
+		waitForCover := func() []byte {
+			t.Helper()
+			for deadline := time.Now().Add(5 * time.Second); ; {
+				generated := doRequestRaw(t, e, http.MethodGet, url, "", "", read)
+				if generated.Code != http.StatusNotFound || time.Now().After(deadline) {
+					if _, err := jpeg.Decode(bytes.NewReader(generated.Body.Bytes())); generated.Code != http.StatusOK || err != nil {
+						t.Fatalf("generated EPUB cover for %s = %d, JPEG error %v", asset, generated.Code, err)
+					}
+					return generated.Body.Bytes()
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+		}
+		art := waitForCover()
+		if got := doRequestRaw(t, e, http.MethodGet, url, "", "", unrelated); got.Code != http.StatusNotFound {
+			t.Fatalf("unrelated reader received generated cover status %d", got.Code)
+		}
+		if got := doRequestRaw(t, e, http.MethodGet, "/opds/epubs/"+asset, "", "", read); got.Code != http.StatusOK || got.Body.String() != original {
+			t.Fatalf("EPUB changed after generating its cover, status = %d", got.Code)
+		}
+		if asset == without {
+			if err := generatedStore.WriteGeneratedEPUBCover(t.Context(), uuid.MustParse(asset), bytes.NewReader(art[:len(art)/2])); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := generatedStore.RemoveGeneratedEPUBCover(t.Context(), uuid.MustParse(asset)); err != nil {
+			t.Fatal(err)
+		}
+		if bad := doRequestRaw(t, e, http.MethodGet, url, "", "", read); bad.Code != http.StatusNotFound {
+			t.Fatalf("missing or corrupted generated cover returned %d", bad.Code)
+		}
+		if restored := waitForCover(); !bytes.Equal(art, restored) {
+			t.Fatal("regenerated cover differs from the original art")
+		}
+	}
+	if feed := doRequestRaw(t, e, http.MethodGet, "/opds", "", "", read); !strings.Contains(feed.Body.String(), "/opds/epubs/"+without+"/cover") {
+		t.Fatalf("OPDS feed omitted the generated cover: %s", feed.Body)
+	}
 	_, remaining := issue(library.ID, reader.Token)
 	hash, err := models.HashOPDSCredential(device.Token)
 	if err != nil {
@@ -272,6 +332,25 @@ func TestOPDSCoverFollowsPublishedCopyAccess(t *testing.T) {
 	}
 	if hidden := doRequestRaw(t, e, http.MethodGet, cover, "", "", adminRead); hidden.Code != http.StatusNotFound {
 		t.Fatalf("detached copy returned cover status %d", hidden.Code)
+	}
+	if detached := doRequestWithHeaders(t, e, http.MethodDelete, "/api/book-epub-assets?assetId="+without, "", bearer(uploader.Token)); detached.Code != http.StatusNoContent {
+		t.Fatalf("detach copy with generated art = %d: %s", detached.Code, detached.Body)
+	}
+	if hidden := doRequestRaw(t, e, http.MethodGet, "/opds/epubs/"+without+"/cover", "", "", adminRead); hidden.Code != http.StatusNotFound {
+		t.Fatalf("detached copy returned generated cover status %d", hidden.Code)
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		file, _, err := generatedStore.OpenGeneratedEPUBCover(t.Context(), uuid.MustParse(without))
+		if errors.Is(err, storage.ErrNotFound) {
+			break
+		}
+		if file != nil {
+			_ = file.Close()
+		}
+		if err != nil || time.Now().After(deadline) {
+			t.Fatalf("waiting for generated cover cleanup: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

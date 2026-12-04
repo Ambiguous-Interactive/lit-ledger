@@ -310,6 +310,16 @@ func TestOPDSRepositoryContract(t *testing.T) {
 		if items, total, err := credentials.ListForUser(ctx, owner, 20, 0); err != nil || total != 0 || len(items) != 0 {
 			t.Fatalf("deactivation left credentials behind: %+v, %d, %v", items, total, err)
 		}
+		// An older cleanup worker can remove the source row without knowing about derived covers.
+		orphan := copies[otherTitle]
+		remove := database.Dialect().RewritePlaceholders(`DELETE FROM storage_assets WHERE id = ?`)
+		//#nosec G701 -- fixed fixture SQL with a bound asset ID
+		if _, err := database.Writer().ExecContext(ctx, remove, orphan); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := uploads.OrphanedGeneratedEPUBCoverIDs(ctx, ""); err != nil || !slices.Contains(got, orphan) {
+			t.Fatalf("older cleanup lost the generated cover's ownership record: %v, %v", got, err)
+		}
 	})
 }
 
@@ -377,4 +387,29 @@ func testLegacyOPDSCoverQueue(t *testing.T, uploads *UploadSessionRepository, ac
 		t.Fatal(err)
 	}
 	assertPending()
+	media, err = uploads.ReserveGeneratedEPUBCover(ctx, coverless)
+	if err != nil || media.Title == "" {
+		t.Fatalf("reserving generated cover returned %+v: %v", media, err)
+	}
+	if _, err := uploads.ReserveGeneratedEPUBCover(ctx, covered); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("embedded cover available for generation: %v", err)
+	}
+	stale = media
+	stale.SHA256 = strings.Repeat("f", 64)
+	coverSHA256 := strings.Repeat("a", 64)
+	if err := uploads.FinishGeneratedEPUBCover(ctx, coverless, stale, coverSHA256); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := uploads.GetOPDSPublishedEPUBMedia(ctx, coverless, access); err != nil || got.GeneratedCoverSHA256 != "" {
+		t.Fatalf("an outdated hash exposed generated cover: %+v, %v", got, err)
+	}
+	if err := uploads.FinishGeneratedEPUBCover(ctx, coverless, media, coverSHA256); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := uploads.GetOPDSPublishedEPUBMedia(ctx, coverless, access); err != nil || got.GeneratedCoverSHA256 != coverSHA256 {
+		t.Fatalf("finished generated cover absent: %+v, %v", got, err)
+	}
+	if got, err := uploads.PendingGeneratedEPUBCoverIDs(ctx, ""); err != nil || slices.Contains(got, coverless) {
+		t.Fatalf("finished generated cover remains queued: %v, %v", got, err)
+	}
 }

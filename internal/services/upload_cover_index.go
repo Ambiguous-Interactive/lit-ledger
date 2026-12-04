@@ -10,7 +10,18 @@ import (
 )
 
 func (s *UploadService) indexPendingEPUBCovers(ctx context.Context) error {
-	return processUploadQueue(ctx, s.sessions.PendingEPUBCoverIDs, s.indexPublishedEPUBCover)
+	return errors.Join(
+		processUploadQueue(ctx, s.sessions.PendingEPUBCoverIDs, s.indexPublishedEPUBCover),
+		processUploadQueue(ctx, s.sessions.PendingGeneratedEPUBCoverIDs, s.generateEPUBCover),
+		processUploadQueue(ctx, s.sessions.OrphanedGeneratedEPUBCoverIDs, s.cleanupGeneratedEPUBCover),
+	)
+}
+
+func (s *UploadService) wakeEPUBCovers() {
+	select {
+	case s.coverWake <- struct{}{}:
+	default:
+	}
 }
 
 func (s *UploadService) indexPublishedEPUBCover(ctx context.Context, id string) (err error) {

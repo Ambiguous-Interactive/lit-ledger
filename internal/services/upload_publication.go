@@ -51,6 +51,9 @@ func (s *UploadService) PublishEPUB(ctx context.Context, principal *AuthPrincipa
 	if err != nil {
 		return nil, err
 	}
+	if prepared.CoverPaths == (db.EPUBCoverPaths{}) {
+		s.wakeEPUBCovers()
+	}
 	s.publishEPUBCatalogChange(ctx)
 	return asset, nil
 }
@@ -126,6 +129,7 @@ func (s *UploadService) RemovePublishedEPUB(ctx context.Context, principal *Auth
 	if err := s.sessions.RemovePublishedEPUB(ctx, id.String(), principal.User.ID, principal.Session.ID); err != nil {
 		return err
 	}
+	s.wakeEPUBCovers()
 	s.publishEPUBCatalogChange(ctx)
 	return nil
 }

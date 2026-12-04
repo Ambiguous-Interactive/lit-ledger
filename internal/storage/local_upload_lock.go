@@ -31,6 +31,10 @@ func (p *LocalProvider) TryLockUploadStage(ctx context.Context, key string) (fun
 	if _, err := uploadStageDirectory(key); err != nil {
 		return nil, err
 	}
+	return p.tryLockUploadObject(ctx, key)
+}
+
+func (p *LocalProvider) tryLockUploadObject(ctx context.Context, key string) (func() error, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

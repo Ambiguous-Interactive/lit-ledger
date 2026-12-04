@@ -137,8 +137,6 @@ S3 storage.
 
 ### Implementation
 
-- [ ] Extend background upload processing to generate covers for EPUBs with
-      no usable embedded cover.
 - [ ] Implement the S3 provider for AWS. `internal/storage` already defines the
       `Provider` boundary, the optional `MultipartProvider` / `PresignProvider`
       capabilities, the `STORAGE_*` environment contract, and the local

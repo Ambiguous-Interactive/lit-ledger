@@ -17,7 +17,9 @@ const epubCoverPathAssignment = `epub_cover_path = ?, epub_extended_cover_path =
 // A NULL extended path leaves previously checked copies eligible for the new
 // decoders without resetting state written by older binaries.
 // Resolve the book through the known edition to avoid scanning its library per copy.
-const pendingEPUBCover = `epub_extended_cover_path IS NULL AND epub_cover_path = '' AND published_at IS NOT NULL
+const pendingEPUBCover = `epub_extended_cover_path IS NULL AND ` + coverlessPublishedEPUB
+
+const coverlessPublishedEPUB = `epub_cover_path = '' AND published_at IS NOT NULL
 	AND edition_id IS NOT NULL AND library_id IS NOT NULL
 	AND provider = 'local' AND format = 'epub' AND scan_status = 'clean'
 	AND library_id = (

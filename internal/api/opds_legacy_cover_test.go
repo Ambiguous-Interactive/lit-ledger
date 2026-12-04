@@ -142,18 +142,17 @@ func TestOPDSRepairsLegacyEPUBCoversOnStartup(t *testing.T) {
 		return ids
 	}
 	stop := start()
-	waitFor("link the legacy cover in the OPDS feed", func() bool {
+	waitFor("link the embedded and generated legacy covers in the OPDS feed", func() bool {
 		code, feed := get("/opds", read)
-		return code == http.StatusOK && strings.Contains(feed, coverURL(covered))
+		return code == http.StatusOK && strings.Contains(feed, coverURL(covered)) && strings.Contains(feed, coverURL(coverless))
 	})
 	waitFor("record the coverless result and leave both unavailable copies pending", func() bool {
 		ids := pending()
 		return len(ids) == 2 && slices.Contains(ids, missing) && slices.Contains(ids, changed)
 	})
 	stop()
-	if code, feed := get("/opds", read); code != http.StatusOK || strings.Contains(feed, coverURL(coverless)) ||
-		strings.Contains(feed, coverURL(missing)) || strings.Contains(feed, coverURL(changed)) {
-		t.Fatalf("OPDS linked a cover for an unchecked or coverless copy: HTTP %d", code)
+	if code, feed := get("/opds", read); code != http.StatusOK || strings.Contains(feed, coverURL(missing)) || strings.Contains(feed, coverURL(changed)) {
+		t.Fatalf("OPDS linked a cover for an unavailable or changed copy: HTTP %d", code)
 	}
 	if code, feed := get("/opds", unrelated); code != http.StatusOK || strings.Contains(feed, coverURL(covered)) {
 		t.Fatalf("other library feed could see the legacy cover: HTTP %d", code)
@@ -165,6 +164,10 @@ func TestOPDSRepairsLegacyEPUBCoversOnStartup(t *testing.T) {
 	img, err := jpeg.Decode(strings.NewReader(cover))
 	if code != http.StatusOK || err != nil || img.Bounds().Dx() != 16 || img.Bounds().Dy() != 24 {
 		t.Fatalf("legacy cover GET = %d, decode error %v", code, err)
+	}
+	code, cover = get(coverURL(coverless), read)
+	if _, err := jpeg.Decode(strings.NewReader(cover)); code != http.StatusOK || err != nil {
+		t.Fatalf("generated legacy cover GET = %d, decode error %v", code, err)
 	}
 	if err := os.Rename(object(missing)+".unavailable", object(missing)); err != nil {
 		t.Fatal(err)
