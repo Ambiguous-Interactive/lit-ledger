@@ -39,8 +39,11 @@ func expectedSQLiteMigrationCount(t *testing.T) int {
 // newTestDB is a test helper that creates a fresh SQLite database for testing.
 func newTestDB(t *testing.T) *DB {
 	t.Helper()
+	return openTestDB(t, filepath.Join(t.TempDir(), "migrate-test.db"))
+}
 
-	dbPath := filepath.Join(t.TempDir(), "migrate-test.db")
+func openTestDB(t *testing.T, dbPath string) *DB {
+	t.Helper()
 	database, err := NewDB(dbPath, 1)
 	if err != nil {
 		t.Fatalf("NewDB() returned unexpected error: %v", err)

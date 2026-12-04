@@ -44,9 +44,9 @@ services:
     restart: "no"
 
   calibre:
-    # linuxserver/calibre 9.19.0 — keep in lockstep with
+    # linuxserver/calibre 9.20.0 — keep in lockstep with
     # SUPERVISOR_IMAGE_CALIBRE default in internal/supervisor/dockerspecs.go.
-    image: linuxserver/calibre:9.19.0
+    image: linuxserver/calibre:9.20.0
     container_name: lit-ledger-calibre
     # Labels mirror those produced by the supervisor in
     # internal/supervisor/dockerspecs.go so a manually-launched container

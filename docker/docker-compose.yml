@@ -163,7 +163,7 @@ services:
       # Image-tag overrides. Defaults match Dockerfile.supervisor / the
       # Go-side defaults in internal/supervisor/dockerspecs.go; bumping
       # any of these is a deliberate operator action.
-      SUPERVISOR_IMAGE_CALIBRE: ${SUPERVISOR_IMAGE_CALIBRE:-linuxserver/calibre:9.19.0}
+      SUPERVISOR_IMAGE_CALIBRE: ${SUPERVISOR_IMAGE_CALIBRE:-linuxserver/calibre:9.20.0}
       SUPERVISOR_IMAGE_OLLAMA: ${SUPERVISOR_IMAGE_OLLAMA:-ollama/ollama:0.40.21}
       # Calibre persists on a repo-backed host bind so operators can inspect
       # the LinuxServer /config tree directly. Ollama defaults to a Docker
@@ -196,7 +196,7 @@ services:
     # lit-ledger-otel`, scale it to 0, or set LIT_LEDGER_OTEL_BUNDLED=false
     # on the lit-ledger service and point OTEL_EXPORTER_OTLP_ENDPOINT at an
     # external collector.
-    image: grafana/otel-lgtm:0.41.2
+    image: grafana/otel-lgtm:0.42.0
     container_name: lit-ledger-otel
     # SECURITY: All published ports default-bind to 0.0.0.0. For typical
     # self-hosted deployments, prefer binding to 127.0.0.1 (e.g.

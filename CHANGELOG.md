@@ -336,6 +336,10 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Changed
 
+- Update the Calibre dependency image to 9.20.0 and the local observability image to Grafana OTel LGTM 0.42.0.
+
+- Update the mobile animation library to React Native Reanimated 4.8.1.
+
 - Use Alpine 3.25 for the app and supervisor runtime images, Docker dependency-state initialization, and the development ownership-repair helper.
 
 - Update the supervised and standalone Ollama images to 0.40.21.
