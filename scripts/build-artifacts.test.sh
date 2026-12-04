@@ -7,7 +7,7 @@ source "$SCRIPT_DIR/lib/contract-assertions.sh"
 
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 RELEASE_WORKFLOW="$REPO_ROOT/.github/workflows/release.yml"
-CI_WORKFLOW="$REPO_ROOT/.github/workflows/ci.yml"
+CI_BUILD_SCRIPT="$SCRIPT_DIR/build-ci-artifact.sh"
 MAKEFILE="$REPO_ROOT/Makefile"
 
 contract_init "build artifact workflows"
@@ -49,7 +49,7 @@ line_number_grep_stderr=""
 if ! contract_assign_temp_file \
   line_number_grep_stderr \
   "line_number grep stderr temp file must be creatable" \
-  "$CI_WORKFLOW" \
+  "$CI_BUILD_SCRIPT" \
   "tempfile"; then
   contract_finish
 fi
@@ -63,18 +63,18 @@ assert_fixed_string_in_file 'goreleaser/goreleaser-action' \
     "release workflow must build artifacts through goreleaser" \
     "$RELEASE_WORKFLOW"
 
-ci_mkdir_line="$(line_number 'mkdir -p bin' "$CI_WORKFLOW")"
-ci_build_line="$(line_number 'go build .* -o "\$\{out\}" ./cmd/server' "$CI_WORKFLOW")"
+ci_mkdir_line="$(line_number '^mkdir -p bin$' "$CI_BUILD_SCRIPT")"
+ci_build_line="$(line_number '^go build -tags fts5 -o "[$]out" \./cmd/server$' "$CI_BUILD_SCRIPT")"
 rm -f "$line_number_grep_stderr"
 
 if [[ -z "$ci_build_line" ]]; then
-  fail "could not find CI backend go build command in $CI_WORKFLOW"
+  fail "could not find CI backend go build command in $CI_BUILD_SCRIPT"
 fi
 if [[ -z "$ci_mkdir_line" ]]; then
-  fail "CI workflow missing 'mkdir -p bin' before build"
+  fail "CI artifact script missing 'mkdir -p bin' before build"
 fi
 if (( ci_mkdir_line > ci_build_line )); then
-  fail "CI workflow creates bin after build command"
+  fail "CI artifact script creates bin after build command"
 fi
 
 build_backend_recipe="$(awk '

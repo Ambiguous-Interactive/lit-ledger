@@ -13,6 +13,7 @@ readonly CI_WORKFLOW_GUARD_SCRIPT="scripts/check-ci-workflow-guards.mjs"
 readonly CI_WORKFLOW_GUARD_TEST_SCRIPT="scripts/check-ci-workflow-guards.test.mjs"
 readonly LIVE_REQUIRED_CHECK_TEST_SCRIPT="scripts/check-live-required-check.test.mjs"
 readonly BACKEND_CI_CHECK_SCRIPT="scripts/run-backend-ci-check.sh"
+readonly BUILD_CI_ARTIFACT_SCRIPT="scripts/build-ci-artifact.sh"
 readonly -a WORKFLOW_FILE_GLOBS=(
     '.github/workflows/*.yml'
     '.github/workflows/*.yaml'
@@ -27,6 +28,7 @@ contract_assert_file_exists "$CI_WORKFLOW_GUARD_SCRIPT" "ci workflow semantic gu
 contract_assert_file_exists "$CI_WORKFLOW_GUARD_TEST_SCRIPT" "ci workflow semantic guard tests must exist"
 contract_assert_file_exists "$LIVE_REQUIRED_CHECK_TEST_SCRIPT" "live required-check guard tests must exist"
 contract_assert_file_exists "$BACKEND_CI_CHECK_SCRIPT" "backend CI analysis script must exist"
+contract_assert_file_exists "$BUILD_CI_ARTIFACT_SCRIPT" "CI artifact build script must exist"
 if [[ "${WORKFLOW_FILE_GLOBS[*]}" != ".github/workflows/*.yml .github/workflows/*.yaml" ]]; then
     contract_record_failure \
         "workflow PIPESTATUS sweep must scan both .yml and .yaml workflow files" \
@@ -114,10 +116,17 @@ npm-ci-install-diagnostics\.json|frontend lint artifact upload must include npm 
 ^[[:space:]]*-[[:space:]]*target:[[:space:]]*windows-amd64[[:space:]]*$|build matrix must include windows-amd64 target
 ^[[:space:]]*id:[[:space:]]*build-backend[[:space:]]*$|build backend step must expose stable id for artifact path wiring
 ^[[:space:]]*CGO_ENABLED:[[:space:]]*"0"[[:space:]]*$|build backend must disable CGO for reliable cross-compilation
-artifact_path=\$\{out\}.*\$\{GITHUB_OUTPUT\}|build backend step must publish artifact_path output
+^[[:space:]]*run:[[:space:]]+bash scripts/build-ci-artifact\.sh[[:space:]]*$|build backend step must use the checkout's artifact build script
 ^[[:space:]]*name:[[:space:]]+lit-ledger-\$\{\{ matrix\.target \}\}-attempt-\$\{\{ github\.run_attempt \}\}[[:space:]]*$|binary artifact name must include matrix target and run attempt
 ^[[:space:]]*path:[[:space:]]*\$\{\{ steps\.build-backend\.outputs\.artifact_path \}\}[[:space:]]*$|artifact upload must use explicit build output path
 ^  lint-frontend:[[:space:]]*$|ci workflow must use 2-space indent at top-level job keys (lint-frontend). Scope-aware awk scanners rely on literal '^  ' / '^    ' / '^      ' prefixes for awk-dialect portability; a reformat to 4-space indent would silently disable them.
+EOF
+
+while IFS='|' read -r pattern description; do
+    assert_pattern_in_file "$pattern" "$description" "$BUILD_CI_ARTIFACT_SCRIPT"
+done <<'EOF'
+artifact_path=.*\$GITHUB_OUTPUT|CI artifact build script must publish the artifact_path output
+python3 scripts/verify-frontend-dist\.py web/dist "\$out"|CI artifact build script must verify the embedded frontend
 EOF
 
 while IFS='|' read -r pattern description; do

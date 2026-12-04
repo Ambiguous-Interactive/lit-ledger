@@ -7,6 +7,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 readonly REPO_ROOT
 
 readonly WORKFLOW_CONTRACT_SCRIPT="$REPO_ROOT/scripts/workflow-contracts.test.sh"
+readonly ARTIFACT_CONTRACT_SCRIPT="$REPO_ROOT/scripts/build-artifacts.test.sh"
 readonly RELEASE_CONTRACT_SCRIPT="$REPO_ROOT/scripts/release-contracts.test.sh"
 readonly CHANGELOG_CONTRACT_SCRIPT="$REPO_ROOT/scripts/changelog-contracts.test.sh"
 readonly HOOK_PREFLIGHT_CONTRACT_SCRIPT="$REPO_ROOT/scripts/hook-preflight-contracts.test.sh"
@@ -79,7 +80,7 @@ is_changelog_contract_path() {
 is_workflow_contract_path() {
     local path="$1"
     case "$path" in
-        .github/workflows/*|.github/dependabot.yml|.yamllint|scripts/check-workflows.sh|scripts/workflow-contracts.test.sh|scripts/check-ci-workflow-guards.mjs|scripts/check-ci-workflow-guards.test.mjs|scripts/check-live-required-check.mjs|scripts/check-live-required-check.test.mjs|scripts/list-backend-packages.sh|scripts/run-backend-ci-tests.sh|scripts/run-backend-ci-check.sh|scripts/check-expo-sdk-dependencies.mjs)
+        .github/workflows/*|.github/dependabot.yml|.yamllint|scripts/check-workflows.sh|scripts/workflow-contracts.test.sh|scripts/check-ci-workflow-guards.mjs|scripts/check-ci-workflow-guards.test.mjs|scripts/check-live-required-check.mjs|scripts/check-live-required-check.test.mjs|scripts/list-backend-packages.sh|scripts/run-backend-ci-tests.sh|scripts/run-backend-ci-check.sh|scripts/build-ci-artifact.sh|scripts/build-artifacts.test.sh|scripts/check-expo-sdk-dependencies.mjs)
             return 0
             ;;
         *)
@@ -869,6 +870,7 @@ main() {
 
     run_contract_if_needed "$run_changelog_contracts" "$CHANGELOG_CONTRACT_SCRIPT" "changelog contracts"
     run_contract_if_needed "$run_workflow_contracts" "$WORKFLOW_CONTRACT_SCRIPT" "workflow contracts"
+    run_contract_if_needed "$run_workflow_contracts" "$ARTIFACT_CONTRACT_SCRIPT" "artifact build contracts"
     run_make_target_if_needed "$run_workflow_lint" "lint-workflows" "workflow YAML/action lint"
     run_contract_if_needed "$run_release_contracts" "$RELEASE_CONTRACT_SCRIPT" "release contracts"
     run_contract_if_needed "$run_hook_preflight_contracts" "$HOOK_PREFLIGHT_CONTRACT_SCRIPT" "hook preflight contracts"

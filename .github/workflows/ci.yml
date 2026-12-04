@@ -881,26 +881,7 @@ jobs:
           CGO_ENABLED: "0"
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
-        run: |
-          set -euo pipefail
-          mkdir -p bin
-          if [ ! -d bin ]; then
-            echo "::error::failed to create bin directory"
-            exit 1
-          fi
-          binary_name="lit-ledger-${GOOS}-${GOARCH}"
-          out="bin/${binary_name}"
-          if [ "${GOOS}" = "windows" ]; then
-            out="${out}.exe"
-          fi
-          echo "building ${out}"
-          go build -tags fts5 -o "${out}" ./cmd/server
-          if [ ! -f "${out}" ]; then
-            echo "::error::expected build output missing: ${out}"
-            exit 1
-          fi
-          python3 scripts/verify-frontend-dist.py web/dist "${out}"
-          echo "artifact_path=${out}" >> "${GITHUB_OUTPUT}"
+        run: bash scripts/build-ci-artifact.sh
 
       - name: Upload binary artifact
         uses: actions/upload-artifact@v7
