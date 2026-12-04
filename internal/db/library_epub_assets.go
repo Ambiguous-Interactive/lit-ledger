@@ -90,8 +90,10 @@ type PublishedEPUBMedia struct {
 	CoverPath       string
 }
 
+const effectiveEPUBCoverPath = `COALESCE(NULLIF(a.epub_cover_path, ''), a.epub_extended_cover_path, '')`
+
 const publishedEPUBMediaQuery = `
-	SELECT a.storage_key, a.sha256, a.size_bytes, b.id, b.library_id, b.title, d.asset_id IS NOT NULL, a.epub_cover_path
+	SELECT a.storage_key, a.sha256, a.size_bytes, b.id, b.library_id, b.title, d.asset_id IS NOT NULL, ` + effectiveEPUBCoverPath + `
 	FROM storage_assets a
 	LEFT JOIN koreader_documents d ON d.asset_id = a.id AND d.library_id = a.library_id
 	JOIN editions e ON e.id = a.edition_id AND e.is_physical = 0 AND e.format = 'epub'

@@ -26,29 +26,29 @@ func (s *UploadService) indexPublishedEPUBCover(ctx context.Context, id string) 
 	if err != nil {
 		return err
 	}
-	coverPath, err := s.readLegacyEPUBCover(ctx, media)
+	coverPaths, err := s.readLegacyEPUBCover(ctx, media)
 	if err != nil {
 		return err
 	}
-	return s.sessions.FinishEPUBCoverIndex(ctx, id, media, coverPath)
+	return s.sessions.FinishEPUBCoverIndex(ctx, id, media, coverPaths)
 }
 
-func (s *UploadService) readLegacyEPUBCover(ctx context.Context, media db.PublishedEPUBMedia) (string, error) {
+func (s *UploadService) readLegacyEPUBCover(ctx context.Context, media db.PublishedEPUBMedia) (db.EPUBCoverPaths, error) {
 	file, media, err := s.openPublishedEPUBMedia(ctx, media, nil)
 	if err != nil {
-		return "", fmt.Errorf("opening library EPUB: %w", err)
+		return db.EPUBCoverPaths{}, fmt.Errorf("opening library EPUB: %w", err)
 	}
 	defer func() { _ = file.Close() }()
 	if err := verifyPublishedEPUB(ctx, file, media, io.Discard); err != nil {
-		return "", err
+		return db.EPUBCoverPaths{}, err
 	}
 	if err := s.coverWork.Acquire(ctx, 1); err != nil {
-		return "", err
+		return db.EPUBCoverPaths{}, err
 	}
 	defer s.coverWork.Release(1)
-	coverPath, err := publishedEPUBCoverPath(ctx, file, media.SizeBytes)
+	coverPaths, err := publishedEPUBCoverPaths(ctx, file, media.SizeBytes)
 	if err != nil {
-		return "", fmt.Errorf("reading embedded cover: %w", err)
+		return db.EPUBCoverPaths{}, fmt.Errorf("reading embedded cover: %w", err)
 	}
-	return coverPath, nil
+	return coverPaths, nil
 }

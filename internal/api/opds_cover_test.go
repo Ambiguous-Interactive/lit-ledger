@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/gif"
 	"image/jpeg"
 	"image/png"
 	"io"
@@ -98,11 +99,18 @@ func TestOPDSCoverFollowsPublishedCopyAccess(t *testing.T) {
 	without := upload("ef07cd66-d323-4fdb-bdde-e0f47927da44", privateIntakeEPUB(t))
 	damagedEPUB := opdsCoverFixture(t, true)
 	damaged := upload("ef07cd66-d323-4fdb-bdde-e0f47927da45", damagedEPUB)
+	withGIF := upload("ef07cd66-d323-4fdb-bdde-e0f47927da46", opdsGIFCoverFixture(t))
+	withWebP := upload("ef07cd66-d323-4fdb-bdde-e0f47927da47", opdsWebPCoverFixture(t))
 
 	if pending, err := db.NewUploadSessionRepository(database).PendingEPUBCoverIDs(t.Context(), ""); err != nil || len(pending) != 0 {
 		t.Fatalf("new publications appeared in the legacy cover queue: %v, %v", pending, err)
 	}
 	cover := "/opds/epubs/" + with + "/cover"
+	wantCoverLinks := map[string]string{
+		"urn:uuid:" + with:     cover,
+		"urn:uuid:" + withGIF:  "/opds/epubs/" + withGIF + "/cover",
+		"urn:uuid:" + withWebP: "/opds/epubs/" + withWebP + "/cover",
+	}
 	collections := db.NewCollectionRepository(database)
 	collectionID, err := collections.Create(t.Context(), &models.Collection{LibraryID: library.ID, Name: "Cover examples"})
 	if err != nil {
@@ -126,20 +134,45 @@ func TestOPDSCoverFollowsPublishedCopyAccess(t *testing.T) {
 		if err := xml.Unmarshal(feedResponse.Body.Bytes(), &parsed); err != nil || feedResponse.Code != http.StatusOK {
 			t.Fatalf("OPDS feed %s = %d: %v", path, feedResponse.Code, err)
 		}
-		found := false
+		found := make(map[string]string)
 		for _, item := range parsed.Entries {
 			for _, link := range item.Links {
 				if link.Rel != coverRel {
 					continue
 				}
-				if item.ID != "urn:uuid:"+with || link.Href != cover || link.Type != "image/jpeg" {
+				if link.Href != wantCoverLinks[item.ID] || link.Type != "image/jpeg" {
 					t.Fatalf("wrong cover link in %s: %s %+v", path, item.ID, link)
 				}
-				found = true
+				found[item.ID] = link.Href
 			}
 		}
-		if !found {
-			t.Fatalf("OPDS feed %s omitted the cover for its published EPUB", path)
+		if len(found) != len(wantCoverLinks) {
+			t.Fatalf("OPDS feed %s linked %v, want %v", path, found, wantCoverLinks)
+		}
+	}
+	for _, asset := range []string{withGIF, withWebP} {
+		res := doRequestRaw(t, e, http.MethodGet, wantCoverLinks["urn:uuid:"+asset], "", "", read)
+		img, err := jpeg.Decode(bytes.NewReader(res.Body.Bytes()))
+		if err != nil || res.Code != http.StatusOK || res.Header().Get("Content-Type") != "image/jpeg" {
+			t.Fatalf("raster cover for %s: status %d, decode error %v", asset, res.Code, err)
+		}
+		if got := img.Bounds().Size(); got != (image.Point{X: 16, Y: 24}) {
+			t.Fatalf("raster cover for %s dimensions = %v, want (16,24)", asset, got)
+		}
+		r, g, b, _ := img.At(0, 0).RGBA()
+		if r < 0xe800 || g < 0xe800 || b < 0xe800 {
+			t.Fatalf("raster cover for %s should have a white matte: (%d, %d, %d)", asset, r, g, b)
+		}
+		r, g, b, _ = img.At(8, 12).RGBA()
+		if r < 2*g || r < 2*b {
+			t.Fatalf("raster cover for %s lost its red artwork: (%d, %d, %d)", asset, r, g, b)
+		}
+		var legacyPath string
+		var legacyChecked int
+		if err := database.Reader().QueryRowContext(t.Context(),
+			`SELECT epub_cover_path, epub_cover_checked FROM storage_assets WHERE id = ?`, asset).
+			Scan(&legacyPath, &legacyChecked); err != nil || legacyPath != "" || legacyChecked != 1 {
+			t.Fatalf("legacy reader sees raster cover for %s: path=%q checked=%d error=%v", asset, legacyPath, legacyChecked, err)
 		}
 	}
 	res := doRequestRaw(t, e, http.MethodGet, cover, "", "", read)
@@ -249,7 +282,7 @@ func opdsCoverFixture(t *testing.T, damaged bool) string {
 
 func opdsCoverFixtureWithComment(t *testing.T, damaged bool, comment string) string {
 	t.Helper()
-	var epub, art bytes.Buffer
+	var art bytes.Buffer
 	img := image.NewRGBA(image.Rect(0, 0, 16, 24))
 	for y := 7; y < 17; y++ {
 		for x := 4; x < 12; x++ {
@@ -262,6 +295,46 @@ func opdsCoverFixtureWithComment(t *testing.T, damaged bool, comment string) str
 	if damaged {
 		art.Truncate(art.Len() - 16)
 	}
+	return opdsEPUBWithCover(t, "png", art.Bytes(), comment)
+}
+
+func opdsGIFCoverFixture(t *testing.T) string {
+	t.Helper()
+	palette := color.Palette{color.Transparent, color.RGBA{R: 180, A: 255}, color.RGBA{G: 180, A: 255}}
+	frame := func(index uint8) *image.Paletted {
+		img := image.NewPaletted(image.Rect(4, 7, 12, 17), palette)
+		for y := 7; y < 17; y++ {
+			for x := 4; x < 12; x++ {
+				img.SetColorIndex(x, y, index)
+			}
+		}
+		return img
+	}
+	var art bytes.Buffer
+	if err := gif.EncodeAll(&art, &gif.GIF{
+		Image:  []*image.Paletted{frame(1), frame(2)},
+		Delay:  []int{1, 1},
+		Config: image.Config{ColorModel: palette, Width: 16, Height: 24},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return opdsEPUBWithCover(t, "gif", art.Bytes(), "")
+}
+
+func opdsWebPCoverFixture(t *testing.T) string {
+	t.Helper()
+	// Lossless 16×24 WebP with a red center on a transparent background.
+	const raster = "UklGRiwAAABXRUJQVlA4TCAAAAAvD8AFEA8wKEM7KPMf8CDItpnB/C1vsSNE9H8CiPNBBA=="
+	art, err := base64.StdEncoding.DecodeString(raster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return opdsEPUBWithCover(t, "webp", art, "")
+}
+
+func opdsEPUBWithCover(t *testing.T, format string, art []byte, comment string) string {
+	t.Helper()
+	var epub bytes.Buffer
 	writer := zip.NewWriter(&epub)
 	if err := writer.SetComment(comment); err != nil {
 		t.Fatal(err)
@@ -278,8 +351,8 @@ func opdsCoverFixtureWithComment(t *testing.T, damaged bool, comment string) str
 	}
 	add("mimetype", zip.Store, "application/epub+zip")
 	add("META-INF/container.xml", zip.Deflate, `<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`)
-	add("OEBPS/content.opf", zip.Deflate, `<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>EPUB with a cover</dc:title></metadata><manifest><item id="cover" href="../Images/Front%20Cover.png" media-type="image/png" properties="cover-image"/></manifest></package>`)
-	add("Images/Front Cover.png", zip.Deflate, art.String())
+	add("OEBPS/content.opf", zip.Deflate, fmt.Sprintf(`<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>EPUB with a cover</dc:title></metadata><manifest><item id="cover" href="../Images/Front%%20Cover.%s" media-type="image/%s" properties="cover-image"/></manifest></package>`, format, format))
+	add("Images/Front Cover."+format, zip.Deflate, string(art))
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}

@@ -11,6 +11,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/wallstop/lit-ledger/internal/db"
 )
 
 func TestPublishedEPUBCoverPath(t *testing.T) {
@@ -74,8 +76,9 @@ func TestPublishedEPUBCoverPath(t *testing.T) {
 				t.Fatal(err)
 			}
 			source := bytes.NewReader(data.Bytes())
-			if got, err := publishedEPUBCoverPath(t.Context(), source, source.Size()); err != nil || got != tc.want {
-				t.Fatalf("archive cover = %q, error = %v, want %q", got, err, tc.want)
+			want := db.EPUBCoverPaths{Legacy: tc.want}
+			if got, err := publishedEPUBCoverPaths(t.Context(), source, source.Size()); err != nil || got != want {
+				t.Fatalf("archive cover = %+v, error = %v, want %+v", got, err, want)
 			}
 			metadata, ok, err := inspectEPUBPackage(t.Context(), source, source.Size())
 			if err != nil || !ok || metadata.Title != "Fixture" {
@@ -89,15 +92,15 @@ func TestPublishedEPUBCoverReportsNativeReadFailure(t *testing.T) {
 	t.Parallel()
 
 	temporary := errors.New("verified library object temporarily unreadable")
-	if got, err := publishedEPUBCoverPath(t.Context(), epubReadFailure{temporary}, 100); got != "" || !errors.Is(err, temporary) {
-		t.Fatalf("read failure result = %q, %v", got, err)
+	if got, err := publishedEPUBCoverPaths(t.Context(), epubReadFailure{temporary}, 100); got != (db.EPUBCoverPaths{}) || !errors.Is(err, temporary) {
+		t.Fatalf("read failure result = %+v, %v", got, err)
 	}
-	if got, err := publishedEPUBCoverPath(t.Context(), epubReadFailure{io.EOF}, 100); got != "" || err != nil {
-		t.Fatalf("incomplete format result = %q, %v", got, err)
+	if got, err := publishedEPUBCoverPaths(t.Context(), epubReadFailure{io.EOF}, 100); got != (db.EPUBCoverPaths{}) || err != nil {
+		t.Fatalf("incomplete format result = %+v, %v", got, err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := publishedEPUBCoverPath(ctx, epubReadFailure{temporary}, 100); !errors.Is(err, context.Canceled) {
+	if _, err := publishedEPUBCoverPaths(ctx, epubReadFailure{temporary}, 100); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled inspection error = %v", err)
 	}
 }

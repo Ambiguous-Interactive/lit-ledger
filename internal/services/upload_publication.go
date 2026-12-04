@@ -103,7 +103,7 @@ func (s *UploadService) copyEPUBForPublication(ctx context.Context, prepared *db
 	if coverSize != size {
 		return "", ErrPublicationBytesChanged
 	}
-	prepared.CoverPath, err = publishedEPUBCoverPath(ctx, coverSource, coverSize)
+	prepared.CoverPaths, err = publishedEPUBCoverPaths(ctx, coverSource, coverSize)
 	if err != nil {
 		return "", fmt.Errorf("reading library EPUB cover: %w", err)
 	}

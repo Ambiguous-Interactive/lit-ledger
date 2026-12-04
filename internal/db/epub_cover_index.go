@@ -5,9 +5,19 @@ import (
 	"fmt"
 )
 
-// Existing nonempty paths were verified in the original publication transaction.
+// EPUBCoverPaths separates paths older readers can serve from GIF and WebP paths.
+// The zero value records a completed check without a supported cover.
+type EPUBCoverPaths struct {
+	Legacy   string
+	Extended string
+}
+
+const epubCoverPathAssignment = `epub_cover_path = ?, epub_extended_cover_path = ?`
+
+// A NULL extended path leaves previously checked copies eligible for the new
+// decoders without resetting state written by older binaries.
 // Resolve the book through the known edition to avoid scanning its library per copy.
-const pendingEPUBCover = `epub_cover_checked = 0 AND epub_cover_path = '' AND published_at IS NOT NULL
+const pendingEPUBCover = `epub_extended_cover_path IS NULL AND epub_cover_path = '' AND published_at IS NOT NULL
 	AND edition_id IS NOT NULL AND library_id IS NOT NULL
 	AND provider = 'local' AND format = 'epub' AND scan_status = 'clean'
 	AND library_id = (
@@ -27,14 +37,13 @@ func (r *UploadSessionRepository) GetPendingEPUBCover(ctx context.Context, id st
 }
 
 // FinishEPUBCoverIndex saves a completed cover check for the observed bytes.
-// An empty path records that the copy has no supported embedded cover.
-func (r *UploadSessionRepository) FinishEPUBCoverIndex(ctx context.Context, id string, media PublishedEPUBMedia, path string) error {
+func (r *UploadSessionRepository) FinishEPUBCoverIndex(ctx context.Context, id string, media PublishedEPUBMedia, paths EPUBCoverPaths) error {
 	query := r.db.Dialect().RewritePlaceholders(`
-		UPDATE storage_assets SET epub_cover_checked = 1, epub_cover_path = ?
+		UPDATE storage_assets SET epub_cover_checked = 1, ` + epubCoverPathAssignment + `
 		WHERE id = ? AND library_id = ? AND storage_key = ? AND size_bytes = ? AND sha256 = ?
 		  AND ` + pendingEPUBCover)
 	//#nosec G701 -- fixed SQL with bound asset identity, digest and cover path
-	if _, err := r.db.Writer().ExecContext(ctx, query, path, id, media.LibraryID, media.StorageKey, media.SizeBytes, media.SHA256); err != nil {
+	if _, err := r.db.Writer().ExecContext(ctx, query, paths.Legacy, paths.Extended, id, media.LibraryID, media.StorageKey, media.SizeBytes, media.SHA256); err != nil {
 		return fmt.Errorf("saving EPUB cover check: %w", err)
 	}
 	return nil

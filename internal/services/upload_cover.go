@@ -7,14 +7,17 @@ import (
 	"errors"
 	"image"
 	"image/draw"
+	_ "image/gif"
 	"image/jpeg"
-	_ "image/png" // Register PNG alongside JPEG for decoding embedded covers.
+	_ "image/png"
 	"io"
 	"path"
 	"slices"
 	"strings"
 
 	"github.com/google/uuid"
+	_ "golang.org/x/image/webp"
+
 	"github.com/wallstop/lit-ledger/internal/db"
 )
 
@@ -24,22 +27,26 @@ const (
 	maxEPUBCoverPixels    = 4 * 1024 * 1024
 )
 
-func publishedEPUBCoverPath(ctx context.Context, source io.ReaderAt, size int64) (string, error) {
+func publishedEPUBCoverPaths(ctx context.Context, source io.ReaderAt, size int64) (db.EPUBCoverPaths, error) {
 	reader := &epubArchiveReader{ctx: ctx, source: source, remaining: maxEPUBDirectoryRead}
 	pkg, packagePath, members := readEPUBPackage(reader, size)
 	item := pkg.coverItem()
-	var memberPath string
+	var paths db.EPUBCoverPaths
 	if item != nil {
-		mediaType := strings.ToLower(item.MediaType)
-		switch mediaType {
-		case "image/jpeg", "image/png":
-			memberPath = epubMemberPath(path.Dir(packagePath), item.Href)
-			if memberPath != "" && decodeEPUBCover(members[memberPath], mediaType) == nil {
-				memberPath = ""
+		format, isImage := strings.CutPrefix(strings.ToLower(item.MediaType), "image/")
+		if isImage && supportedEPUBCoverFormat(format) {
+			memberPath := epubMemberPath(path.Dir(packagePath), item.Href)
+			if memberPath != "" && decodeEPUBCover(members[memberPath], format) != nil {
+				switch format {
+				case "jpeg", "png":
+					paths.Legacy = memberPath
+				case "gif", "webp":
+					paths.Extended = memberPath
+				}
 			}
 		}
 	}
-	return memberPath, errors.Join(reader.readErr, ctx.Err())
+	return paths, errors.Join(reader.readErr, ctx.Err())
 }
 
 func (p epubPackageDocument) coverItem() *epubManifestItem {
@@ -80,7 +87,16 @@ func (p epubPackageDocument) coverItem() *epubManifestItem {
 	return cover
 }
 
-func decodeEPUBCover(member *zip.File, mediaType string) image.Image {
+func supportedEPUBCoverFormat(format string) bool {
+	switch format {
+	case "jpeg", "png", "gif", "webp":
+		return true
+	default:
+		return false
+	}
+}
+
+func decodeEPUBCover(member *zip.File, expectedFormat string) image.Image {
 	if member == nil || !member.Mode().IsRegular() {
 		return nil
 	}
@@ -90,8 +106,8 @@ func decodeEPUBCover(member *zip.File, mediaType string) image.Image {
 	}
 	source := bytes.NewReader(data)
 	config, format, err := image.DecodeConfig(source)
-	if err != nil || (format != "jpeg" && format != "png") ||
-		(mediaType != "" && mediaType != "image/"+format) ||
+	if err != nil || !supportedEPUBCoverFormat(format) ||
+		(expectedFormat != "" && expectedFormat != format) ||
 		config.Width <= 0 || config.Width > maxEPUBCoverDimension ||
 		config.Height <= 0 || config.Height > maxEPUBCoverDimension ||
 		config.Width*config.Height > maxEPUBCoverPixels {
@@ -101,6 +117,14 @@ func decodeEPUBCover(member *zip.File, mediaType string) image.Image {
 	cover, _, err := image.Decode(source)
 	if err != nil {
 		return nil
+	}
+	canvas := image.Rect(0, 0, config.Width, config.Height)
+	if format == "gif" && cover.Bounds() != canvas {
+		// GIF decoding returns the positioned first frame, which can be smaller
+		// than the logical canvas. The transparent remainder gets the JPEG matte.
+		firstFrame := image.NewRGBA(canvas)
+		draw.Draw(firstFrame, cover.Bounds(), cover, cover.Bounds().Min, draw.Src)
+		return firstFrame
 	}
 	return cover
 }

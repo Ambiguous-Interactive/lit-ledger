@@ -21,9 +21,9 @@ var ErrEPUBAlreadyPublished = errors.New("this upload was already published. Che
 
 // EPUBPublication pairs a staging receipt with its independent library asset.
 type EPUBPublication struct {
-	Upload    *models.UploadSession
-	Asset     *models.LibraryEPUBAsset
-	CoverPath string
+	Upload     *models.UploadSession
+	Asset      *models.LibraryEPUBAsset
+	CoverPaths EPUBCoverPaths
 }
 
 const epubAssetColumns = `id, COALESCE(library_id, 0), COALESCE(edition_id, 0), format, size_bytes,
@@ -110,10 +110,11 @@ func (r *UploadSessionRepository) FinishEPUBPublication(ctx context.Context, own
 			editionID = *review.EditionID
 		}
 		publish := r.db.Dialect().RewritePlaceholders(`
-			UPDATE storage_assets SET edition_id = ?, published_at = ?, epub_cover_path = ?, epub_cover_checked = 1
+			UPDATE storage_assets SET edition_id = ?, published_at = ?, epub_cover_checked = 1,
+			` + epubCoverPathAssignment + `
 			WHERE id = ? AND library_id = ? AND published_at IS NULL RETURNING ` + epubAssetColumns)
 		//#nosec G701 -- fixed, dialect-rewritten SQL with bound record values
-		asset, err = scanEPUBAsset(tx.QueryRowContext(ctx, publish, editionID, now, prepared.CoverPath, asset.ID, owner.LibraryID))
+		asset, err = scanEPUBAsset(tx.QueryRowContext(ctx, publish, editionID, now, prepared.CoverPaths.Legacy, prepared.CoverPaths.Extended, asset.ID, owner.LibraryID))
 		if err != nil {
 			return nil, epubPublicationTargetError(err)
 		}

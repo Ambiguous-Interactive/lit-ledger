@@ -18,7 +18,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 - Reading devices shows a newest-first URL for KOReader's **Sync catalog** option so incremental downloads can find newly published EPUBs.
 
-- OPDS readers can open embedded JPEG and PNG covers for newly published local EPUBs from the catalog, search results, or collections. Cover media type names are case-insensitive. The cover uses the same reading-device credential as the ebook.
+- OPDS readers can open embedded JPEG, PNG, GIF, and static WebP covers for published local EPUBs from the catalog, search results, or collections. Cover media type names are case-insensitive. The cover uses the same reading-device credential as the ebook.
 
 - Readers can opt into KOReader progress sync when they create a reading-device credential. Download the same published EPUB on two devices to resume at the saved position.
 
@@ -442,7 +442,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 - Active Loans shows the full count and lets librarians page through all active loans. Returning a loan updates the list and refreshes the contact's loan history. The Loans page shows update status until the refreshed count and next return are available. Returning the last loan on a page takes the librarian to the last available page.
 
-- Older local EPUBs with an embedded JPEG or PNG cover gain their cover links in OPDS after the server verifies the stored files. Temporarily unavailable copies are retried.
+- Older local EPUBs gain cover links in OPDS after the server verifies the stored files and finds a supported embedded cover. The upgrade rechecks copies that previously had no recognized cover, and the server retries temporarily unavailable copies.
 
 - Calibre backup failures appear in history and keep copied files available for offline recovery. Verification and restore detect incomplete file manifests from earlier backups. Retention keeps catalog snapshots when a later backup contains only book files and excludes snapshots with missing recovery paths.
 

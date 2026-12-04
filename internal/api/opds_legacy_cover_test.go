@@ -51,6 +51,7 @@ func TestOPDSRepairsLegacyEPUBCoversOnStartup(t *testing.T) {
 	unrelated := issue(other.ID)
 
 	contents := opdsCoverFixtureWithComment(t, false, "original")
+	extendedContents := opdsWebPCoverFixture(t)
 	coverlessContent := privateIntakeEPUB(t)
 	const (
 		missing   = "00000000-0000-4000-8000-000000000001"
@@ -60,9 +61,14 @@ func TestOPDSRepairsLegacyEPUBCoversOnStartup(t *testing.T) {
 	)
 	// The worker reaches both failures before it completes the sentinel rows.
 	for _, fixture := range []struct{ id, content string }{
-		{missing, contents}, {changed, contents}, {covered, contents}, {coverless, coverlessContent},
+		{missing, contents}, {changed, contents}, {covered, extendedContents}, {coverless, coverlessContent},
 	} {
 		seedPublishedEPUBFixture(t, database, root, library.ID, book, fixture.id, fixture.content)
+	}
+	// An older reader finished checking this book without recognizing its WebP.
+	if _, err := database.Writer().ExecContext(t.Context(),
+		`UPDATE storage_assets SET epub_cover_checked = 1 WHERE id = ?`, covered); err != nil {
+		t.Fatal(err)
 	}
 	object := func(id string) string { return filepath.Join(root, "library-asset-"+id+".epub") }
 	if err := os.Rename(object(missing), object(missing)+".unavailable"); err != nil {
@@ -176,7 +182,7 @@ func TestOPDSRepairsLegacyEPUBCoversOnStartup(t *testing.T) {
 		t.Fatalf("completed rows are still eligible on rerun: %v", ids)
 	}
 	for _, fixture := range []struct{ id, content string }{
-		{covered, contents}, {coverless, coverlessContent}, {missing, contents}, {changed, contents},
+		{covered, extendedContents}, {coverless, coverlessContent}, {missing, contents}, {changed, contents},
 	} {
 		if code, got := get("/opds/epubs/"+fixture.id, read); code != http.StatusOK || got != fixture.content {
 			t.Fatalf("legacy EPUB %s download = %d or bytes changed", fixture.id, code)
