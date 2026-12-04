@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -1431,17 +1430,5 @@ func newTestIdentityServiceWithDB(t *testing.T) (*IdentityService, *db.DB) {
 
 func newTestIdentityDB(t *testing.T) *db.DB {
 	t.Helper()
-	database, err := db.NewDB(filepath.Join(t.TempDir(), "identity-service-test.db"), 1)
-	if err != nil {
-		t.Fatalf("NewDB() returned error: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := database.Close(); err != nil {
-			t.Fatalf("Close() returned error: %v", err)
-		}
-	})
-	if err := db.RunMigrations(context.Background(), database.Writer()); err != nil {
-		t.Fatalf("RunMigrations() returned error: %v", err)
-	}
-	return database
+	return OpenSQLiteTestFixture(t, "identity-service-test.db")
 }

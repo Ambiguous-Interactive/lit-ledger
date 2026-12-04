@@ -111,18 +111,7 @@ CREATE TABLE comments (
 // setupTestDB creates a fresh lit-ledger database with all migrations applied.
 func setupTestDB(t *testing.T) *db.DB {
 	t.Helper()
-
-	dbPath := filepath.Join(t.TempDir(), "test.db")
-	database, err := db.NewDB(dbPath, 1)
-	if err != nil {
-		t.Fatalf("opening test db: %v", err)
-	}
-	t.Cleanup(func() { database.Close() })
-
-	if err := db.RunMigrations(context.Background(), database.Writer()); err != nil {
-		t.Fatalf("running migrations: %v", err)
-	}
-	return database
+	return services.OpenSQLiteTestFixture(t, "test.db")
 }
 
 // createTestCalibreDB creates a minimal Calibre metadata.db at dir and returns the directory path.

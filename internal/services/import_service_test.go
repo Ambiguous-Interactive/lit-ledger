@@ -19,20 +19,7 @@ import (
 // newTestDB creates a fresh SQLite database with all migrations applied for testing.
 func newTestDB(t *testing.T) *db.DB {
 	t.Helper()
-	dbPath := filepath.Join(t.TempDir(), "import-test.db")
-	database, err := db.NewDB(dbPath, 1)
-	if err != nil {
-		t.Fatalf("NewDB() returned unexpected error: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := database.Close(); err != nil {
-			t.Errorf("Close() returned error during cleanup: %v", err)
-		}
-	})
-	if err := db.RunMigrations(context.Background(), database.Writer()); err != nil {
-		t.Fatalf("RunMigrations() returned unexpected error: %v", err)
-	}
-	return database
+	return OpenSQLiteTestFixture(t, "import-test.db")
 }
 
 // newTestImportService creates an ImportService backed by a fresh test database.

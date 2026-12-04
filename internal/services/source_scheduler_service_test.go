@@ -3,7 +3,6 @@ package services
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,16 +16,7 @@ import (
 
 func newTestDBForSourceSched(t *testing.T) *db.DB {
 	t.Helper()
-	dbPath := filepath.Join(t.TempDir(), "sched.db")
-	d, err := db.NewDB(dbPath, 1)
-	if err != nil {
-		t.Fatalf("NewDB: %v", err)
-	}
-	if err := db.RunMigrations(context.Background(), d.Writer()); err != nil {
-		t.Fatalf("RunMigrations: %v", err)
-	}
-	t.Cleanup(func() { d.Close() })
-	return d
+	return OpenSQLiteTestFixture(t, "sched.db")
 }
 
 func TestSourceScheduler_LoadsAndFiresJob(t *testing.T) {

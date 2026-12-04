@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -162,22 +161,7 @@ func runServiceDBContract(t *testing.T, slug string, testFunc func(t *testing.T,
 
 func newServiceDBContractSQLiteDB(t *testing.T, slug string) *db.DB {
 	t.Helper()
-
-	d := dialect.NewSQLite()
-	database, err := db.NewDBWithDialect(d, filepath.Join(t.TempDir(), slug+"-service-contract.db"), 1)
-	if err != nil {
-		t.Fatalf("NewDBWithDialect(sqlite) returned error: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := database.Close(); err != nil {
-			t.Errorf("Close(sqlite) returned error during cleanup: %v", err)
-		}
-	})
-
-	if err := db.RunMigrationsWithDialect(context.Background(), database.Writer(), d); err != nil {
-		t.Fatalf("RunMigrationsWithDialect(sqlite) returned error: %v", err)
-	}
-	return database
+	return OpenSQLiteTestFixture(t, slug+"-service-contract.db")
 }
 
 func newServiceDBContractPostgresDB(t *testing.T, slug, dsn string) *db.DB {

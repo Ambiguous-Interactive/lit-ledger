@@ -100,16 +100,7 @@ func TestSchedulerTickRejectsReusedCalibreSchedule(t *testing.T) {
 
 func newSchedulerIdentityDB(t *testing.T) *db.DB {
 	t.Helper()
-
-	database, err := db.NewDB(filepath.Join(t.TempDir(), "catalog.db"), 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = database.Close() })
-	if err := db.RunMigrations(t.Context(), database.Writer()); err != nil {
-		t.Fatal(err)
-	}
-	return database
+	return OpenSQLiteTestFixture(t, "catalog.db")
 }
 
 func seedSchedulerIdentity(t *testing.T, repo *db.CalibreRepository, name string) models.CalibreSchedule {

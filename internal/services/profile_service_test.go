@@ -3,7 +3,6 @@ package services
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"testing"
 
 	"github.com/wallstop/lit-ledger/internal/db"
@@ -26,19 +25,7 @@ type profileServiceTestEnv struct {
 func newProfileServiceTestEnv(t *testing.T) *profileServiceTestEnv {
 	t.Helper()
 
-	dbPath := filepath.Join(t.TempDir(), "profile-svc-test.db")
-	database, err := db.NewDB(dbPath, 1)
-	if err != nil {
-		t.Fatalf("NewDB() returned unexpected error: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := database.Close(); err != nil {
-			t.Errorf("Close() returned error during cleanup: %v", err)
-		}
-	})
-	if err := db.RunMigrations(context.Background(), database.Writer()); err != nil {
-		t.Fatalf("RunMigrations() returned unexpected error: %v", err)
-	}
+	database := OpenSQLiteTestFixture(t, "profile-svc-test.db")
 
 	userRepo := db.NewUserRepository(database)
 	preferenceRepo := db.NewUserPreferenceRepository(database)

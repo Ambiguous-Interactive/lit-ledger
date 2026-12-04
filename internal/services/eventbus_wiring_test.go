@@ -2,7 +2,6 @@ package services
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -16,20 +15,7 @@ import (
 // gets a private file under t.TempDir().
 func newWiringTestDB(t *testing.T) *db.DB {
 	t.Helper()
-	dbPath := filepath.Join(t.TempDir(), "eventbus-wiring.db")
-	database, err := db.NewDB(dbPath, 1)
-	if err != nil {
-		t.Fatalf("NewDB() returned unexpected error: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := database.Close(); err != nil {
-			t.Errorf("Close() returned error during cleanup: %v", err)
-		}
-	})
-	if err := db.RunMigrations(context.Background(), database.Writer()); err != nil {
-		t.Fatalf("RunMigrations() returned unexpected error: %v", err)
-	}
-	return database
+	return OpenSQLiteTestFixture(t, "eventbus-wiring.db")
 }
 
 // awaitEvent receives one event from ch within a generous timeout
