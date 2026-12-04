@@ -40,14 +40,7 @@ func setupTestServerWithScheduler(t *testing.T) (*echo.Echo, *db.DB) {
 func setupSchedulerTestServer(t *testing.T) (*echo.Echo, *db.DB, *services.CalibreSyncService, *services.SchedulerService) {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "test.db")
-	database, err := db.NewDB(dbPath, 1)
-	if err != nil {
-		t.Fatalf("NewDB: %v", err)
-	}
-	if err := db.RunMigrations(context.Background(), database.Writer()); err != nil {
-		t.Fatalf("RunMigrations: %v", err)
-	}
-	t.Cleanup(func() { database.Close() })
+	database := openAPITestDB(t, dbPath)
 
 	calibreRepo := db.NewCalibreRepository(database)
 	calibreSvc := services.NewCalibreSyncService(calibreRepo, db.NewBookRepository(database),

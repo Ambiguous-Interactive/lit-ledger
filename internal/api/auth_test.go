@@ -2388,14 +2388,7 @@ func setupTestServerWithoutDefaultAuth(t *testing.T, cfg *config.Config) (*echo.
 
 func setupTestServerWithoutDefaultAuthWithBus(t *testing.T, cfg *config.Config, bus *eventbus.Bus) (*echo.Echo, *db.DB) {
 	t.Helper()
-	database, err := db.NewDB(cfg.DBPath, 1)
-	if err != nil {
-		t.Fatalf("NewDB: %v", err)
-	}
-	if err := db.RunMigrations(context.Background(), database.Writer()); err != nil {
-		t.Fatalf("RunMigrations: %v", err)
-	}
-	t.Cleanup(func() { database.Close() })
+	database := openAPITestDB(t, cfg.DBPath)
 
 	e := echo.New()
 	e.HTTPErrorHandler = api.ErrorHandler

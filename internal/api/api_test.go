@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 
 	"github.com/labstack/echo/v5"
-	"github.com/wallstop/lit-ledger/internal/api"
 	"github.com/wallstop/lit-ledger/internal/config"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
@@ -27,26 +26,10 @@ import (
 
 func setupTestServer(t *testing.T) (*echo.Echo, *db.DB) {
 	t.Helper()
-	dbPath := filepath.Join(t.TempDir(), "test.db")
-	database, err := db.NewDB(dbPath, 1)
-	if err != nil {
-		t.Fatalf("NewDB: %v", err)
-	}
-	if err := db.RunMigrations(context.Background(), database.Writer()); err != nil {
-		t.Fatalf("RunMigrations: %v", err)
-	}
-	t.Cleanup(func() { database.Close() })
-
-	e := echo.New()
-	e.HTTPErrorHandler = api.ErrorHandler
-	installDefaultAuthHeaderMiddlewareForTest(t, e)
-	cfg := &config.Config{
-		DBPath:  dbPath,
+	return setupTestServerWithConfig(t, &config.Config{
+		DBPath:  filepath.Join(t.TempDir(), "test.db"),
 		DataDir: t.TempDir(),
-	}
-	svcs := api.RegisterRoutes(e, database, cfg, nil, nil, nil, nil)
-	t.Cleanup(svcs.StopBackground)
-	return e, database
+	})
 }
 
 func parseJSON(t *testing.T, body *bytes.Buffer, target any) {
