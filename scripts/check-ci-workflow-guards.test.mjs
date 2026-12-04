@@ -2310,6 +2310,45 @@ test("CI starts independent checks immediately and shares one same-run frontend 
   );
 });
 
+test("CI runs the checkout's PostgreSQL service contracts with the mapped port", () => {
+  const { jobs } = parse(
+    readFileSync(
+      new URL("../.github/workflows/ci.yml", import.meta.url),
+      "utf8",
+    ),
+  );
+  const step = jobs["postgres-migrations"].steps.find(
+    (item) => item.name === "Run Postgres service contracts",
+  );
+  assert.equal(step.run, "bash scripts/run-postgres-service-contracts.sh");
+  assert.equal(step.shell, "bash");
+  assert.equal(step.if, undefined);
+  assert.equal(step["continue-on-error"], undefined);
+  assert.match(
+    step.env.LIT_LEDGER_TEST_POSTGRES_DSN,
+    /@localhost:\$\{\{ job\.services\.postgres\.ports\['5432'\] \}\}\/lit_ledger_test\?sslmode=disable$/,
+  );
+});
+
+test("PostgreSQL service contracts reject a blank DSN", () => {
+  for (const dsn of ["", " \t"]) {
+    const result = spawnSync(
+      "bash",
+      [
+        fileURLToPath(
+          new URL("./run-postgres-service-contracts.sh", import.meta.url),
+        ),
+      ],
+      {
+        env: { ...process.env, LIT_LEDGER_TEST_POSTGRES_DSN: dsn },
+        encoding: "utf8",
+      },
+    );
+    assert.equal(result.status, 1, result.error ?? result.stderr);
+    assert.match(result.stderr, /Set LIT_LEDGER_TEST_POSTGRES_DSN/);
+  }
+});
+
 test("required CI uploads keep artifacts from earlier attempts", () => {
   const { jobs } = parse(
     readFileSync(

@@ -291,6 +291,15 @@ Staticcheck on your PATH.
 bash scripts/run-backend-ci-check.sh staticcheck .cache/staticcheck/staticcheck-report.txt
 ```
 
+To run the CI service database contracts locally, set
+`LIT_LEDGER_TEST_POSTGRES_DSN` to a disposable database named `lit_ledger_test`.
+The database role needs permission to create schemas. The command runs the
+same service tests against SQLite and PostgreSQL.
+
+```bash
+bash scripts/run-postgres-service-contracts.sh
+```
+
 To reproduce the Linux CI check for Windows release archives, run
 `bash scripts/verify-windows-release-archives.sh dist` from the repository root
 after a GoReleaser snapshot build. Keep `checksums.txt` and the archives it

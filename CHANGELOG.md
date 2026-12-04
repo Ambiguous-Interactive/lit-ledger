@@ -356,7 +356,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - Update the devcontainer to Node.js 26.14.0 and GitHub MCP Server 2.3.0.
 - Refresh web, mobile, and Go dependencies, including Lucide React 1.84,
   Vite 8.4, Vitest 5.1.2, Expo 58.1, and the backend JWT library 5.4.
-- Update the supervised and standalone Ollama images to 0.40.19 and the
+- Update the supervised and standalone Ollama images to 0.40.20 and the
   bundled Grafana observability image to 0.41.2.
 
 - Update the library interface to Lucide React 1.78.0, refresh the backend's

@@ -164,7 +164,7 @@ func (d *DockerDriver) lockFor(depID string) *depLock {
 // docker-compose.dev-deps.yml set these on the supervisor container):
 //
 //   - SUPERVISOR_IMAGE_CALIBRE             (default: linuxserver/calibre:9.19.0)
-//   - SUPERVISOR_IMAGE_OLLAMA              (default: ollama/ollama:0.40.19)
+//   - SUPERVISOR_IMAGE_OLLAMA              (default: ollama/ollama:0.40.20)
 //   - SUPERVISOR_CALIBRE_CONFIG_HOST_PATH  (REQUIRED — host filesystem path
 //     bind-mounted into /config on the Calibre container; the
 //     supervisor forwards this to the host docker daemon, never reads it

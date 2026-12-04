@@ -677,7 +677,7 @@ go install honnef.co/go/tools/cmd/staticcheck@v0.8.2 ||
 	FAILED+=("staticcheck")
 go install golang.org/x/tools/cmd/goimports@v0.53.0 ||
 	FAILED+=("goimports")
-go install mvdan.cc/sh/v3/cmd/shfmt@v3.14.1 ||
+go install mvdan.cc/sh/v3/cmd/shfmt@v3.15.0 ||
 	FAILED+=("shfmt")
 echo "   Go tools done."
 
