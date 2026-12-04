@@ -58,4 +58,27 @@ for check in "${pin_checks[@]}"; do
   fi
 done
 
-echo "PASS: go.mod go directive/toolchain format and runtime pins are valid"
+# The SQLite driver documents an exact libc pairing. Read the selected driver's
+# manifest so a coordinated upgrade can pass without editing the check.
+cd "$REPO_ROOT"
+export GOWORK=off
+sqlite_mod="$(go list -m -mod=readonly -f '{{.GoMod}}' modernc.org/sqlite)"
+if [[ -z "$sqlite_mod" ]]; then
+  fail "could not locate the selected modernc.org/sqlite module manifest"
+fi
+required_libc="$(go mod edit -json "$sqlite_mod" | node --input-type=module -e '
+  import { readFileSync } from "node:fs";
+  const { Require } = JSON.parse(readFileSync(0, "utf8"));
+  const libc = Require?.find(({ Path }) => Path === "modernc.org/libc");
+  if (!libc?.Version) process.exit(1);
+  console.log(libc.Version);
+')" ||
+  fail "could not read the SQLite driver's modernc.org/libc requirement"
+# List all modules so Go resolves the graph before reporting the selected libc.
+selected_libc="$(go list -m -mod=readonly -f '{{if eq .Path "modernc.org/libc"}}{{with or .Replace .}}{{.Path}}{{if .Version}}@{{.Version}}{{end}}{{end}}{{end}}' all)" ||
+  fail "could not resolve the Go module graph for the SQLite/libc pairing check"
+if [[ "$selected_libc" != "modernc.org/libc@$required_libc" ]]; then
+  fail "modernc.org/sqlite requires modernc.org/libc@$required_libc, but the build selects ${selected_libc:-no libc module}"
+fi
+
+echo "PASS: Go toolchain, runtime image pins, and SQLite/libc pairing are valid"

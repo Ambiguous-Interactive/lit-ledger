@@ -79,7 +79,7 @@ require (
 	modernc.org/cc/v4 v4.36.0 // indirect
 	modernc.org/gc/v3 v3.2.1 // indirect
 	modernc.org/goabi0 v0.2.2 // indirect
-	modernc.org/libc v1.82.14 // indirect
+	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.13.1 // indirect
 )

@@ -336,6 +336,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Changed
 
+- Use the libc version required by the SQLite driver to keep catalog access and backups on its supported dependency pairing.
+
 - Update the Calibre dependency image to 9.20.0 and the local observability image to Grafana OTel LGTM 0.42.0.
 
 - Update the mobile animation library to React Native Reanimated 4.8.1.
