@@ -417,9 +417,6 @@ bash .devcontainer/install-github-mcp.sh "$HOME/.local/bin"
 
 The `docker/docker-compose.yml` stack stores the lit-ledger app's data (the SQLite database) in the `app-data` Docker named volume, mounted at `/app/data`. Docker seeds the fresh volume from the image's `/app/data` directory, which is owned by the non-root `appuser`, so the volume is writable with no host-permission setup. A `docker compose down` _without_ `-v` preserves it across restarts.
 
-Pre-release users upgrading from an older compose that bind-mounted the host `./data` directory at `/app/data` should copy their existing database into the named volume once, from the repository root:
-
-```sh
-docker run --rm -v lit-ledger_app-data:/app/data -v "$PWD/data":/legacy:ro \
-  alpine sh -c 'cp -av /legacy/lit-ledger.db* /app/data/'
-```
+If an older Compose deployment bind-mounted the host `./data` directory,
+follow the [one-time Docker data migration](docs/runbooks/migrate-docker-app-data.md)
+to copy the SQLite catalog and uploaded media into the named volume.
