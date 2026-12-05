@@ -20,6 +20,8 @@ const PREVIEW_PORT = Number(process.env.LIT_LEDGER_PREVIEW_PORT ?? "4173");
 
 export default defineConfig({
   testDir: "./e2e",
+  // e2e/compose needs a live server and OIDC issuer; it has its own config.
+  testIgnore: ["compose/**"],
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,

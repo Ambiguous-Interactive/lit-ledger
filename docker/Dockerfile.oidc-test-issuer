@@ -1,0 +1,17 @@
+# Test-only OpenID Connect issuer for the end-to-end stack in
+# docker/docker-compose.oidc-test.yml. It signs anyone in, so never deploy
+# it. The builder tracks go.mod's toolchain like docker/Dockerfile; the pin
+# is checked by scripts/go-mod-version.test.sh.
+FROM golang:1.27.4-alpine AS builder
+
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY cmd/oidc-test-issuer/ ./cmd/oidc-test-issuer/
+ENV CGO_ENABLED=0
+RUN go build -trimpath -ldflags="-s -w" -o /out/oidc-test-issuer ./cmd/oidc-test-issuer
+
+FROM scratch
+COPY --from=builder /out/oidc-test-issuer /oidc-test-issuer
+USER 65532:65532
+EXPOSE 9000
+ENTRYPOINT ["/oidc-test-issuer"]

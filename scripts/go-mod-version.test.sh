@@ -6,6 +6,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 GO_MOD="$REPO_ROOT/go.mod"
 DOCKERFILE="$REPO_ROOT/docker/Dockerfile"
 SUPERVISOR_DOCKERFILE="$REPO_ROOT/docker/Dockerfile.supervisor"
+OIDC_TEST_ISSUER_DOCKERFILE="$REPO_ROOT/docker/Dockerfile.oidc-test-issuer"
 DEVCONTAINER_DOCKERFILE="$REPO_ROOT/.devcontainer/Dockerfile"
 
 fail() {
@@ -45,6 +46,7 @@ toolchain_major_minor_ere="$(escape_ere "$toolchain_major_minor")"
 pin_checks=(
   "$DOCKERFILE|^FROM golang:${toolchain_go_version_ere}-alpine AS backend-builder$|docker/Dockerfile backend builder must match go.mod toolchain"
   "$SUPERVISOR_DOCKERFILE|^FROM golang:${toolchain_go_version_ere}-alpine AS builder$|docker/Dockerfile.supervisor builder must match go.mod toolchain"
+  "$OIDC_TEST_ISSUER_DOCKERFILE|^FROM golang:${toolchain_go_version_ere}-alpine AS builder$|docker/Dockerfile.oidc-test-issuer builder must match go.mod toolchain"
   "$DEVCONTAINER_DOCKERFILE|^FROM mcr\\.microsoft\\.com/devcontainers/go:[0-9]+(\\.[0-9]+){0,2}-${toolchain_major_minor_ere}-bookworm$|devcontainer Go base image must match go.mod toolchain major.minor"
 )
 

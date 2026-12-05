@@ -123,7 +123,7 @@ assert_pattern_in_file 'internal/db/\*/\*_test\.go' "preflight agent contracts m
 assert_pattern_in_file '\.devcontainer/\*\|scripts/devcontainer-contracts\.test\.sh\|scripts/lib/jsonc\.mjs\|scripts/lib/jsonc\.test\.mjs' "preflight agent contracts must dispatch devcontainer contracts for .devcontainer, JSONC helper, JSONC tests, and script changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'docker/Dockerfile\|package\.json\|package-lock\.json\|scripts/docker-workspace-manifests\.test\.sh' "preflight agent contracts must dispatch Docker workspace manifest contracts for Docker/npm manifest changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'web/package\.json\|packages/\*/package\.json\|apps/\*/package\.json' "preflight agent contracts must dispatch Docker workspace manifest contracts for workspace package manifest changes" "$PREFLIGHT_SCRIPT"
-assert_pattern_in_file 'go\.mod\|docker/Dockerfile\|docker/Dockerfile\.supervisor\|\.devcontainer/Dockerfile\|scripts/go-mod-version\.test\.sh' "preflight agent contracts must dispatch Go toolchain/runtime pin contracts for all runtime pin sources" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'go\.mod\|docker/Dockerfile\|docker/Dockerfile\.supervisor\|docker/Dockerfile\.oidc-test-issuer\|\.devcontainer/Dockerfile\|scripts/go-mod-version\.test\.sh' "preflight agent contracts must dispatch Go toolchain/runtime pin contracts for all runtime pin sources" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'internal/db/migrations/\*\.sql' "preflight agent contracts must dispatch DB portability policy checks for migration SQL changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'docs/adr/0003-database-portability-strategy\.md\|docs/db-portability/migration-rules\.md\|\.llm/skills/platform-invariants\.md' "preflight agent contracts must dispatch DB portability policy checks for portability docs/invariant changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/check-db-portability-policy\.sh\|scripts/check-db-portability-policy\.test\.sh' "preflight agent contracts must dispatch DB portability policy checks for policy script changes" "$PREFLIGHT_SCRIPT"
@@ -559,6 +559,9 @@ cat > "$tmp_repo/docker/Dockerfile" <<'EOF'
 FROM scratch
 EOF
 cat > "$tmp_repo/docker/Dockerfile.supervisor" <<'EOF'
+FROM scratch
+EOF
+cat > "$tmp_repo/docker/Dockerfile.oidc-test-issuer" <<'EOF'
 FROM scratch
 EOF
 cat > "$tmp_repo/go.mod" <<'EOF'
@@ -999,6 +1002,13 @@ EOF
     : > "$contract_log"
     run_preflight "preflight agent contracts must pass for supervisor Docker image changes"
     assert_log_contains "$contract_log" "go-mod-version.test.sh" "preflight agent contracts must run Go toolchain/runtime pin contracts for supervisor Docker image changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    echo "# test issuer docker update" >> docker/Dockerfile.oidc-test-issuer
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for test OIDC issuer Docker image changes"
+    assert_log_contains "$contract_log" "go-mod-version.test.sh" "preflight agent contracts must run Go toolchain/runtime pin contracts for test OIDC issuer Docker image changes"
 
     git reset --hard HEAD >/dev/null 2>&1
 

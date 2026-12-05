@@ -20,7 +20,8 @@ RUN npm run build --workspace web
 # Stage 2: Build Go backend with embedded frontend
 # Pinned to 1.27.4 (matches `toolchain go1.27.4` in go.mod) so the runtime
 # image is built with the patched stdlib. Bump in lockstep with go.mod's
-# toolchain directive and docker/Dockerfile.supervisor.
+# toolchain directive, docker/Dockerfile.supervisor and
+# docker/Dockerfile.oidc-test-issuer.
 FROM golang:1.27.4-alpine AS backend-builder
 
 WORKDIR /app

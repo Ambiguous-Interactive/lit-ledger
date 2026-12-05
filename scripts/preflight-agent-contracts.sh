@@ -232,7 +232,7 @@ is_docker_workspace_manifest_contract_path() {
 is_go_mod_version_contract_path() {
     local path="$1"
     case "$path" in
-        go.mod|docker/Dockerfile|docker/Dockerfile.supervisor|.devcontainer/Dockerfile|scripts/go-mod-version.test.sh)
+        go.mod|docker/Dockerfile|docker/Dockerfile.supervisor|docker/Dockerfile.oidc-test-issuer|.devcontainer/Dockerfile|scripts/go-mod-version.test.sh)
             return 0
             ;;
         *)

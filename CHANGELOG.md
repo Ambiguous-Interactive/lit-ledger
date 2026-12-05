@@ -10,6 +10,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Contributors can test single sign-on end to end without a real identity provider. `docker compose -f docker/docker-compose.oidc-test.yml up --build --wait` starts the server image with a test OIDC issuer that signs in one fixed user after a button press, and allows the mobile app's `litledger:///auth/callback` redirect. `npm run test:e2e:compose --workspace web` then redeems an OIDC invitation in Chromium and completes the sign-in the app performs. The issuer signs anyone in, so the stack binds to loopback and is for test machines only.
+
 - The mobile app checks a server with `GET /api/server-info` before sign-in. It says so when the address is not a Lit Ledger server, when the server needs a newer app, when the server runs a release the app no longer supports, or when the server does not allow sign-in from the app. When the server rejects the session with a 401, the app clears it and returns to sign-in. `apps/mobile/eas.json` defines `development`, `preview` and `production` build profiles.
 
 - The server can run on Postgres. Set `DB_DIALECT=postgres` and `DATABASE_URL`, and run `lit-ledger migrate` to apply migrations before a deploy. A connection string that sets `options` or `search_path`, or a `DATABASE_URL` without `DB_DIALECT=postgres`, stops startup with an error. On Postgres, `POST /api/backups` returns 409 because the built-in backup copies a SQLite file.

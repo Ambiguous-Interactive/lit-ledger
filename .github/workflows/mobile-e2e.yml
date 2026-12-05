@@ -1,0 +1,90 @@
+name: Mobile E2E
+
+# Runs the sign-in stack that the mobile end-to-end tests use: the release
+# server image and a test OIDC issuer, from docker/docker-compose.oidc-test.yml.
+# Chromium redeems an OIDC invitation on the web. It then completes the
+# sign-in the app performs, with the browser standing in for the app's auth
+# session. Pull requests run it when the stack, the spec, or the server's or
+# the web app's sign-in code changes, and a weekly run catches drift.
+on:
+  pull_request:
+    paths:
+      - "cmd/oidc-test-issuer/**"
+      - "docker/Dockerfile"
+      - "docker/Dockerfile.oidc-test-issuer"
+      - "docker/docker-compose.oidc-test.yml"
+      - "internal/api/auth.go"
+      - "internal/api/server_info.go"
+      - "internal/config/config.go"
+      - "internal/oidcurl/**"
+      - "internal/services/auth_service.go"
+      - "internal/services/oidc_provider.go"
+      - "packages/api-client/src/index.ts"
+      - "web/src/lib/auth-*.ts"
+      - "web/src/lib/session-storage.ts"
+      - "web/src/pages/auth/**"
+      - "web/e2e/compose/**"
+      - "web/playwright.compose.config.ts"
+      - ".github/workflows/mobile-e2e.yml"
+  schedule:
+    - cron: "23 7 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: mobile-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  COMPOSE_FILE: docker/docker-compose.oidc-test.yml
+
+jobs:
+  oidc-sign-in:
+    name: OIDC sign-in on the compose stack
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+
+      - name: Set up project npm
+        uses: ./.github/actions/setup-npm
+
+      - name: Install workspace dependencies
+        run: npm ci
+
+      - name: Start the server and the test issuer
+        run: docker compose up --build --wait --wait-timeout 300
+
+      - name: Install Playwright browser
+        run: npm exec --workspace web -- playwright install --with-deps chromium
+
+      - name: Sign in on the web and as the app
+        run: npm run test:e2e:compose --workspace web
+
+      - name: Show the stack's logs
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Upload the sign-in captures
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: oidc-sign-in-captures
+          path: web/test-results/compose
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Stop the stack
+        if: always()
+        run: docker compose down --volumes
