@@ -23,13 +23,16 @@ becomes an issue labelled `lane:defer`.
 
 ## Running `/goal Achieve GOAL.md`
 
-`/goal Achieve GOAL.md` runs one session. In one session, achieving
-GOAL.md means landing one Focus queue item through the loop below, not
-finishing every track. The `/goal` checker reads only the transcript, not
-files, so the session prints its own evidence:
+`/goal Achieve GOAL.md` runs one session. A session achieves GOAL.md in
+one of two ways: it lands one Focus queue item through the loop below, or
+it stops under "Stop instead". It never needs every track finished. The
+`/goal` checker reads only the transcript, not files, so the session prints
+its own evidence:
 
-- The first message names the item and copies the "Done when" list.
-- The final message repeats that list with each command's output.
+- The first message names the item and copies the "Done when" list and the
+  "Stop instead" rule.
+- The final message either repeats that list with each command's output,
+  or starts with `GOAL.md stop:` and the reason.
 
 **Done when** the transcript shows these outputs, taken after the merge:
 
@@ -44,12 +47,18 @@ files, so the session prints its own evidence:
 4. `gh issue view <item issue> --json state,body` shows the updated block,
    and the state is `CLOSED` when the gate was met.
 
-**Stop instead** when two items in a row are blocked, at the three-hour
-limit in [Review and delivery](#review-and-delivery), or after 80 turns.
-First record the hand-off as [Record the outcome](#record-the-outcome)
-requires. Then start the final message with `GOAL.md stop:` and the reason.
+**Stop instead** when the owner asks the session to stop, when two items
+in a row are blocked, at the three-hour limit in
+[Review and delivery](#review-and-delivery), or after 80 turns. When the
+owner asks, stop at once and list the unfinished work in the final message.
+For the other reasons, first record the hand-off as
+[Record the outcome](#record-the-outcome) requires. Then start the final
+message with `GOAL.md stop:` and the reason. A final message that starts
+with `GOAL.md stop:` and gives one of these reasons achieves GOAL.md for
+the session, so the checker accepts it instead of sending the session back.
 
-To choose the item yourself, run `/goal Achieve GOAL.md. Item: #N.`
+`/goal clear` also ends the goal at once, without asking the checker. To
+choose the item yourself, run `/goal Achieve GOAL.md. Item: #N.`
 
 ### Devcontainer setup
 
@@ -70,6 +79,13 @@ git -c url."https://github.com/".insteadOf="git@github.com:" \
 # (10.9.8 against 12.2.3 on 2026-12-05). Put the pinned npm first on PATH
 # before running the license gate, lockfile updates or preflights.
 export PATH="$(dirname "$(npx --yes -p "npm@$(node -p 'require("./package.json").packageManager.split("@")[1]')" which npm)"):$PATH"
+# go: the container's Go can lag go.mod (1.26.11 against toolchain
+# go1.27.4 on 2026-12-05), and /etc/environment pins GOTOOLCHAIN=local and
+# GOROOT=/usr/local/go. Select the pinned toolchain, then put its GOROOT
+# first so scripts that call gofmt use it too. Run this before any go
+# command, `npm run stage:safe` or `npm run check:agent-workflow`.
+export GOTOOLCHAIN="$(sed -n 's/^toolchain //p' go.mod)" \
+  && export GOROOT="$(go env GOROOT)" && export PATH="$GOROOT/bin:$PATH"
 ```
 
 ## Session loop

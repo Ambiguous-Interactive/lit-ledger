@@ -21,7 +21,11 @@ messages. The short condition is enough. The pattern is adapted from
 - **Running several items:** start a fresh session for each one with the
   same prompt.
 - **Inspecting and stopping:** `/goal` with no argument shows the condition,
-  the turns and the evaluator's last reason. `/goal clear` stops it.
+  the turns and the evaluator's last reason. `/goal clear` ends the goal at
+  once. Telling the session to stop also works: an owner's request is one
+  of GOAL.md's stop reasons, and the session's first message copies that
+  rule, so the checker accepts the `GOAL.md stop:` reply instead of sending
+  the session back.
 - **Handoff between sessions:** a goal doesn't carry over to a new session,
   so every session must leave the Focus queue, tracker #360 and the item's
   issue block current. That state is what the next session reads.
