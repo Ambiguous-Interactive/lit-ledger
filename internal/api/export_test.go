@@ -1,6 +1,10 @@
 package api
 
-import "github.com/wallstop/lit-ledger/internal/services"
+import (
+	"testing"
+
+	"github.com/wallstop/lit-ledger/internal/services"
+)
 
 // Test-only re-exports of unexported config value validators so the external
 // api_test package can assert on their ValidationError shape directly without
@@ -23,4 +27,16 @@ func ExportValidateCalibreEnabledValue(value string) error {
 // handler after reading the schedule from the real repository.
 func ExportNewCalibreScheduleHandlerWithReader(scheduler *services.SchedulerService, repo calibreScheduleReader) *CalibreScheduleHandler {
 	return &CalibreScheduleHandler{scheduler: scheduler, repo: repo}
+}
+
+// ExportRegisteredServerRoutes returns the "METHOD /path" routes that the
+// contract tests' AST walker finds in RegisterRoutes and cmd/server/main.go.
+func ExportRegisteredServerRoutes(t *testing.T) map[string]struct{} {
+	t.Helper()
+
+	routes := map[string]struct{}{}
+	for key := range registeredServerRoutes(t, repositoryRoot(t)) {
+		routes[formatRouteContractKey(key)] = struct{}{}
+	}
+	return routes
 }

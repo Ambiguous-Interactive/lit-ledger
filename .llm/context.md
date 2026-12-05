@@ -194,6 +194,7 @@ Significant changes go through multi-stage review:
 
 - Update README.md for user-facing changes
 - OpenAPI object schemas closed with `additionalProperties: false` MUST NOT be extended via `allOf`; flatten the final schema or close only the final object.
+- Every registered `/api/*` route needs a `docs/openapi.yaml` operation. `internal/api/testdata/openapi-undocumented-routes.txt` is a shrink-only allowlist of older routes: when you document one, delete its line and lower `# Count:`; never add a line. Enforced by `TestRegisteredAPIRoutesAreDocumented`.
 - All exported Go symbols require doc comments
 - Markdown code blocks require language specifiers
 - PLAN.md is remaining work only — a backlog, not a work log. Completing an item means recording it in `progress/session-NNN-*.md` (+ `CHANGELOG.md` if user-visible) and **deleting** it from PLAN.md, never checking a box. No `- [x]`, no `✅` evidence, no bullet body over 10 lines, 800-line budget. See [lean-planning-docs](./skills/lean-planning-docs.md). Run `make lint-plan-leanness`.

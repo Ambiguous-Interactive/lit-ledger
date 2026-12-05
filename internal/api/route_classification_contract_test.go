@@ -92,17 +92,7 @@ func TestRouteClassificationCoversEveryRegisteredRoute(t *testing.T) {
 	t.Parallel()
 
 	repoRoot := repositoryRoot(t)
-	registered := registeredRoutesForClassification(
-		t,
-		routeWalkTarget{
-			SourcePath:   filepath.Join(repoRoot, "internal", "api", "router.go"),
-			FunctionName: "RegisterRoutes",
-		},
-		routeWalkTarget{
-			SourcePath:   filepath.Join(repoRoot, "cmd", "server", "main.go"),
-			FunctionName: "run",
-		},
-	)
+	registered := registeredServerRoutes(t, repoRoot)
 	fixture := loadRouteClassificationFixture(t, filepath.Join(repoRoot, "docs", "permissions", "route-classification.yaml"))
 
 	fixtureKeys := map[routeContractKey]routeClassificationEntry{}
