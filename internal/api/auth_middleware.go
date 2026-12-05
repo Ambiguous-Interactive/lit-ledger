@@ -319,6 +319,8 @@ func routeAuthenticationIsPublic(method, routePath, requestPath string) bool {
 		return true
 	case method == http.MethodGet && requestPath == "/api/health":
 		return true
+	case method == http.MethodGet && routePath == "/api/server-info":
+		return true
 	default:
 		return false
 	}

@@ -30,7 +30,6 @@ item's whole gate passes, delete its line here in the PR that lands it, and
 the tracker shows it checked. Split an item that cannot fit one session into
 lettered items in place. `[owner]` items wait on the list below.
 
-- [ ] **S2** `GET /api/server-info` capability endpoint (#364).
 - [ ] **O3** Relicense to MIT-0 (Ambiguous Interactive); DCO, SECURITY, CoC (#365).
 - [ ] **S3a** Boot on Postgres via `DB_DIALECT`/`DATABASE_URL`; measure gap (#366).
 - [ ] **M1** Mobile data layer, server compatibility check, `eas.json` (#367).

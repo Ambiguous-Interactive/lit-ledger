@@ -45,6 +45,7 @@ import type {
   ReserveUploadSessionRequest,
   RevokeInvitationRequest,
   RevokeInvitationResponse,
+  ServerInfoResponse,
   SystemStatusResponse,
   UpdateCollectionRequest,
   UpdateLibraryRequest,
@@ -105,6 +106,7 @@ export const apiPaths = [
   "/api/profile/delete",
   "/api/profile/export",
   "/api/profile/export/storygraph",
+  "/api/server-info",
   "/api/system/status",
   "/api/upload-session-content",
   "/api/upload-session-publication",
@@ -607,6 +609,12 @@ export function exportStoryGraphReadingHistory(
   options: ApiClientOptions = {},
 ): Promise<Response> {
   return requestResponse("GET", "/api/profile/export/storygraph", options);
+}
+
+export function getServerInfo(
+  options: ApiClientOptions = {},
+): Promise<ServerInfoResponse> {
+  return requestJson<ServerInfoResponse>("GET", "/api/server-info", options);
 }
 
 export function getSystemStatus(

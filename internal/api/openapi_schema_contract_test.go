@@ -485,3 +485,23 @@ func yamlNodeCanonicalString(node *yaml.Node) string {
 		return fmt.Sprintf("<kind:%d>", node.Kind)
 	}
 }
+
+// TestOpenAPIServerInfoSchemasStayOpen keeps the discovery document readable
+// across API versions. Every client version reads /api/server-info, and the
+// versioning policy lets a server add response fields without bumping
+// apiVersion, so these schemas must not be closed by additionalProperties:false.
+func TestOpenAPIServerInfoSchemasStayOpen(t *testing.T) {
+	t.Parallel()
+
+	schemas := openAPIComponentSchemas(t, loadOpenAPINode(t, filepath.Join(repositoryRoot(t), "docs", "openapi.yaml")))
+	for _, name := range []string{"ServerInfoResponse", "ServerInfoPayload", "ServerInfoAuth"} {
+		schema, ok := schemas[name]
+		if !ok {
+			t.Errorf("components.schemas.%s is missing", name)
+			continue
+		}
+		if openAPIAdditionalPropertiesFalse(schema) {
+			t.Errorf("components.schemas.%s sets additionalProperties: false; the discovery document must accept fields a newer server adds", name)
+		}
+	}
+}

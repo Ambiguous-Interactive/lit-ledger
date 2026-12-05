@@ -167,6 +167,23 @@ export interface HealthPayload {
 
 export type HealthResponse = ItemResponse<HealthPayload>;
 
+export interface ServerInfoAuth {
+  oidc: boolean;
+  nativeRedirect: boolean;
+  invitations: boolean;
+}
+
+export interface ServerInfoPayload {
+  name: "lit-ledger";
+  version: string;
+  apiVersion: number;
+  minClientApiVersion: number;
+  features: string[];
+  auth: ServerInfoAuth;
+}
+
+export type ServerInfoResponse = ItemResponse<ServerInfoPayload>;
+
 export interface SubsystemStatus {
   available: boolean;
   reason?: string;

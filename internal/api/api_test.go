@@ -101,6 +101,8 @@ func testRequestUsesDefaultBearer(method, path string) bool {
 		return false
 	case requestPath == "/api/health":
 		return false
+	case requestPath == "/api/server-info":
+		return false
 	case requestPath == "/api/push/test":
 		return false
 	case requestPath == "/api/admin/reattribute-source":

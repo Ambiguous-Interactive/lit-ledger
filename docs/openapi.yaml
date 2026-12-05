@@ -2,6 +2,23 @@ openapi: 3.1.0
 info:
   title: Lit Ledger API
   version: 0.1.0
+  description: >
+    Versioning policy. `GET /api/server-info` reports `apiVersion`, the API
+    version this server implements, and `minClientApiVersion`, the oldest
+    client API version it still serves. Additive changes keep `apiVersion`:
+    new endpoints, new optional request fields, new response fields, and new
+    `features` identifiers. Clients must ignore response fields and features
+    they do not know. A response schema with `additionalProperties: false`
+    describes what this version sends; it does not let a client reject fields
+    a newer server adds. The server-info schemas stay open because every
+    client version reads them. A breaking change increments `apiVersion`:
+    removing or renaming an endpoint, field, or feature identifier, adding a
+    required request field, or changing a field's type or meaning. After such
+    a bump the server keeps serving the previous shape for one more minor
+    release, and only then raises `minClientApiVersion`. A client that
+    implements API version N can use a server whose `minClientApiVersion` is
+    at most N and whose `apiVersion` is at least the oldest version the
+    client supports.
 servers:
   - url: /
 paths:
@@ -1749,6 +1766,28 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthResponse"
+  /api/server-info:
+    get:
+      operationId: getServerInfo
+      summary: Describe the server's identity, API version range, and capabilities.
+      description: >
+        Public, unauthenticated discovery document that clients read before
+        sign-in to decide whether they can use this server. It reports the
+        product name, the build version, the API version range from the
+        versioning policy in `info.description`, and capability flags. It
+        never exposes hosts, paths, or configuration values. Requests are
+        rate-limited per client.
+      tags:
+        - system
+      responses:
+        "200":
+          description: Server identity, API version range, and capabilities.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerInfoResponse"
+        "429":
+          description: Discovery requests are rate-limited.
   /api/system/status:
     get:
       operationId: getSystemStatus
@@ -3223,6 +3262,70 @@ components:
       properties:
         data:
           $ref: "#/components/schemas/HealthPayload"
+    ServerInfoAuth:
+      type: object
+      required:
+        - oidc
+        - nativeRedirect
+        - invitations
+      properties:
+        oidc:
+          type: boolean
+          description: OIDC sign-in is configured.
+        nativeRedirect:
+          type: boolean
+          description: >
+            Native apps can start OIDC sign-in through `POST
+            /api/auth/oidc/start` with an allowlisted custom-scheme redirect.
+        invitations:
+          type: boolean
+          description: The server redeems library invitations.
+    ServerInfoPayload:
+      type: object
+      required:
+        - name
+        - version
+        - apiVersion
+        - minClientApiVersion
+        - features
+        - auth
+      properties:
+        name:
+          type: string
+          enum:
+            - lit-ledger
+        version:
+          type: string
+          description: >
+            Build version, such as `v1.4.0` or a Go pseudo-version, or `dev`
+            for a build without version control information.
+        apiVersion:
+          type: integer
+          minimum: 1
+          description: The API version this server implements.
+        minClientApiVersion:
+          type: integer
+          minimum: 1
+          description: The oldest client API version this server still serves.
+        features:
+          type: array
+          uniqueItems: true
+          description: >
+            Optional capabilities this server offers. Known identifiers are
+            `koreaderSync` (KOReader progress sync), `opds` (the OPDS
+            catalog), and `uploads` (EPUB upload staging is configured).
+            Clients must ignore identifiers they do not know.
+          items:
+            type: string
+        auth:
+          $ref: "#/components/schemas/ServerInfoAuth"
+    ServerInfoResponse:
+      type: object
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/ServerInfoPayload"
     SubsystemStatus:
       type: object
       additionalProperties: false

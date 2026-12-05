@@ -10,6 +10,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Apps can check a server before sign-in with `GET /api/server-info`. It reports the build version, the API version range, optional features, and which sign-in methods are available, without exposing hosts, paths, or configuration. The versioning policy is in `docs/openapi.yaml`.
+
 - Windows ARM64 releases include a native Lit Ledger ZIP with its SHA-256 checksum listed in `checksums.txt`.
 
 - The development container installs GitHub's native MCP server and registers it with Codex for trusted Lit Ledger workspaces.

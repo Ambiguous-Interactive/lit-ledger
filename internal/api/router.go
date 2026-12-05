@@ -292,6 +292,34 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.POST("/api/auth/invitations/redeem", auth.RedeemInvitation)
 	e.POST("/api/auth/invitations/oidc/start", auth.StartOIDCInvitation)
 
+	// Discovery for clients before sign-in. The payload is fixed at startup,
+	// so the limiter only bounds anonymous floods.
+	serverInfo := newServerInfoHandler(serverBuildVersion(), serverInfoAuthPayload{
+		OIDC:           identitySvc.OIDCEnabled(),
+		NativeRedirect: auth.nativeOIDCConfigured(),
+		Invitations:    true,
+	}, uploadStorage != nil)
+	serverInfoRateLimit := middleware.RateLimiterWithConfig(middleware.RateLimiterConfig{
+		Store: middleware.NewRateLimiterMemoryStoreWithConfig(middleware.RateLimiterMemoryStoreConfig{
+			Rate:      5,
+			Burst:     20,
+			ExpiresIn: time.Minute,
+		}),
+		IdentifierExtractor: func(c *echo.Context) (string, error) {
+			return requestRateLimitIdentifier(c.Request(), cfg.TrustProxyHeaders, cfg.TrustedProxyCIDRs), nil
+		},
+		DenyHandler: func(c *echo.Context, identifier string, err error) error {
+			c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("rate limited server info request: identifier=%q", identifier))
+			return c.JSON(http.StatusTooManyRequests, ErrorResponse{
+				Error: ErrorDetail{
+					Code:    http.StatusTooManyRequests,
+					Message: "too many requests",
+				},
+			})
+		},
+	})
+	e.GET("/api/server-info", serverInfo.ServerInfo, serverInfoRateLimit)
+
 	// Audit routes
 	e.GET("/api/audit/events", audit.List)
 

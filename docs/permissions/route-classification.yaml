@@ -43,6 +43,14 @@ classifications:
       required and whether OIDC login is configured) so unauthenticated
       clients can route to bootstrap vs. login. Exposes only low-sensitivity
       booleans; no secrets or principal required.
+  - method: GET
+    path: /api/server-info
+    classification: public
+    rationale: >-
+      Discovery document that apps read before sign-in to check the server
+      is Lit Ledger and speaks a compatible API version. Exposes only the
+      build version, the API version range, and capability flags; no hosts,
+      paths, or config values. Rate-limited per client.
   - method: POST
     path: /api/auth/bootstrap
     classification: public
