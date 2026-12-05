@@ -332,6 +332,14 @@ const baseWorkflow = () => ({
           name: "Test mobile unused export guard",
           run: "npm run test:mobile-unused-exports",
         },
+        {
+          name: "Check mobile bundle has one React",
+          run: "npm run check:mobile-bundle",
+        },
+        {
+          name: "Test mobile bundle check",
+          run: "npm run test:mobile-bundle",
+        },
       ],
     },
     [DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID]: {
@@ -1918,6 +1926,15 @@ test("api-contracts job must gate mobile unused export checks", () => {
         `jobs.${API_CONTRACTS_JOB_ID} must run npm run check:mobile-unused-exports before npm run test:mobile-unused-exports`,
       ],
     },
+    ...["check:mobile-bundle", "test:mobile-bundle"].map((script) => ({
+      name: `missing ${script}`,
+      mutate: (workflow) => {
+        workflow.jobs[API_CONTRACTS_JOB_ID].steps = workflow.jobs[
+          API_CONTRACTS_JOB_ID
+        ].steps.filter((step) => step.run !== `npm run ${script}`);
+      },
+      want: [`jobs.${API_CONTRACTS_JOB_ID} must run npm run ${script}`],
+    })),
   ];
 
   for (const { name, mutate, want } of cases) {

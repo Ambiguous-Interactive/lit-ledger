@@ -599,6 +599,12 @@ jobs:
       - name: Test mobile unused export guard
         run: npm run test:mobile-unused-exports
 
+      - name: Check mobile bundle has one React
+        run: npm run check:mobile-bundle
+
+      - name: Test mobile bundle check
+        run: npm run test:mobile-bundle
+
       - name: Verify permission matrix internal consistency
         run: npm run check:permissions
 

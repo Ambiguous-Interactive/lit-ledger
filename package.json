@@ -17,6 +17,8 @@
     "test:mobile": "npm test --workspace @lit-ledger/mobile",
     "check:mobile-unused-exports": "node scripts/check-mobile-unused-exports.mjs",
     "test:mobile-unused-exports": "node --test scripts/check-mobile-unused-exports.test.mjs",
+    "check:mobile-bundle": "node scripts/check-mobile-bundle.mjs",
+    "test:mobile-bundle": "node --test scripts/check-mobile-bundle.test.mjs",
     "generate:api-client": "node scripts/generate-api-client.mjs",
     "check:api-client": "node scripts/generate-api-client.mjs --check",
     "test:api-client-generator": "node --test scripts/generate-api-client.test.mjs",

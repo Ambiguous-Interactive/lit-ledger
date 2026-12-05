@@ -597,6 +597,21 @@ is_esm_entrypoint_contract_path() {
     esac
 }
 
+is_mobile_bundle_path() {
+    local path="$1"
+    case "$path" in
+        apps/mobile/app.json|apps/mobile/package.json|apps/mobile/metro.config.js|apps/mobile/babel.config.js|package-lock.json)
+            return 0
+            ;;
+        scripts/check-mobile-bundle.mjs|scripts/check-mobile-bundle.test.mjs)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 is_mobile_unused_exports_path() {
     local path="$1"
     case "$path" in
@@ -737,6 +752,7 @@ main() {
     local run_exec_bit_contracts=false
     local run_esm_entrypoint_contracts=false
     local run_mobile_unused_exports=false
+    local run_mobile_bundle=false
     local run_settings_registry_mirror=false
     local run_skills_index_mirror=false
     local run_postgres_contract_step_mirror=false
@@ -839,6 +855,9 @@ main() {
         if is_mobile_unused_exports_path "$changed_path"; then
             run_mobile_unused_exports=true
         fi
+        if is_mobile_bundle_path "$changed_path"; then
+            run_mobile_bundle=true
+        fi
         if is_settings_registry_mirror_path "$changed_path"; then
             run_settings_registry_mirror=true
         fi
@@ -905,6 +924,8 @@ main() {
     run_make_target_if_needed "$run_esm_entrypoint_contracts" "test-esm-entrypoint-contracts" "ESM entrypoint contracts"
     run_npm_script_if_needed "$run_mobile_unused_exports" "check:mobile-unused-exports" "mobile unused export check"
     run_npm_script_if_needed "$run_mobile_unused_exports" "test:mobile-unused-exports" "mobile unused export guard tests"
+    run_npm_script_if_needed "$run_mobile_bundle" "check:mobile-bundle" "mobile bundle React check"
+    run_npm_script_if_needed "$run_mobile_bundle" "test:mobile-bundle" "mobile bundle check tests"
     run_contract_if_needed "$run_settings_registry_mirror" "$SETTINGS_REGISTRY_MIRROR_SCRIPT" "settings-registry mirror lint"
     run_make_target_if_needed "$run_skills_index_mirror" "lint-llm-instructions" "skills-index mirror lint"
     run_contract_if_needed "$run_postgres_contract_step_mirror" "$POSTGRES_CONTRACT_STEP_MIRROR_SCRIPT" "Postgres contract-step mirror lint"

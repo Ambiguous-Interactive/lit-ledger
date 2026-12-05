@@ -1122,6 +1122,24 @@ EOF
     git reset --hard HEAD >/dev/null 2>&1
     rm -rf apps
 
+    echo "// mobile bundle check update" >> scripts/check-mobile-bundle.mjs
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for mobile bundle check changes"
+    assert_log_contains "$contract_log" "check:mobile-bundle" "preflight agent contracts must run the mobile bundle check when the check changes"
+    assert_log_contains "$contract_log" "test:mobile-bundle" "preflight agent contracts must run the mobile bundle check tests when the check changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+    rm -f scripts/check-mobile-bundle.mjs
+
+    mkdir -p apps/mobile
+    echo '{"expo":{"name":"lit-ledger"}}' > apps/mobile/app.json
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for Expo app config changes"
+    assert_log_contains "$contract_log" "check:mobile-bundle" "preflight agent contracts must run the mobile bundle check when the Expo app config changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+    rm -rf apps
+
     echo "// devcontainer update" >> .devcontainer/devcontainer.json
     : > "$contract_log"
     run_preflight "preflight agent contracts must pass for .devcontainer changes"

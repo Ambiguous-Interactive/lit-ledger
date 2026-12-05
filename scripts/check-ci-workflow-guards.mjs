@@ -833,6 +833,8 @@ const validateApiContractsJob = (jobs, errors) => {
     "npm run typecheck:mobile",
     "npm run check:mobile-unused-exports",
     "npm run test:mobile-unused-exports",
+    "npm run check:mobile-bundle",
+    "npm run test:mobile-bundle",
   ];
   const indexes = requiredRuns.map((line) => {
     const index = findStepIndex(job, (step) =>
