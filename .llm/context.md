@@ -7,7 +7,7 @@ Procedural skills are in the [skills/](./skills/) directory.
 **Project**: `lit-ledger`
 **Repository**: <https://github.com/wallstop/lit-ledger>
 **Languages**: Go, Python, Shell, SQL, Markdown
-**License**: MIT
+**License**: MIT-0
 
 **Description**: Library management software — manages books, digital media, and physical collections.
 

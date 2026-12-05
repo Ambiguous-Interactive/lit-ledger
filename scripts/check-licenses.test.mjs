@@ -12,7 +12,10 @@ import {
   GO_PACKAGES,
   GO_TARGETS,
   NO_LICENSE,
+  PROJECT_LICENSE_TEXTS,
+  collectProject,
   evaluateInventory,
+  evaluateProject,
   goPackagesFromReports,
   isLicenseAllowed,
   npmPackagesFromTree,
@@ -27,12 +30,28 @@ const policyPath = join(repoRoot, "scripts", "license-policy.json");
 const fixturePolicy = () => ({
   allowed: [
     { id: "MIT" },
+    { id: "MIT-0" },
     { id: "Apache-2.0" },
     { id: "BSD-3-Clause" },
     { id: "ISC" },
   ],
   aggregation: [],
   exceptions: [],
+  project: { license: "MIT-0", holder: "Fixture Holder" },
+});
+
+const fixtureLicenseText = ({
+  title = PROJECT_LICENSE_TEXTS["MIT-0"].title,
+  copyright = "Copyright (c) 2026 Fixture Holder",
+  body = PROJECT_LICENSE_TEXTS["MIT-0"].body,
+} = {}) => `${title}\n\n${copyright}\n\n${body}\n`;
+
+const fixtureProject = () => ({
+  licenseText: fixtureLicenseText(),
+  manifests: [
+    { path: "package.json", license: "MIT-0" },
+    { path: "web/package.json", license: "MIT-0" },
+  ],
 });
 
 const npmArtifact = (packages) => ({
@@ -49,6 +68,7 @@ const gplFixture = () => ({
       { name: "gpl-widget", version: "2.0.0", license: "GPL-3.0" },
     ]),
   ],
+  project: fixtureProject(),
 });
 
 test("license expressions pass only when allowed terms cover them", () => {
@@ -266,6 +286,22 @@ test("policy validation rejects copyleft allowlists and unexplained exceptions",
         }),
       /artifact/,
     ],
+    ["no project", (p) => delete p.project, /policy\.project\.license/],
+    [
+      "project license without canonical text",
+      (p) => (p.project.license = "Apache-2.0"),
+      /policy\.project\.license/,
+    ],
+    [
+      "project license off the allowlist",
+      (p) => (p.allowed = p.allowed.filter(({ id }) => id !== "MIT-0")),
+      /must list the project's own license MIT-0/,
+    ],
+    [
+      "project without holder",
+      (p) => (p.project.holder = " "),
+      /policy\.project\.holder/,
+    ],
   ]) {
     const policy = fixturePolicy();
     mutate(policy);
@@ -295,6 +331,7 @@ test("a package without a license fails unless an exception names NOASSERTION", 
         packages: [{ name: "example.com/mystery", license: "" }],
       },
     ],
+    project: fixtureProject(),
   };
   const red = evaluateInventory(inventory, fixturePolicy());
   assert.deepEqual(
@@ -341,6 +378,162 @@ test("the committed policy is valid and records the Calibre aggregation", () => 
   );
   assert.ok(calibre, "policy.aggregation must explain Calibre");
   assert.equal(calibre.license, "GPL-3.0");
+  assert.deepEqual(policy.project, {
+    license: "MIT-0",
+    holder: "Ambiguous Interactive",
+  });
+});
+
+test("the repository declares the project license in LICENSE and every package.json", () => {
+  const policy = JSON.parse(readFileSync(policyPath, "utf8"));
+  const project = collectProject();
+  const paths = project.manifests.map(({ path }) => path);
+  for (const path of [
+    "package.json",
+    "web/package.json",
+    "apps/mobile/package.json",
+    "packages/api-client/package.json",
+    "packages/domain/package.json",
+  ]) {
+    assert.ok(paths.includes(path), `${path} is not checked: ${paths}`);
+  }
+  assert.deepEqual(evaluateProject(project, policy.project), []);
+});
+
+test("LICENSE and every package.json must declare the project license", () => {
+  const mitBody = PROJECT_LICENSE_TEXTS["MIT-0"].body.replace(
+    "furnished to do so.",
+    "furnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.",
+  );
+  for (const [label, mutate, expected] of [
+    ["consistent", () => {}, []],
+    [
+      "a year range without (c)",
+      (p) => {
+        p.licenseText = fixtureLicenseText({
+          copyright: "Copyright 2025-2026 Fixture Holder",
+        });
+      },
+      [],
+    ],
+    [
+      "reflowed lines and CRLF endings",
+      (p) => {
+        p.licenseText = p.licenseText
+          .replaceAll(" ", "\r\n")
+          .replaceAll("\n\n", "\n");
+      },
+      [],
+    ],
+    [
+      "the MIT text",
+      (p) => {
+        p.licenseText = fixtureLicenseText({
+          title: "MIT License",
+          body: mitBody,
+        });
+      },
+      [/^LICENSE must be the MIT-0 text/],
+    ],
+    [
+      "an added condition",
+      (p) => {
+        p.licenseText += "\nThis license does not cover the logo.\n";
+      },
+      [/^LICENSE must be the MIT-0 text/],
+    ],
+    [
+      "another holder",
+      (p) => {
+        p.licenseText = fixtureLicenseText({
+          copyright: "Copyright (c) 2026 Someone Else",
+        });
+      },
+      [/^LICENSE .*"Copyright \(c\) <year> Fixture Holder"$/],
+    ],
+    [
+      "no copyright line",
+      (p) => {
+        p.licenseText = fixtureLicenseText({ copyright: "" });
+      },
+      [/^LICENSE must be the MIT-0 text/],
+    ],
+    [
+      "a package.json without a license",
+      (p) => delete p.manifests[1].license,
+      [/^web\/package\.json declares no license; set "license": "MIT-0"$/],
+    ],
+    [
+      "a package.json with MIT",
+      (p) => (p.manifests[0].license = "MIT"),
+      [/^package\.json declares "MIT"; set "license": "MIT-0"$/],
+    ],
+    [
+      "a package.json with the legacy license object",
+      (p) => (p.manifests[1].license = { type: "MIT-0" }),
+      [/^web\/package\.json declares \{"type":"MIT-0"\}/],
+    ],
+  ]) {
+    const project = fixtureProject();
+    mutate(project);
+    const errors = evaluateProject(project, fixturePolicy().project);
+    assert.equal(errors.length, expected.length, `${label}: ${errors}`);
+    expected.forEach((pattern, index) =>
+      assert.match(errors[index], pattern, label),
+    );
+  }
+});
+
+test("a project license error fails the gate and the CLI", (t) => {
+  const inventory = gplFixture();
+  inventory.artifacts[0].packages.pop();
+  inventory.project.manifests[1].license = "MIT";
+  const result = evaluateInventory(inventory, fixturePolicy());
+  assert.equal(result.ok, false);
+  assert.equal(result.violations.length, 0);
+  assert.equal(result.projectErrors.length, 1);
+
+  const dir = mkdtempSync(join(tmpdir(), "check-licenses-project-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const policyFile = join(dir, "policy.json");
+  const inventoryFile = join(dir, "inventory.json");
+  const reportFile = join(dir, "report.md");
+  writeFileSync(policyFile, JSON.stringify(fixturePolicy()), "utf8");
+  writeFileSync(inventoryFile, JSON.stringify(inventory), "utf8");
+  const child = spawnSync(
+    process.execPath,
+    [
+      scriptPath,
+      `--policy=${policyFile}`,
+      `--inventory=${inventoryFile}`,
+      `--report=${reportFile}`,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(child.status, 1, child.stdout + child.stderr);
+  assert.match(
+    child.stdout,
+    /PROJECT LICENSE web\/package\.json declares "MIT"/,
+  );
+  assert.match(child.stdout, /1 project license errors/);
+  assert.match(readFileSync(reportFile, "utf8"), /## Project license errors/);
+});
+
+test("an inventory without the project record cannot be evaluated", () => {
+  for (const project of [
+    undefined,
+    { manifests: [{ path: "package.json" }] },
+    { licenseText: "x", manifests: [{ path: "web/package.json" }] },
+    { licenseText: "x", manifests: [null] },
+  ]) {
+    const inventory = gplFixture();
+    inventory.project = project;
+    assert.throws(
+      () => evaluateInventory(inventory, fixturePolicy()),
+      /inventory needs a project/,
+      JSON.stringify(project),
+    );
+  }
 });
 
 test("go-licenses CSV rows become packages", () => {
@@ -418,7 +611,7 @@ test("go-licenses rows merge into one package per library", () => {
   );
 });
 
-test("only the main module's root library is first-party in Go", () => {
+test("the main module is first-party in Go unless its code carries another license", () => {
   const mainModule = "github.com/example/app";
   const { packages, firstParty } = goPackagesFromReports(
     [
@@ -432,15 +625,51 @@ test("only the main module's root library is first-party in Go", () => {
             license: "LGPL-2.1",
             url: "u2",
           },
+          // go-licenses cannot identify the MIT-0 LICENSE, so it reports
+          // each main-module package on its own without a license.
+          { name: `${mainModule}/internal/api`, license: "Unknown", url: "" },
+          { name: `${mainModule}/cmd/server`, license: "Unknown", url: "" },
+          // A separate module whose path extends the main module's.
+          { name: `${mainModule}/tools/gen`, license: "Unknown", url: "" },
+          { name: `${mainModule}-tools/x`, license: "Unknown", url: "" },
+          { name: `${mainModule}sdk`, license: "Unknown", url: "" },
+        ],
+      },
+    ],
+    mainModule,
+    new Set([
+      mainModule,
+      `${mainModule}/internal/api`,
+      `${mainModule}/internal/vendored`,
+      `${mainModule}/cmd/server`,
+    ]),
+  );
+  assert.deepEqual(firstParty, [mainModule]);
+  assert.deepEqual(
+    packages.map(({ name, license }) => [name, license]),
+    [
+      [`${mainModule}-extras`, "GPL-3.0"],
+      [`${mainModule}-tools/x`, NO_LICENSE],
+      [`${mainModule}/internal/vendored`, "LGPL-2.1"],
+      [`${mainModule}/tools/gen`, NO_LICENSE],
+      [`${mainModule}sdk`, NO_LICENSE],
+    ],
+  );
+
+  const withoutModuleMetadata = goPackagesFromReports(
+    [
+      {
+        target: "linux/amd64",
+        rows: [
+          { name: `${mainModule}/internal/api`, license: "Unknown", url: "" },
         ],
       },
     ],
     mainModule,
   );
-  assert.deepEqual(firstParty, [mainModule]);
   assert.deepEqual(
-    packages.map(({ name }) => name),
-    [`${mainModule}-extras`, `${mainModule}/internal/vendored`],
+    withoutModuleMetadata.packages.map(({ name }) => name),
+    [`${mainModule}/internal/api`],
   );
 });
 
@@ -579,7 +808,7 @@ test("an npm alias is checked under the package it installs", () => {
       "Fixture: covers caniuse-lite and nothing installed under its name.",
   });
   const verdict = evaluateInventory(
-    { artifacts: [npmArtifact(result.packages)] },
+    { artifacts: [npmArtifact(result.packages)], project: fixtureProject() },
     policy,
   );
   assert.equal(verdict.ok, false);

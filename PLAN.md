@@ -30,7 +30,6 @@ item's whole gate passes, delete its line here in the PR that lands it, and
 the tracker shows it checked. Split an item that cannot fit one session into
 lettered items in place. `[owner]` items wait on the list below.
 
-- [ ] **O3** Relicense to MIT-0 (Ambiguous Interactive); DCO, SECURITY, CoC (#365).
 - [ ] **S3a** Boot on Postgres via `DB_DIALECT`/`DATABASE_URL`; measure gap (#366).
 - [ ] **M1** Mobile data layer, server compatibility check, `eas.json` (#367).
 - [ ] **S3b** Close the Postgres parity gap from S3a; split as needed (#368).
@@ -56,7 +55,7 @@ lettered items in place. `[owner]` items wait on the list below.
 - [ ] **C6** `litledger.io` docs and self-hosting site (#386).
 
 Deferred (`lane:defer`): push relay (#387), sign-in without an OIDC
-provider (#388), multi-tenant hosting.
+provider (#388), DCO sign-off check (#402), multi-tenant hosting.
 
 ### Waiting on the owner
 

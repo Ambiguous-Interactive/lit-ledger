@@ -338,6 +338,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Changed
 
+- Lit Ledger is licensed under MIT No Attribution (MIT-0), copyright Ambiguous Interactive. Copies and modified versions no longer need to keep the copyright and permission notice. `CONTRIBUTING.md` asks contributors to sign off commits under the Developer Certificate of Origin, `SECURITY.md` explains how to report a vulnerability privately, and `CODE_OF_CONDUCT.md` adopts the Contributor Covenant 2.1.
+
 - Generate OPDS covers in the background for published EPUBs with missing or unreadable embedded cover art. Uploaded EPUBs remain unchanged.
 
 - Use the libc version required by the SQLite driver to keep catalog access and backups on its supported dependency pairing.

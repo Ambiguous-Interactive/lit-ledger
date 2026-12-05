@@ -8,7 +8,7 @@ lit-ledger is a library management system for managing books, digital media,
 and physical collections.
 
 - **Repository**: <https://github.com/wallstop/lit-ledger>
-- **License**: MIT
+- **License**: MIT-0
 - **Languages**: Go, Python, Shell
 
 ## Documentation

@@ -1,9 +1,14 @@
 {
-  "description": "Dependency license policy for the artifacts Lit Ledger ships. scripts/check-licenses.mjs enforces it in the License Check CI job, which CI Success requires. A package passes when its license expression is satisfied by the allowed ids; anything else needs an exception for one artifact with a written reason. A package without a license reports NOASSERTION. An exception that matches nothing fails the gate, so remove it when its package leaves.",
+  "description": "Dependency license policy for the artifacts Lit Ledger ships. scripts/check-licenses.mjs enforces it in the License Check CI job, which CI Success requires. A package passes when its license expression is satisfied by the allowed ids; anything else needs an exception for one artifact with a written reason. A package without a license reports NOASSERTION. An exception that matches nothing fails the gate, so remove it when its package leaves. The project's own license is project.license: LICENSE must be its text with a copyright line naming project.holder, and the root and every workspace package.json must declare it.",
   "scope": [
     "Go modules compiled into ./cmd/server and ./cmd/supervisor for every release target, from go-licenses report. The main module's root library is first-party and is skipped.",
-    "npm packages that every workspace ships: dependencies, optionalDependencies and peerDependencies, without devDependencies, resolved from package-lock.json by npm ls --omit=dev. Workspace links are first-party and are skipped. A package whose code ships in a bundle belongs in dependencies, even when only the bundler reads it."
+    "npm packages that every workspace ships: dependencies, optionalDependencies and peerDependencies, without devDependencies, resolved from package-lock.json by npm ls --omit=dev. Workspace links are first-party and are skipped. A package whose code ships in a bundle belongs in dependencies, even when only the bundler reads it.",
+    "The project's own license: LICENSE and the license field of the root package.json and of every workspace package.json listed in package-lock.json."
   ],
+  "project": {
+    "license": "MIT-0",
+    "holder": "Ambiguous Interactive"
+  },
   "allowed": [
     { "id": "MIT" },
     { "id": "MIT-0" },

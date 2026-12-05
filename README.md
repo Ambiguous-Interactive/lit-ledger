@@ -429,3 +429,11 @@ The `docker/docker-compose.yml` stack stores the lit-ledger app's data (the SQLi
 If an older Compose deployment bind-mounted the host `./data` directory,
 follow the [one-time Docker data migration](docs/runbooks/migrate-docker-app-data.md)
 to copy the SQLite catalog and uploaded media into the named volume.
+
+## Contributing and license
+
+Lit Ledger is licensed under [MIT-0](./LICENSE), copyright Ambiguous
+Interactive. [CONTRIBUTING.md](./CONTRIBUTING.md) explains how changes land
+and the sign-off each commit needs. Report a vulnerability privately as
+[SECURITY.md](./SECURITY.md) explains. Everyone who takes part follows the
+[Code of Conduct](./CODE_OF_CONDUCT.md).

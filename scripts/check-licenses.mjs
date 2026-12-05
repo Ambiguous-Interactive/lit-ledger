@@ -28,6 +28,29 @@ export const GO_TARGETS = ["linux", "darwin", "windows"].flatMap((goos) =>
 export const ECOSYSTEMS = ["go", "npm"];
 // The license marker for a package that declares none, as in SPDX.
 export const NO_LICENSE = "NOASSERTION";
+// The licenses the project itself may carry, as GitHub's license API
+// (GET /licenses/<id>) publishes them, without the copyright line.
+// LICENSE must be the title, one copyright line naming policy.project.holder,
+// then the body. Whitespace is compared loosely.
+export const PROJECT_LICENSE_TEXTS = {
+  "MIT-0": {
+    title: "MIT No Attribution",
+    body: `Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.`,
+  },
+};
 
 const DEFAULT_POLICY = join(repoRoot, "scripts", "license-policy.json");
 const MIN_REASON_LENGTH = 20;
@@ -77,7 +100,8 @@ const HELP = `Usage: check-licenses.mjs [--policy=PATH] [--inventory=PATH]
                          [--write-inventory=PATH] [--report=PATH]
 
 Fails when a shipped artifact depends on a package whose license the
-policy (default scripts/license-policy.json) does not allow.
+policy (default scripts/license-policy.json) does not allow, or when
+LICENSE or a package.json license field differs from the project license.
 
   Go   ${GO_LICENSES_MODULE}@${GO_LICENSES_VERSION} report over
        ${GO_PACKAGES.join(" ")} for ${GO_TARGETS.map(({ goos, goarch }) => `${goos}/${goarch}`).join(", ")}
@@ -89,7 +113,7 @@ policy (default scripts/license-policy.json) does not allow.
 
 Exit codes:
   0  every package is allowed or excepted
-  1  violations, stale exceptions or policy errors
+  1  violations, stale exceptions, policy errors or project license errors
   2  argument, I/O or collection error
 `;
 
@@ -283,6 +307,66 @@ export const validatePolicy = (policy) => {
     }
     seenExceptions.add(key);
   }
+
+  const project = policy.project;
+  if (!Object.hasOwn(PROJECT_LICENSE_TEXTS, project?.license ?? "")) {
+    errors.push(
+      `policy.project.license must name the project's own license, one of ${Object.keys(PROJECT_LICENSE_TEXTS).join(", ")}`,
+    );
+  } else if (!seenIds.has(project.license.toLowerCase())) {
+    errors.push(
+      `policy.allowed must list the project's own license ${project.license}`,
+    );
+  }
+  if (!isNonEmptyString(project?.holder)) {
+    errors.push("policy.project.holder must name the copyright holder");
+  }
+  return errors;
+};
+
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const normalizeWhitespace = (text) => text.replace(/\s+/g, " ").trim();
+
+const isProjectLicenseText = (text, { title, body }, holder) =>
+  new RegExp(
+    `^${[
+      escapeRegExp(title),
+      `Copyright (?:\\(c\\) )?\\d{4}(?:-\\d{4})?`,
+      escapeRegExp(normalizeWhitespace(holder)),
+      escapeRegExp(normalizeWhitespace(body)),
+    ].join(" ")}$`,
+  ).test(normalizeWhitespace(text));
+
+const describeDeclared = (license) =>
+  license === undefined || license === null
+    ? "no license"
+    : JSON.stringify(license);
+
+// Checks the project's own license declarations against policy.project:
+// LICENSE must be that license's text with the holder's copyright line,
+// and the root and every workspace package.json must declare its id.
+export const evaluateProject = (project, policyProject) => {
+  const expected = policyProject?.license;
+  const text = Object.hasOwn(PROJECT_LICENSE_TEXTS, expected ?? "")
+    ? PROJECT_LICENSE_TEXTS[expected]
+    : undefined;
+  if (!text || !isNonEmptyString(policyProject.holder)) {
+    return [];
+  }
+  const errors = [];
+  if (!isProjectLicenseText(project.licenseText, text, policyProject.holder)) {
+    errors.push(
+      `LICENSE must be the ${expected} text, titled "${text.title}", with the copyright line "Copyright (c) <year> ${policyProject.holder}"`,
+    );
+  }
+  for (const { path, license } of project.manifests) {
+    if (license !== expected) {
+      errors.push(
+        `${path} declares ${describeDeclared(license)}; set "license": "${expected}"`,
+      );
+    }
+  }
   return errors;
 };
 
@@ -301,6 +385,17 @@ const assertInventory = (inventory) => {
         `inventory artifact ${JSON.stringify(artifact?.id)} needs an id, a known ecosystem and named packages`,
       );
     }
+  }
+  const project = inventory.project;
+  if (
+    typeof project?.licenseText !== "string" ||
+    !Array.isArray(project.manifests) ||
+    !project.manifests.every((manifest) => isNonEmptyString(manifest?.path)) ||
+    !project.manifests.some((manifest) => manifest.path === "package.json")
+  ) {
+    throw new UsageError(
+      "the inventory needs a project with its LICENSE text and the license of the root and every workspace package.json",
+    );
   }
 };
 
@@ -353,16 +448,19 @@ export const evaluateInventory = (inventory, policy) => {
   const staleExceptions = exceptions.filter(
     (entry) => !usedExceptions.has(entry),
   );
+  const projectErrors = evaluateProject(inventory.project, policy?.project);
   return {
     ok:
       policyErrors.length === 0 &&
       violations.length === 0 &&
-      staleExceptions.length === 0,
+      staleExceptions.length === 0 &&
+      projectErrors.length === 0,
     artifacts,
     violations,
     excepted,
     staleExceptions,
     policyErrors,
+    projectErrors,
   };
 };
 
@@ -400,19 +498,31 @@ const asExpressionTerm = (license) =>
 
 // Merges per-target go-licenses rows into one package per library. A
 // library with several license files ships under all of them, so its
-// licenses join with AND. Only the main module's root library is
-// first-party. go-licenses --ignore matches by string prefix, which would
-// also hide a sibling module such as <module>-extras or code under the
-// module that carries its own license file.
-export const goPackagesFromReports = (reports, mainModule) => {
+// licenses join with AND. The main module is first-party: its root library
+// and each package of it (by `go list` module metadata, in mainPackages)
+// that go-licenses ties to no license file. The classifier cannot identify
+// MIT-0 (google/licenseclassifier#75), so under the project's LICENSE every
+// main-module package comes back alone as "Unknown", and the project license
+// check verifies LICENSE instead. Code under the module with its own
+// recognized license file stays third-party. So does any other module, even
+// one whose path extends the main module's, such as <module>/tools or
+// <module>-extras, which go-licenses --ignore would hide by string prefix.
+export const goPackagesFromReports = (
+  reports,
+  mainModule,
+  mainPackages = new Set(),
+) => {
   const libraries = new Map();
   const firstParty = new Set();
   for (const { target, rows } of reports) {
     for (const { name, license: reported, url } of rows) {
-      // go-licenses reports "Unknown" when it finds no license file.
+      // go-licenses reports "Unknown" when it identifies no license file.
       const license = reported === "Unknown" ? NO_LICENSE : reported;
-      if (name === mainModule) {
-        firstParty.add(name);
+      if (
+        name === mainModule ||
+        (license === NO_LICENSE && mainPackages.has(name))
+      ) {
+        firstParty.add(mainModule);
         continue;
       }
       const entry = libraries.get(name) ?? {
@@ -626,19 +736,39 @@ const collectGo = async () => {
   ).stdout.trim();
   const env = withPathPrefix(hostEnv(), join(goroot, "bin"));
   const mainModule = goMainModule();
+  const mainPackages = new Set();
   const reports = await Promise.all(
     GO_TARGETS.map(async ({ goos, goarch }) => {
-      const { stdout } = await run(binary, ["report", ...GO_PACKAGES], {
-        cwd: repoRoot,
-        env: {
-          ...env,
-          GOROOT: goroot,
-          GOOS: goos,
-          GOARCH: goarch,
-          CGO_ENABLED: "0",
-          GOFLAGS: `-tags=${GO_BUILD_TAGS}`,
-        },
-      });
+      const targetEnv = {
+        ...env,
+        GOROOT: goroot,
+        GOOS: goos,
+        GOARCH: goarch,
+        CGO_ENABLED: "0",
+        GOFLAGS: `-tags=${GO_BUILD_TAGS}`,
+      };
+      const [{ stdout }, listed] = await Promise.all([
+        run(binary, ["report", ...GO_PACKAGES], {
+          cwd: repoRoot,
+          env: targetEnv,
+        }),
+        run(
+          "go",
+          [
+            "list",
+            "-deps",
+            "-f",
+            "{{if .Module}}{{if .Module.Main}}{{.ImportPath}}{{end}}{{end}}",
+            ...GO_PACKAGES,
+          ],
+          { cwd: repoRoot, env: targetEnv },
+        ),
+      ]);
+      for (const line of listed.stdout.split(/\r?\n/)) {
+        if (line.trim() !== "") {
+          mainPackages.add(line.trim());
+        }
+      }
       const rows = parseGoLicensesCsv(stdout);
       if (rows.length === 0) {
         throw new Error(
@@ -648,13 +778,23 @@ const collectGo = async () => {
       return { target: `${goos}/${goarch}`, rows };
     }),
   );
+  // An empty set would turn every main-module package into a violation;
+  // fail with the cause instead.
+  for (const pkg of GO_PACKAGES) {
+    const importPath = `${mainModule}/${pkg.replace(/^\.\//, "")}`;
+    if (!mainPackages.has(importPath)) {
+      throw new Error(
+        `go list -deps did not report ${importPath} in the main module`,
+      );
+    }
+  }
 
   return {
     id: "go",
     ecosystem: "go",
     title: `Go binaries ${GO_PACKAGES.join(", ")}`,
     targets: GO_TARGETS.map(({ goos, goarch }) => `${goos}/${goarch}`),
-    ...goPackagesFromReports(reports, mainModule),
+    ...goPackagesFromReports(reports, mainModule, mainPackages),
   };
 };
 
@@ -783,9 +923,22 @@ const collectNpm = async () => {
   );
 };
 
+// Reads the project's own license declarations: LICENSE and the license
+// field of the root and every workspace package.json.
+export const collectProject = () => ({
+  licenseText: readFileSync(join(repoRoot, "LICENSE"), "utf8"),
+  manifests: [
+    "package.json",
+    ...lockfileWorkspaces().map(({ location }) => `${location}/package.json`),
+  ].map((path) => ({
+    path,
+    license: readJson(join(repoRoot, path), path).license,
+  })),
+});
+
 const collectInventory = async () => {
   const [go, npm] = await Promise.all([collectGo(), collectNpm()]);
-  return { artifacts: [go, ...npm] };
+  return { artifacts: [go, ...npm], project: collectProject() };
 };
 
 const label = ({ name, version, alias }) =>
@@ -814,7 +967,7 @@ const artifactCounts = (artifact) => {
 };
 
 const outcomeLine = (result) =>
-  `${result.violations.length} violations, ${result.staleExceptions.length} stale exceptions, ${result.policyErrors.length} policy errors`;
+  `${result.violations.length} violations, ${result.staleExceptions.length} stale exceptions, ${result.policyErrors.length} policy errors, ${result.projectErrors.length} project license errors`;
 
 export const renderReport = (result, { policyPath = DEFAULT_POLICY } = {}) => {
   const lines = [
@@ -857,6 +1010,11 @@ export const renderReport = (result, { policyPath = DEFAULT_POLICY } = {}) => {
       ["Artifact", "Package", "License"],
     ],
     ["Policy errors", result.policyErrors.map((error) => [error]), ["Error"]],
+    [
+      "Project license errors",
+      result.projectErrors.map((error) => [error]),
+      ["Error"],
+    ],
     [
       "Exceptions",
       result.excepted.map((e) => [e.artifact, label(e), e.license, e.reason]),
@@ -931,6 +1089,9 @@ const summaryLines = (result) => {
   }
   for (const error of result.policyErrors) {
     lines.push(`POLICY ERROR ${error}`);
+  }
+  for (const error of result.projectErrors) {
+    lines.push(`PROJECT LICENSE ${error}`);
   }
   lines.push(
     `License gate ${result.ok ? "passed" : "failed"}: ${outcomeLine(result)}.`,
