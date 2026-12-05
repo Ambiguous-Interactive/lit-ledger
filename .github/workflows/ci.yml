@@ -358,6 +358,13 @@ jobs:
             postgres://lit_ledger:lit_ledger_test@localhost:${{ job.services.postgres.ports['5432'] }}/lit_ledger_test?sslmode=disable
         run: bash scripts/run-postgres-service-contracts.sh
 
+      - name: Boot the server on Postgres and run the API smoke
+        shell: bash
+        env:
+          LIT_LEDGER_TEST_POSTGRES_DSN: >-
+            postgres://lit_ledger:lit_ledger_test@localhost:${{ job.services.postgres.ports['5432'] }}/lit_ledger_test?sslmode=disable
+        run: go test -tags fts5 ./cmd/server -run '^TestServerSmoke$' -count=1 -v
+
   lint-frontend:
     name: Lint Frontend
     runs-on: ubuntu-latest

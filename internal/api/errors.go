@@ -32,6 +32,10 @@ const invitationAlreadyRedeemedMessage = "invitation already redeemed"
 // requires every 403 body to say "forbidden", which would erase the reason.
 const lastInstanceAdminMessage = "cannot remove the last active instance admin"
 
+// databaseBackupUnsupportedMessage is the HTTP 409 body for a database
+// backup request on a Postgres deployment.
+const databaseBackupUnsupportedMessage = "database backups are unavailable on Postgres; use the database provider's backups"
+
 // ErrorResponse is the JSON envelope for API errors.
 type ErrorResponse struct {
 	Error ErrorDetail `json:"error"`
@@ -126,6 +130,13 @@ func handleError(c *echo.Context, err error) error {
 			Error: ErrorDetail{
 				Code:    http.StatusConflict,
 				Message: clientSafeMessage(err.Error()),
+			},
+		})
+	case errors.Is(err, services.ErrDatabaseBackupUnsupported):
+		return c.JSON(http.StatusConflict, ErrorResponse{
+			Error: ErrorDetail{
+				Code:    http.StatusConflict,
+				Message: databaseBackupUnsupportedMessage,
 			},
 		})
 	case errors.Is(err, services.ErrLastInstanceAdmin):

@@ -40,9 +40,12 @@ const defaultBodyLimitBytes = 1 * 1024 * 1024 // 1 MiB
 // main runs an operator command or starts the HTTP server.
 func main() {
 	var err error
-	if len(os.Args) > 1 && os.Args[1] == "recover-calibre-cover" {
+	switch {
+	case len(os.Args) > 1 && os.Args[1] == "recover-calibre-cover":
 		err = runCalibreCoverRecovery(os.Args[2:])
-	} else {
+	case len(os.Args) > 1 && os.Args[1] == "migrate":
+		err = runMigrate(os.Args[2:], os.Stdout)
+	default:
 		err = run()
 	}
 	if err != nil {
@@ -88,15 +91,19 @@ func run() error {
 	// fail because a persisted directory toggle temporarily resolves to an
 	// unmounted drive. Migration errors are impossible here because the
 	// read-only open does not run migrations.
-	oldDBPath := cfg.DBPath
-	peekCtx, peekCancel := context.WithTimeout(ctx, 10*time.Second)
-	if err := applyPersistedDataDirOverride(peekCtx, cfg, bootLogger); err != nil {
-		bootLogger.Warn("applying persisted data_directory_override", slog.Any("err", err))
-	}
-	peekCancel()
+	//
+	// The override only relocates a SQLite file, so Postgres skips the peek.
+	if cfg.DBDialect == config.DBDialectSQLite {
+		oldDBPath := cfg.DBPath
+		peekCtx, peekCancel := context.WithTimeout(ctx, 10*time.Second)
+		if err := applyPersistedDataDirOverride(peekCtx, cfg, bootLogger); err != nil {
+			bootLogger.Warn("applying persisted data_directory_override", slog.Any("err", err))
+		}
+		peekCancel()
 
-	if cfg.DBPath != oldDBPath {
-		logDataDirOverrideDBTransition(bootLogger, oldDBPath, cfg.DBPath)
+		if cfg.DBPath != oldDBPath {
+			logDataDirOverrideDBTransition(bootLogger, oldDBPath, cfg.DBPath)
+		}
 	}
 
 	// Initialize OpenTelemetry providers BEFORE constructing the database
@@ -117,15 +124,15 @@ func run() error {
 		}
 	}()
 
-	database, err := db.NewDB(cfg.DBPath, cfg.DBReaders)
+	database, applied, err := openMigratedDatabase(context.Background(), cfg)
 	if err != nil {
-		return fmt.Errorf("opening database: %w", err)
+		return err
 	}
 	defer database.Close()
-
-	if err := db.RunMigrations(context.Background(), database.Writer()); err != nil {
-		return fmt.Errorf("running migrations: %w", err)
-	}
+	otelProviders.Slog.Info("database ready",
+		slog.String("dialect", cfg.DBDialect),
+		slog.Int("migrations_applied", len(applied)),
+	)
 
 	// Construct the in-process eventbus spine. The ringer adapter wires
 	// the bus into the OTEL ring buffer so every published event also

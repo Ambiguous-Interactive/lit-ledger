@@ -1,12 +1,16 @@
 package services
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/wallstop/lit-ledger/internal/backup"
+	"github.com/wallstop/lit-ledger/internal/db"
+	"github.com/wallstop/lit-ledger/internal/db/dialect"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/testutil"
 )
@@ -83,4 +87,28 @@ func TestGetBackupFilePathRejectsSiblingDirectoryEscape(t *testing.T) {
 	if !strings.Contains(err.Error(), "outside backup directory") {
 		t.Fatalf("GetBackupFilePath() error = %q, want outside-directory rejection", err.Error())
 	}
+}
+
+func TestBackupCreateServiceDBContract(t *testing.T) {
+	runServiceDBContract(t, "backup-create", func(t *testing.T, database *db.DB) {
+		ctx := context.Background()
+		svc := NewBackupService(db.NewBackupRepository(database), backup.NewEngine("", t.TempDir()), database)
+
+		record, err := svc.CreateBackup(ctx, "manual")
+		if database.Dialect().Name() == dialect.NamePostgres {
+			if !errors.Is(err, ErrDatabaseBackupUnsupported) {
+				t.Fatalf("CreateBackup() on Postgres = (%v, %v), want ErrDatabaseBackupUnsupported", record, err)
+			}
+			if _, total, err := svc.ListBackups(ctx, 10, 0); err != nil || total != 0 {
+				t.Fatalf("ListBackups() after refused backup = total %d, err %v; want no history row", total, err)
+			}
+			return
+		}
+		if err != nil {
+			t.Fatalf("CreateBackup() on SQLite error = %v", err)
+		}
+		if record.Status != models.BackupStatusCompleted {
+			t.Fatalf("CreateBackup() on SQLite status = %q (%s), want %q", record.Status, record.ErrorMessage, models.BackupStatusCompleted)
+		}
+	})
 }

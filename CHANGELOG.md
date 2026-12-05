@@ -10,6 +10,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- The server can run on Postgres. Set `DB_DIALECT=postgres` and `DATABASE_URL`, and run `lit-ledger migrate` to apply migrations before a deploy. A connection string that sets `options` or `search_path`, or a `DATABASE_URL` without `DB_DIALECT=postgres`, stops startup with an error. On Postgres, `POST /api/backups` returns 409 because the built-in backup copies a SQLite file.
+
 - Apps can check a server before sign-in with `GET /api/server-info`. It reports the build version, the API version range, optional features, and which sign-in methods are available, without exposing hosts, paths, or configuration. The versioning policy is in `docs/openapi.yaml`.
 
 - Windows ARM64 releases include a native Lit Ledger ZIP with its SHA-256 checksum listed in `checksums.txt`.

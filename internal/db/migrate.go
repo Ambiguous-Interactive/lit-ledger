@@ -39,8 +39,16 @@ func RunMigrations(ctx context.Context, db *sql.DB) error {
 // internal/db/migrations/postgres so they cannot accidentally reuse the
 // SQLite-only stream.
 func RunMigrationsWithDialect(ctx context.Context, db *sql.DB, d dialect.Dialect) error {
+	_, err := ApplyMigrationsWithDialect(ctx, db, d)
+	return err
+}
+
+// ApplyMigrationsWithDialect is RunMigrationsWithDialect that also returns
+// the names of the migrations this call applied, in order. An up-to-date
+// database yields an empty slice.
+func ApplyMigrationsWithDialect(ctx context.Context, db *sql.DB, d dialect.Dialect) ([]string, error) {
 	if d == nil {
-		return errors.New("RunMigrationsWithDialect: dialect is nil")
+		return nil, errors.New("ApplyMigrationsWithDialect: dialect is nil")
 	}
 
 	migrationMu.Lock()
@@ -48,36 +56,38 @@ func RunMigrationsWithDialect(ctx context.Context, db *sql.DB, d dialect.Dialect
 
 	dir, err := migrationDirForDialect(d)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	names, err := migrationNames(migrationFS, dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := validateMigrationStream(d, dir, names); err != nil {
-		return err
+		return nil, err
 	}
 
 	if err := createMigrationsTableWithDialect(ctx, db, d); err != nil {
-		return err
+		return nil, err
 	}
 
 	applied, err := appliedMigrations(ctx, db)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
+	newlyApplied := []string{}
 	for _, name := range names {
 		if applied[name] {
 			continue
 		}
 		if err := runMigrationWithDialect(ctx, db, d, dir, name); err != nil {
-			return fmt.Errorf("migration %q: %w", name, err)
+			return newlyApplied, fmt.Errorf("migration %q: %w", name, err)
 		}
+		newlyApplied = append(newlyApplied, name)
 	}
 
-	return nil
+	return newlyApplied, nil
 }
 
 func migrationDirForDialect(d dialect.Dialect) (string, error) {

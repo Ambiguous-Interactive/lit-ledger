@@ -44,7 +44,11 @@ const AppConfigKeyDataDirectoryOverride = "data_directory_override"
 
 // Config holds application-wide configuration values.
 type Config struct {
-	Port                   int
+	Port      int
+	DBDialect string
+	// DatabaseURL is the Postgres connection string, set only when DBDialect
+	// is DBDialectPostgres. It may carry a password: never log it.
+	DatabaseURL            string
 	DBPath                 string
 	DBReaders              int
 	DataDir                string
@@ -134,6 +138,10 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("PORT must be between 1 and 65535, got %d", p)
 		}
 		cfg.Port = p
+	}
+
+	if err := loadDatabaseConfig(cfg); err != nil {
+		return nil, err
 	}
 
 	if v := os.Getenv("DB_PATH"); v != "" {
@@ -281,6 +289,10 @@ func Load() (*Config, error) {
 	}
 	if err := ensureWritableDir(cfg.DataDir, "DATA_DIR", cfg.DataDir); err != nil {
 		return nil, err
+	}
+
+	if cfg.DBDialect != DBDialectSQLite {
+		return cfg, nil
 	}
 
 	// Fail fast with configuration context when DB_PATH is misconfigured.

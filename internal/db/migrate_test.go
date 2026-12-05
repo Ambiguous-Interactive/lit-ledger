@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -68,6 +69,29 @@ func TestRunMigrationsIdempotent(t *testing.T) {
 	}
 	if err := RunMigrations(context.Background(), writer); err != nil {
 		t.Fatalf("RunMigrations() second call returned unexpected error: %v", err)
+	}
+}
+
+func TestApplyMigrationsWithDialectReportsOnlyNewlyAppliedNames(t *testing.T) {
+	t.Parallel()
+
+	writer := newTestDB(t).Writer()
+	ctx := context.Background()
+
+	first, err := ApplyMigrationsWithDialect(ctx, writer, dialect.NewSQLite())
+	if err != nil {
+		t.Fatalf("ApplyMigrationsWithDialect() first call error = %v", err)
+	}
+	if want := expectedSQLiteMigrationNames(t); !slices.Equal(first, want) {
+		t.Fatalf("first call applied %d migrations, want all %d in order", len(first), len(want))
+	}
+
+	second, err := ApplyMigrationsWithDialect(ctx, writer, dialect.NewSQLite())
+	if err != nil {
+		t.Fatalf("ApplyMigrationsWithDialect() second call error = %v", err)
+	}
+	if second == nil || len(second) != 0 {
+		t.Fatalf("second call applied %v, want an empty non-nil slice", second)
 	}
 }
 

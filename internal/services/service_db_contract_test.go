@@ -3,8 +3,6 @@ package services
 import (
 	"context"
 	"database/sql"
-	"errors"
-	"fmt"
 	"net/url"
 	"os"
 	"strconv"
@@ -16,6 +14,7 @@ import (
 
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/db/dialect"
+	"github.com/wallstop/lit-ledger/internal/testutil"
 )
 
 const serviceDBContractTestDatabase = "lit_ledger_test"
@@ -262,122 +261,7 @@ func serviceDBContractPostgresDSNWithSearchPath(t *testing.T, dsn, schemaName st
 }
 
 func serviceDBContractPostgresDSNWithSearchPathValue(dsn, schemaName string) (string, error) {
-	trimmedDSN := strings.TrimSpace(dsn)
-	if strings.HasPrefix(trimmedDSN, "postgres://") || strings.HasPrefix(trimmedDSN, "postgresql://") {
-		parsed, err := url.Parse(trimmedDSN)
-		if err != nil {
-			return "", fmt.Errorf("Postgres service DB contract DSN must be a valid Postgres URL: %w", err)
-		}
-		query, err := url.ParseQuery(parsed.RawQuery)
-		if err != nil {
-			return "", fmt.Errorf("Postgres service DB contract DSN has invalid query string: %w", err)
-		}
-		for key := range query {
-			trimmedKey := strings.TrimSpace(key)
-			if strings.EqualFold(trimmedKey, "options") || strings.EqualFold(trimmedKey, "search_path") {
-				return "", errors.New("Postgres service DB contract DSN must not set options or search_path; test adds isolated search_path itself")
-			}
-		}
-		// libpq treats '+' as a literal. Encode only the added option so
-		// existing parameters retain their caller-supplied encoding.
-		parsed.RawQuery = strings.TrimRight(parsed.RawQuery, "&")
-		if parsed.RawQuery != "" {
-			parsed.RawQuery += "&"
-		}
-		parsed.RawQuery += "options=" + strings.ReplaceAll(url.QueryEscape("-c search_path="+schemaName), "+", "%20")
-		return parsed.String(), nil
-	}
-
-	hasForbiddenKey, err := serviceDBContractKeywordDSNHasSearchPath(trimmedDSN)
-	if err != nil {
-		return "", fmt.Errorf("Postgres service DB contract DSN must be a valid Postgres URL or keyword/value string: %w", err)
-	}
-	if hasForbiddenKey {
-		return "", errors.New("Postgres service DB contract DSN must not set options or search_path; test adds isolated search_path itself")
-	}
-	return fmt.Sprintf("%s options='-c search_path=%s'", trimmedDSN, schemaName), nil
-}
-
-func serviceDBContractKeywordDSNHasSearchPath(dsn string) (bool, error) {
-	for len(dsn) > 0 {
-		dsn = strings.TrimLeft(dsn, " \t\n\r\v\f")
-		if dsn == "" {
-			return false, nil
-		}
-
-		eq := strings.IndexByte(dsn, '=')
-		if eq < 0 {
-			return false, errors.New("invalid keyword/value DSN: missing '='")
-		}
-
-		key := strings.Trim(dsn[:eq], " \t\n\r\v\f")
-		if key == "" {
-			return false, errors.New("invalid keyword/value DSN: empty key")
-		}
-		if strings.ContainsAny(key, " \t\n\r\v\f") {
-			return false, errors.New("invalid keyword/value DSN: keyword contains whitespace")
-		}
-		if strings.EqualFold(strings.TrimSpace(key), "options") || strings.EqualFold(strings.TrimSpace(key), "search_path") {
-			return true, nil
-		}
-
-		remainder := strings.TrimLeft(dsn[eq+1:], " \t\n\r\v\f")
-		if remainder == "" {
-			return false, errors.New("invalid keyword/value DSN: empty value")
-		}
-		if remainder[0] == '\'' {
-			next, err := consumeServiceDBContractQuotedKeywordValue(remainder)
-			if err != nil {
-				return false, err
-			}
-			dsn = next
-			continue
-		}
-		next, err := consumeServiceDBContractUnquotedKeywordValue(remainder)
-		if err != nil {
-			return false, err
-		}
-		dsn = next
-	}
-	return false, nil
-}
-
-func consumeServiceDBContractQuotedKeywordValue(value string) (string, error) {
-	for i := 1; i < len(value); i++ {
-		if value[i] == '\\' {
-			i++
-			continue
-		}
-		if value[i] == '\'' {
-			return value[i+1:], nil
-		}
-	}
-	return "", errors.New("invalid keyword/value DSN: unterminated quoted value")
-}
-
-func consumeServiceDBContractUnquotedKeywordValue(value string) (string, error) {
-	for i := 0; i < len(value); i++ {
-		if value[i] == '\\' {
-			i++
-			if i == len(value) {
-				return "", errors.New("invalid keyword/value DSN: trailing backslash")
-			}
-			continue
-		}
-		if isServiceDBContractKeywordValueSpace(value[i]) {
-			return value[i+1:], nil
-		}
-	}
-	return "", nil
-}
-
-func isServiceDBContractKeywordValueSpace(b byte) bool {
-	switch b {
-	case ' ', '\t', '\n', '\r', '\v', '\f':
-		return true
-	default:
-		return false
-	}
+	return testutil.PostgresDSNWithSearchPath(dsn, schemaName)
 }
 
 func assertServiceDBContractPostgresIsolation(t *testing.T, database *db.DB, wantSchema string) {

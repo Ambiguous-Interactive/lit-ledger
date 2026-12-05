@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -9,9 +10,15 @@ import (
 
 	"github.com/wallstop/lit-ledger/internal/backup"
 	"github.com/wallstop/lit-ledger/internal/db"
+	"github.com/wallstop/lit-ledger/internal/db/dialect"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/pathutil"
 )
+
+// ErrDatabaseBackupUnsupported reports that the built-in database backup is
+// unavailable because it copies a SQLite file. Postgres deployments rely on
+// their database provider's backups instead.
+var ErrDatabaseBackupUnsupported = errors.New("database backups are unavailable on Postgres; use the database provider's backups")
 
 // BackupService orchestrates backup and restore operations.
 type BackupService struct {
@@ -44,6 +51,9 @@ func (s *BackupService) CreateBackup(ctx context.Context, backupType string) (*m
 	}
 	if backupType != "manual" && backupType != "scheduled" {
 		return nil, &ValidationError{Field: "type", Message: "must be 'manual' or 'scheduled'"}
+	}
+	if s.dbConn.Dialect().Name() != dialect.NameSQLite {
+		return nil, ErrDatabaseBackupUnsupported
 	}
 
 	now := models.Now()

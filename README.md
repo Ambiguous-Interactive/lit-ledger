@@ -111,6 +111,31 @@ Security note: any directory listed in `FS_BROWSE_ROOTS` is reachable through th
 
 [Recover a library from backups](docs/restore-library.md) using the catalog archive, Calibre snapshots, and the uploaded media store.
 
+### Database
+
+The server stores its catalog in SQLite by default. To run it on Postgres,
+set `DB_DIALECT=postgres` and `DATABASE_URL`.
+
+| Variable       | Default              | Description                                                                                                                                                  |
+| -------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `DB_DIALECT`   | `sqlite`             | `sqlite` or `postgres`, in lowercase.                                                                                                                        |
+| `DB_PATH`      | `data/lit-ledger.db` | The SQLite database file. Ignored on Postgres.                                                                                                               |
+| `DATABASE_URL` | —                    | A Postgres URL or keyword/value connection string. Required with `DB_DIALECT=postgres`, and refused with SQLite. It must not set `options` or `search_path`. |
+| `DB_READERS`   | `4`                  | Reader connections in the pool.                                                                                                                              |
+
+The server applies pending migrations at startup. For a deploy, apply them
+first with the one-shot `migrate` command. It reads the same variables, then
+prints how many migrations it applied. A second run applies none.
+
+```sh
+DB_DIALECT=postgres DATABASE_URL='postgres://lit_ledger@db.internal/lit_ledger?sslmode=require' lit-ledger migrate
+```
+
+On Postgres, `POST /api/backups` returns 409 because the built-in backup
+copies a SQLite file. Use your database provider's backups instead. The
+`data_directory_override` setting moves only a SQLite file, so Postgres
+ignores it.
+
 ### Media storage
 
 Uploaded library files are stored through a provider chosen at startup.

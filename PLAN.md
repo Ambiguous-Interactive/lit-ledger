@@ -30,9 +30,8 @@ item's whole gate passes, delete its line here in the PR that lands it, and
 the tracker shows it checked. Split an item that cannot fit one session into
 lettered items in place. `[owner]` items wait on the list below.
 
-- [ ] **S3a** Boot on Postgres via `DB_DIALECT`/`DATABASE_URL`; measure gap (#366).
 - [ ] **M1** Mobile data layer, server compatibility check, `eas.json` (#367).
-- [ ] **S3b** Close the Postgres parity gap from S3a; split as needed (#368).
+- [ ] **S3b** Extend the Postgres smoke to uploads, KOSync, and Calibre sync; fix gaps (#368).
 - [ ] **O4** Module `github.com/Ambiguous-Interactive/lit-ledger`, id `io.litledger.app` (#369).
 - [ ] **O5** Untrack binaries; public export exclusion manifest (#370).
 - [ ] **S4** S3 storage provider on the approved AWS SDK for Go v2 (#371).

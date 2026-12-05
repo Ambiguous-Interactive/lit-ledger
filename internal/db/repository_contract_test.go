@@ -3,8 +3,6 @@ package db
 import (
 	"context"
 	"database/sql"
-	"errors"
-	"fmt"
 	"hash/fnv"
 	"net/url"
 	"os"
@@ -18,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/wallstop/lit-ledger/internal/db/dialect"
+	"github.com/wallstop/lit-ledger/internal/testutil"
 )
 
 const repositoryContractTestDatabase = "lit_ledger_test"
@@ -257,123 +256,7 @@ func repositoryContractPostgresDSNWithSearchPath(t *testing.T, dsn, schemaName s
 }
 
 func repositoryContractPostgresDSNWithSearchPathValue(dsn, schemaName string) (string, error) {
-	trimmedDSN := strings.TrimSpace(dsn)
-	if strings.HasPrefix(trimmedDSN, "postgres://") || strings.HasPrefix(trimmedDSN, "postgresql://") {
-		parsed, err := url.Parse(trimmedDSN)
-		if err != nil {
-			return "", fmt.Errorf("Postgres repository contract DSN must be a valid Postgres URL: %w", err)
-		}
-		query, err := url.ParseQuery(parsed.RawQuery)
-		if err != nil {
-			return "", fmt.Errorf("Postgres repository contract DSN has invalid query string: %w", err)
-		}
-		// Postgres GUC names are case-insensitive and pgx forwards unknown query keys as startup RuntimeParams, so an exact-case map lookup is bypassable; the key is also whitespace-trimmed so padding cannot smuggle it past the guard.
-		for key := range query {
-			trimmedKey := strings.TrimSpace(key)
-			if strings.EqualFold(trimmedKey, "options") || strings.EqualFold(trimmedKey, "search_path") {
-				return "", errors.New("Postgres repository contract DSN must not set options or search_path; test adds isolated search_path itself")
-			}
-		}
-		// libpq treats '+' as a literal. Encode only the added option so
-		// existing parameters retain their caller-supplied encoding.
-		parsed.RawQuery = strings.TrimRight(parsed.RawQuery, "&")
-		if parsed.RawQuery != "" {
-			parsed.RawQuery += "&"
-		}
-		parsed.RawQuery += "options=" + strings.ReplaceAll(url.QueryEscape("-c search_path="+schemaName), "+", "%20")
-		return parsed.String(), nil
-	}
-
-	hasForbiddenKey, err := repositoryContractPostgresKeywordValueDSNHasCallerSearchPath(trimmedDSN)
-	if err != nil {
-		return "", fmt.Errorf("Postgres repository contract DSN must be a valid Postgres URL or keyword/value string: %w", err)
-	}
-	if hasForbiddenKey {
-		return "", errors.New("Postgres repository contract DSN must not set options or search_path; test adds isolated search_path itself")
-	}
-	return fmt.Sprintf("%s options='-c search_path=%s'", trimmedDSN, schemaName), nil
-}
-
-func repositoryContractPostgresKeywordValueDSNHasCallerSearchPath(dsn string) (bool, error) {
-	// pgx's public parser also merges PG* environment and service-file values;
-	// this guard needs to inspect only the caller-supplied DSN.
-	for len(dsn) > 0 {
-		dsn = strings.TrimLeft(dsn, " \t\n\r\v\f")
-		if dsn == "" {
-			return false, nil
-		}
-
-		eq := strings.IndexByte(dsn, '=')
-		if eq < 0 {
-			return false, errors.New("invalid keyword/value DSN: missing '='")
-		}
-
-		key := strings.Trim(dsn[:eq], " \t\n\r\v\f")
-		if key == "" {
-			return false, errors.New("invalid keyword/value DSN: empty key")
-		}
-		// Postgres GUC names are case-insensitive and pgx forwards unknown keys as startup RuntimeParams, so an exact-case compare is bypassable.
-		if strings.EqualFold(key, "options") || strings.EqualFold(key, "search_path") {
-			return true, nil
-		}
-
-		remainder := strings.TrimLeft(dsn[eq+1:], " \t\n\r\v\f")
-		if remainder == "" {
-			return false, nil
-		}
-		if remainder[0] == '\'' {
-			next, err := consumeRepositoryContractPostgresQuotedKeywordValue(remainder)
-			if err != nil {
-				return false, err
-			}
-			dsn = next
-			continue
-		}
-		next, err := consumeRepositoryContractPostgresUnquotedKeywordValue(remainder)
-		if err != nil {
-			return false, err
-		}
-		dsn = next
-	}
-	return false, nil
-}
-
-func consumeRepositoryContractPostgresQuotedKeywordValue(value string) (string, error) {
-	for i := 1; i < len(value); i++ {
-		if value[i] == '\\' {
-			i++
-			continue
-		}
-		if value[i] == '\'' {
-			return value[i+1:], nil
-		}
-	}
-	return "", errors.New("invalid keyword/value DSN: unterminated quoted value")
-}
-
-func consumeRepositoryContractPostgresUnquotedKeywordValue(value string) (string, error) {
-	for i := 0; i < len(value); i++ {
-		if value[i] == '\\' {
-			i++
-			if i == len(value) {
-				return "", errors.New("invalid keyword/value DSN: trailing backslash")
-			}
-			continue
-		}
-		if isRepositoryContractPostgresKeywordValueSpace(value[i]) {
-			return value[i+1:], nil
-		}
-	}
-	return "", nil
-}
-
-func isRepositoryContractPostgresKeywordValueSpace(b byte) bool {
-	switch b {
-	case ' ', '\t', '\n', '\r', '\v', '\f':
-		return true
-	default:
-		return false
-	}
+	return testutil.PostgresDSNWithSearchPath(dsn, schemaName)
 }
 
 func assertRepositoryContractPostgresIsolation(t *testing.T, database *DB, slug, wantSchema string) {
