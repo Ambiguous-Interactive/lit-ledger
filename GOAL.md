@@ -21,13 +21,65 @@ PLAN.md. Out of scope until the queue empties: multi-tenant hosting, a push
 relay (#387), and sign-in without an OIDC provider (#388). A new idea
 becomes an issue labelled `lane:defer`.
 
+## Running `/goal Achieve GOAL.md`
+
+`/goal Achieve GOAL.md` runs one session. In one session, achieving
+GOAL.md means landing one Focus queue item through the loop below, not
+finishing every track. The `/goal` checker reads only the transcript, not
+files, so the session prints its own evidence:
+
+- The first message names the item and copies the "Done when" list.
+- The final message repeats that list with each command's output.
+
+**Done when** the transcript shows these outputs, taken after the merge:
+
+1. `gh pr checks <PR>` shows every check passed or skipped on the final
+   head, and then `gh pr view <PR> --json state,mergedAt` prints `MERGED`.
+2. `git switch main` and the HTTPS `pull --ff-only` from
+   [Devcontainer setup](#devcontainer-setup) succeed, and then
+   `git status -sb` prints `## main...origin/main` with no ahead or behind
+   count.
+3. `gh issue view 360 --json body` shows the item checked and the next
+   item named.
+4. `gh issue view <item issue> --json state,body` shows the updated block,
+   and the state is `CLOSED` when the gate was met.
+
+**Stop instead** when two items in a row are blocked, at the three-hour
+limit in [Review and delivery](#review-and-delivery), or after 80 turns.
+First record the hand-off as [Record the outcome](#record-the-outcome)
+requires. Then start the final message with `GOAL.md stop:` and the reason.
+
+To choose the item yourself, run `/goal Achieve GOAL.md. Item: #N.`
+
+### Devcontainer setup
+
+Shell state does not carry over between agent commands, so repeat these
+prefixes in every command that needs them.
+
+```bash
+# gh: load the agent token. Never print .env.local.
+set -a && . ./.env.local >/dev/null 2>&1 && set +a \
+  && export GH_TOKEN="$GITHUB_PERSONAL_ACCESS_TOKEN"
+# git: origin is SSH, which fails in the devcontainer. Use HTTPS through
+# gh's credential helper instead. GH_TOKEN must be set, as above. The same
+# prefix works for fetch and for `push origin HEAD:refs/heads/<branch>`.
+git -c url."https://github.com/".insteadOf="git@github.com:" \
+  -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+  pull --ff-only
+# npm: the container's npm can lag "packageManager" in package.json
+# (10.9.8 against 12.2.3 on 2026-12-05). Put the pinned npm first on PATH
+# before running the license gate, lockfile updates or preflights.
+export PATH="$(dirname "$(npx --yes -p "npm@$(node -p 'require("./package.json").packageManager.split("@")[1]')" which npm)"):$PATH"
+```
+
 ## Session loop
 
 One queue item per session, landed in one PR. An item is one to three small
 changes.
 
 1. **Sync and check main.** Bring the branch up to date with `origin/main`
-   and check CI on main. If main is red, fixing it is the session's item.
+   through the [Devcontainer setup](#devcontainer-setup) prefixes, and check
+   CI on main. If main is red, fixing it is the session's item.
    Resume an open draft PR for the current item before starting anything
    new.
 2. **Pick the item.** Read this file and the Focus queue. Take the first
@@ -64,7 +116,8 @@ When an item needs an owner decision or an owner-only action:
 - Comment the exact question on the item's issue.
 - Take the next item.
 
-Stop and report if two items in a row are blocked.
+If two items in a row are blocked, stop as
+[Running `/goal Achieve GOAL.md`](#running-goal-achieve-goalmd) describes.
 
 Every item issue carries one block, and each session updates it:
 
@@ -128,6 +181,21 @@ add diagnostics when they would distinguish plausible causes.
   - A stale CodeRabbit changes request that still blocks GitHub can be
     dismissed only with existing repository authorization and a recorded
     rationale tied to the addressed head.
+- **Bot reviews and review threads:**
+  - The `github-actions` OpenAI review comments on every pushed head, so a
+    fix can draw a new finding.
+  - Answer each finding with a fix, or with a reply that gives the evidence.
+    Then resolve its thread with the GraphQL `resolveReviewThread` mutation.
+  - The live "Copilot review" ruleset requires resolved review threads. One
+    open thread keeps the PR `BLOCKED` even when `CI Success` is green.
+- **Waiting for CI:**
+  - Wait in the foreground with
+    `timeout 540 gh pr checks <PR> --watch --interval 60`, and rerun it
+    until it exits without timing out. A turn that ends while checks run is
+    sent back by the `/goal` hook.
+  - After a push, confirm that `gh pr view <PR> --json headRefOid` shows the
+    new head before you watch. A watch started earlier can exit on the old
+    run.
 - Merge an in-scope PR once review feedback is resolved and the current
   revision passes the
   [pre-merge gates](./.llm/skills/mandatory-gates.md#tier-3-full-verify--pre-merge),
@@ -156,7 +224,8 @@ after captures inline in the PR description.
 ## Record the outcome
 
 Record the outcome, the command or reading scenario, and the observed before
-and after results in `progress/session-NNN-brief-description.md`. After the
+and after results in `progress/session-NNN-brief-description.md`. NNN is one
+more than the highest session number in `progress/`. After the
 cutover (#376), progress notes go to `lit-ledger-cloud` instead and never to
 the public repo. Open detailed issues for follow-up work. Delete completed or
 obsolete items from `PLAN.md` so it holds only remaining work. See the

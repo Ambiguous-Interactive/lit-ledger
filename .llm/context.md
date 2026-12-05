@@ -246,7 +246,7 @@ Use `Makefile` and `package.json` scripts as the source of truth.
 ## Agent-Specific Rules
 
 - Each work session has a hard three-hour (3h) limit. Follow the
-  [session procedure](../GOAL.md#choose-the-sessions-work) for handoff.
+  [session loop](../GOAL.md#session-loop) for handoff.
 - Keep changes minimal and focused
 - NEVER run `rm -rf`, `DROP TABLE`, `git push --force`, or `git reset --hard`
 - NEVER delete files, branches, or tags without explicit user confirmation
