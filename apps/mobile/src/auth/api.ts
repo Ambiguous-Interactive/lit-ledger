@@ -182,7 +182,7 @@ export async function logout(
   return response.data;
 }
 
-function withBearerHeaders(
+export function withBearerHeaders(
   token: string,
   options: ApiClientOptions,
 ): ApiClientOptions {

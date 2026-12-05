@@ -13,6 +13,7 @@ import {
 } from "react-native";
 
 import { useMobileAuth } from "../src/auth/AuthProvider";
+import { useCurrentPrincipal } from "../src/data/principal";
 import { useTheme } from "../src/theme/ThemeProvider";
 import type { Theme } from "../src/theme/tokens";
 
@@ -107,14 +108,7 @@ export default function Home(): React.JSX.Element {
           <Text style={styles.title}>Library access</Text>
         </View>
 
-        <View style={styles.panel}>
-          <Text style={styles.label}>Signed in as</Text>
-          <Text style={styles.primaryText}>{principal.user.displayName}</Text>
-          {principal.user.email ? (
-            <Text style={styles.secondaryText}>{principal.user.email}</Text>
-          ) : null}
-          <Text style={styles.metaText}>{serverBaseUrl}</Text>
-        </View>
+        <PrincipalPanel styles={styles} serverBaseUrl={serverBaseUrl} />
 
         <StatusMessage styles={styles} message={authError ?? formError} />
 
@@ -187,6 +181,29 @@ export default function Home(): React.JSX.Element {
         </Pressable>
       </ScrollView>
     </KeyboardAvoidingView>
+  );
+}
+
+function PrincipalPanel({
+  serverBaseUrl,
+  styles,
+}: {
+  serverBaseUrl: string | null;
+  styles: ReturnType<typeof createStyles>;
+}): React.JSX.Element | null {
+  const { data: principal } = useCurrentPrincipal();
+  if (!principal) {
+    return null;
+  }
+  return (
+    <View style={styles.panel}>
+      <Text style={styles.label}>Signed in as</Text>
+      <Text style={styles.primaryText}>{principal.user.displayName}</Text>
+      {principal.user.email ? (
+        <Text style={styles.secondaryText}>{principal.user.email}</Text>
+      ) : null}
+      <Text style={styles.metaText}>{serverBaseUrl}</Text>
+    </View>
   );
 }
 

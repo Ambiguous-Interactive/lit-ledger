@@ -6,6 +6,7 @@ import type {
 } from "@lit-ledger/domain";
 import * as React from "react";
 
+import { requireCompatibleServer } from "../server/compatibility";
 import {
   completeOidcCallback,
   getAuthMe,
@@ -37,6 +38,8 @@ export interface MobileAuthContextValue {
   completeOidcSignIn: (code: string, state: string) => Promise<void>;
   cancelOidcSignIn: (state: string) => Promise<void>;
   logout: () => Promise<void>;
+  /** Ends the session after the server rejected `token` with a 401. */
+  expireSession: (token: string) => void;
   clearError: () => void;
 }
 
@@ -74,6 +77,24 @@ export function MobileAuthProvider({
     null,
   );
   const runRefreshRef = React.useRef<() => void>(() => {});
+  // Bumped by every reset, so work that started before a reset can tell
+  // that the reset happened and must not install its session.
+  const sessionGenerationRef = React.useRef(0);
+  // Session writes and clears run one at a time, in call order. A reset's
+  // clear therefore lands after any write that started before it, and never
+  // after a later sign-in's write.
+  const sessionStorageQueueRef = React.useRef<Promise<void>>(Promise.resolve());
+
+  const queueSessionStorage = React.useCallback(
+    (operation: () => Promise<void>): Promise<void> => {
+      const queued = sessionStorageQueueRef.current
+        .catch(() => {})
+        .then(operation);
+      sessionStorageQueueRef.current = queued;
+      return queued;
+    },
+    [],
+  );
 
   const clearRefreshTimer = React.useCallback(() => {
     if (refreshTimerRef.current !== null) {
@@ -82,22 +103,30 @@ export function MobileAuthProvider({
     }
   }, []);
 
+  // Signs out in memory first, so a storage failure cannot keep the app
+  // signed in. Rejects only if clearing secure storage fails.
   const resetLocalSession = React.useCallback(
     async ({ clearStorage }: { clearStorage: boolean }) => {
+      sessionGenerationRef.current += 1;
       clearRefreshTimer();
       storedRef.current = null;
+      if (mountedRef.current) {
+        setPrincipal(null);
+        setToken(null);
+        setStatus("unauthenticated");
+      }
       if (clearStorage) {
-        await clearStoredSession();
+        await queueSessionStorage(clearStoredSession);
       }
-      if (!mountedRef.current) {
-        return;
-      }
-      setPrincipal(null);
-      setToken(null);
-      setStatus("unauthenticated");
     },
-    [clearRefreshTimer],
+    [clearRefreshTimer, queueSessionStorage],
   );
+
+  // For callers with no one to report to. A token left in secure storage is
+  // validated again at the next launch, where a 401 clears it.
+  const endSession = React.useCallback(() => {
+    resetLocalSession({ clearStorage: true }).catch(() => {});
+  }, [resetLocalSession]);
 
   const scheduleRefresh = React.useCallback(
     (session: StoredMobileSession) => {
@@ -107,7 +136,7 @@ export function MobileAuthProvider({
       const now = Date.now();
 
       if (absoluteExpiresAt !== null && absoluteExpiresAt <= now) {
-        void resetLocalSession({ clearStorage: true });
+        endSession();
         return;
       }
 
@@ -119,7 +148,7 @@ export function MobileAuthProvider({
       if (absoluteExpiresAt !== null) {
         const beforeAbsolute = Math.max(absoluteExpiresAt - now - 1_000, 0);
         if (beforeAbsolute < MIN_REFRESH_DELAY_MS) {
-          void resetLocalSession({ clearStorage: true });
+          endSession();
           return;
         }
         delay = Math.min(delay, beforeAbsolute);
@@ -132,7 +161,7 @@ export function MobileAuthProvider({
         Math.min(delay, MAX_REFRESH_DELAY_MS),
       );
     },
-    [clearRefreshTimer, resetLocalSession],
+    [clearRefreshTimer, endSession],
   );
 
   const applySession = React.useCallback(
@@ -140,8 +169,14 @@ export function MobileAuthProvider({
       baseUrl: string,
       payload: OidcCallbackPayload | RefreshSessionPayload,
     ) => {
+      const generation = sessionGenerationRef.current;
       const session = toStoredSession(baseUrl, payload);
-      await writeStoredSession(session);
+      await queueSessionStorage(() => writeStoredSession(session));
+      if (sessionGenerationRef.current !== generation) {
+        // A reset ran while the session was being saved. Its clear was
+        // queued after this write, so the reset stays final.
+        return;
+      }
       storedRef.current = session;
       if (!mountedRef.current) {
         return;
@@ -158,7 +193,7 @@ export function MobileAuthProvider({
       setError(null);
       scheduleRefresh(session);
     },
-    [scheduleRefresh],
+    [queueSessionStorage, scheduleRefresh],
   );
 
   const runRefresh = React.useCallback(async () => {
@@ -166,6 +201,7 @@ export function MobileAuthProvider({
     if (!session) {
       return;
     }
+    const generation = sessionGenerationRef.current;
     try {
       const payload = await refreshSession(session.baseUrl, session.token);
       const current = storedRef.current;
@@ -174,8 +210,11 @@ export function MobileAuthProvider({
       }
       await applySession(session.baseUrl, payload);
     } catch (caught) {
+      if (sessionGenerationRef.current !== generation) {
+        return;
+      }
       if (isDefinitiveAuthFailure(caught)) {
-        await resetLocalSession({ clearStorage: true });
+        endSession();
         return;
       }
       if (mountedRef.current) {
@@ -185,7 +224,7 @@ export function MobileAuthProvider({
         scheduleRefresh(session);
       }
     }
-  }, [applySession, resetLocalSession, scheduleRefresh]);
+  }, [applySession, endSession, scheduleRefresh]);
 
   React.useEffect(() => {
     runRefreshRef.current = () => {
@@ -211,11 +250,11 @@ export function MobileAuthProvider({
           baseUrl: normalizeServerBaseUrl(session.baseUrl),
         };
       } catch {
-        await resetLocalSession({ clearStorage: true });
+        endSession();
         return;
       }
       if (normalizedSession.baseUrl !== session.baseUrl) {
-        await writeStoredSession(normalizedSession);
+        await queueSessionStorage(() => writeStoredSession(normalizedSession));
         if (!mountedRef.current) {
           return;
         }
@@ -236,7 +275,7 @@ export function MobileAuthProvider({
         scheduleRefresh(normalizedSession);
       } catch (caught) {
         if (isDefinitiveAuthFailure(caught)) {
-          await resetLocalSession({ clearStorage: true });
+          endSession();
           return;
         }
         storedRef.current = normalizedSession;
@@ -250,19 +289,25 @@ export function MobileAuthProvider({
       mountedRef.current = false;
       clearRefreshTimer();
     };
-  }, [clearRefreshTimer, resetLocalSession, scheduleRefresh]);
+  }, [clearRefreshTimer, endSession, queueSessionStorage, scheduleRefresh]);
 
   const beginOidcSignIn = React.useCallback(
     async (serverUrl: string): Promise<NativeOidcAuthorization> => {
       const baseUrl = normalizeServerBaseUrl(serverUrl);
+      const serverInfo = await requireCompatibleServer(baseUrl);
       const authStatus = await getAuthStatus(baseUrl);
       if (authStatus.bootstrapRequired) {
         throw new Error(
           "Finish first-admin setup in the web app before signing in on mobile.",
         );
       }
-      if (!authStatus.oidcEnabled) {
+      if (!serverInfo.auth.oidc) {
         throw new Error("OIDC sign-in is not enabled on this server.");
+      }
+      if (!serverInfo.auth.nativeRedirect) {
+        throw new Error(
+          "This server does not allow sign-in from the mobile app yet. Ask the server's operator to allow the app's sign-in redirect.",
+        );
       }
 
       const nativeStart = await startNativeOidcLogin(
@@ -341,6 +386,21 @@ export function MobileAuthProvider({
     }
   }, [resetLocalSession]);
 
+  const expireSession = React.useCallback(
+    (rejectedToken: string) => {
+      // A request that started before a refresh can fail with the old token.
+      // Only a 401 for the current token ends the session.
+      if (storedRef.current?.token !== rejectedToken) {
+        return;
+      }
+      endSession();
+      if (mountedRef.current) {
+        setError("Your session has ended. Sign in again.");
+      }
+    },
+    [endSession],
+  );
+
   const value = React.useMemo<MobileAuthContextValue>(
     () => ({
       status,
@@ -352,6 +412,7 @@ export function MobileAuthProvider({
       completeOidcSignIn,
       cancelOidcSignIn,
       logout,
+      expireSession,
       clearError: () => setError(null),
     }),
     [
@@ -359,6 +420,7 @@ export function MobileAuthProvider({
       cancelOidcSignIn,
       completeOidcSignIn,
       error,
+      expireSession,
       logout,
       principal,
       serverBaseUrl,
