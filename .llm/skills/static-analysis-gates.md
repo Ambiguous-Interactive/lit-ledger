@@ -1,6 +1,6 @@
 # Skill: Static Analysis Gates
 
-<!-- trigger: errcheck, gosec, govulncheck, nilaway, eslint security, no-floating-promises, await-thenable, golangci-lint, lint gate, static analysis, license gate, go-licenses, copyleft, GPL | Project linter / static-analysis gate policy: errcheck, gosec, govulncheck, nilaway (Go), security/type-aware ESLint (frontend) and the dependency license gate | Core -->
+<!-- trigger: errcheck, gosec, govulncheck, nilaway, eslint security, no-floating-promises, await-thenable, golangci-lint, lint gate, static analysis, license gate, go-licenses, copyleft, GPL, secret scan, gitleaks, .gitleaks.toml, leaked credential | Project linter / static-analysis gate policy: errcheck, gosec, govulncheck, nilaway (Go), security/type-aware ESLint (frontend), the dependency license gate and the secret scan | Core -->
 
 **Trigger**: Touching lint configuration, adding a `//#nosec` /
 `exclude-functions` entry, debugging a CI lint failure, or extending the
@@ -64,6 +64,31 @@ release target with go-licenses (pinned by commit, cached in
   with a written reason. An exception that matches nothing fails the gate.
 - The validator rejects copyleft ids on the allowlist. MPL-2.0 is the one
   weak-copyleft license allowed, and only with its written condition.
+
+## Secrets (`make scan-secrets`)
+
+The `Secret Scan` CI job runs gitleaks (pinned in
+`scripts/tools/registry.json`) with `.gitleaks.toml` over a
+`git archive HEAD` export and over the commits the event adds. The public
+repo starts from an export, and later PR refs are public, so both matter.
+
+- A finding is a credential until shown otherwise. Remove it and rotate
+  it. A pushed secret stays in the branch history, so rewrite the branch.
+- A test fixture gets an `[[allowlists]]` entry with a reason that names
+  one rule, one path and one exact value under `condition = "AND"`. The
+  tests reject broader entries and fail when an entry matches nothing.
+- Inline allow comments are ignored, and a `.gitleaksignore` stops the
+  scan. Both would skip a finding without a reason.
+- The commit scan reads merge commits, octopus merges included, and binary
+  diffs (`git log --text --diff-merges=first-parent`). It fails if git
+  cannot resolve the range, as with a shallow checkout.
+- The CI job checks out with `persist-credentials: false`: the scan reads
+  local history only.
+- gitleaks skips binary-looking files (SQLite, `.epub`), symlinks and its
+  default allowlist's paths in the tree scan, and with `--dir`, files it
+  cannot read. #396 tracks failing on those.
+- Build planted keys at runtime in tests, as `scripts/scan-secrets.test.mjs`
+  does, so the repo never holds a literal the scanner flags.
 
 ## Go: gosec
 

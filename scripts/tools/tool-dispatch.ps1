@@ -313,10 +313,20 @@ function Install-GithubBinary([hashtable]$Entry, [string]$ToolName, [string]$OSK
         return $cachePath
     }
 
+    # Some projects spell architectures differently in release asset names
+    # (gitleaks ships x64/x32, not amd64/386). The optional asset_arch map
+    # renames the arch for the asset only; the cache path and checksum key
+    # keep the canonical name.
+    $assetArch = $ArchKey
+    $assetArchMap = $Entry['asset_arch']
+    if ($null -ne $assetArchMap -and $assetArchMap.ContainsKey($ArchKey)) {
+        $assetArch = [string]$assetArchMap[$ArchKey]
+    }
+
     $asset = Expand-AssetTemplate -Template $template -Vars @{
         version = $version
         os      = $OSKey
-        arch    = $ArchKey
+        arch    = $assetArch
         ext     = $ext
     }
     $url = "https://github.com/$repo/releases/download/v$version/$asset"

@@ -96,6 +96,79 @@ export const LICENSE_CHECK_STEPS = [
     label: "dependency license gate",
   },
 ];
+export const SECRET_SCAN_JOB_ID = "secret-scan";
+export const SECRET_SCAN_STEPS = [
+  {
+    name: "Scan for secrets",
+    line: "node scripts/scan-secrets.mjs --tree=HEAD --commits=event --report=secret-scan-report.md",
+    label: "secret scan",
+  },
+  {
+    name: "Test secret scan gate",
+    line: "node --test scripts/scan-secrets.test.mjs",
+    label: "secret scan tests",
+  },
+];
+// The blocking gates' full step lists, in order. An added step could
+// rewrite the policy or the scanner before the gate step runs.
+export const LICENSE_CHECK_STEP_NAMES = [
+  "Checkout",
+  "Setup Go",
+  "Setup Node.js",
+  "Set up project npm",
+  "Test license gate",
+  "Check dependency licenses",
+  "Publish license report summary",
+  "Upload license report",
+];
+export const SECRET_SCAN_STEP_NAMES = [
+  "Checkout",
+  "Setup Node.js",
+  "Warm gitleaks",
+  "Scan for secrets",
+  "Test secret scan gate",
+  "Publish secret scan summary",
+];
+// The secret scan needs full history to resolve the event's base commit.
+// The scan reads local history only, so the checkout keeps no credentials
+// for the code it runs.
+export const SECRET_SCAN_CHECKOUT_WITH = {
+  "fetch-depth": 0,
+  "persist-credentials": false,
+};
+// Steps that run before a gate step could write NODE_OPTIONS or PATH to
+// $GITHUB_ENV, so each one either uses an expected action or runs an
+// exact command. The Checkout step is pinned separately.
+// An action's inputs are pinned too: setup-node's `mirror`, for one,
+// changes where the node binary comes from.
+const GATE_NODE_SETUP_WITH = {
+  "node-version": "26",
+  "package-manager-cache": false,
+};
+export const LICENSE_CHECK_PRE_GATE_STEPS = [
+  {
+    name: "Setup Go",
+    uses: "actions/setup-go@",
+    with: { "go-version-file": "go.mod" },
+  },
+  {
+    name: "Setup Node.js",
+    uses: "actions/setup-node@",
+    with: GATE_NODE_SETUP_WITH,
+  },
+  { name: "Set up project npm", uses: "./.github/actions/setup-npm" },
+];
+export const SECRET_SCAN_PRE_GATE_STEPS = [
+  {
+    name: "Setup Node.js",
+    uses: "actions/setup-node@",
+    with: GATE_NODE_SETUP_WITH,
+  },
+  {
+    name: "Warm gitleaks",
+    run: "bash scripts/tools/tool-dispatch.sh warm gitleaks",
+  },
+];
 export const TEST_FRONTEND_E2E_DIAGNOSTICS_ACTION_REF =
   "actions/upload-artifact@v7";
 export const DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID =
@@ -510,71 +583,191 @@ const validatePlanDocConsistencyJob = (jobs, errors) => {
   }
 };
 
-// The license gate keeps copyleft code out of shipped artifacts, so its
-// steps stay blocking and cannot be skipped.
-const LICENSE_CHECK_FORBIDDEN_ENV = /^(npm_config_|GO|CGO_)/i;
+// Blocking gates (the license gate keeps copyleft code out of shipped
+// artifacts; the secret scan keeps credentials out of the public repo) must
+// not be skippable: their steps run exact commands with the runner's shell,
+// and no env can change what they read.
+const BLOCKING_GATES = [
+  {
+    jobId: LICENSE_CHECK_JOB_ID,
+    steps: LICENSE_CHECK_STEPS,
+    stepNames: LICENSE_CHECK_STEP_NAMES,
+    preGateSteps: LICENSE_CHECK_PRE_GATE_STEPS,
+    checkoutWith: {},
+    gate: "license gate",
+    forbiddenEnv: /^(npm_config_|GO|CGO_)/i,
+    envReason: "npm and Go settings change what",
+  },
+  {
+    jobId: SECRET_SCAN_JOB_ID,
+    steps: SECRET_SCAN_STEPS,
+    stepNames: SECRET_SCAN_STEP_NAMES,
+    preGateSteps: SECRET_SCAN_PRE_GATE_STEPS,
+    checkoutWith: SECRET_SCAN_CHECKOUT_WITH,
+    gate: "secret scan",
+    forbiddenEnv: /^(GITLEAKS_|GIT_)/i,
+    envReason: "gitleaks and git settings change what",
+  },
+];
+// NODE_OPTIONS can make node exit 0 before the gate script runs (an
+// --import of process.exit(0)); BASH_ENV and ENV name a file the shell
+// sources before every run step, which can `exit 0` the same way; any
+// LD_* or DYLD_* variable (LD_PRELOAD, LD_AUDIT, ...) steers the dynamic
+// loader into node and git; PATH and HOME change which node, git and config
+// files the gate finds.
+const GATE_RUNTIME_ENV =
+  /^(?:NODE_OPTIONS|NODE_PATH|BASH_ENV|ENV|PATH|HOME)$|^(?:LD|DYLD)_/i;
+const CHECKOUT_ACTION_PREFIX = "actions/checkout@";
+// A gate job's actions take a release tag. Tags in an upstream action repo
+// are its owner's, but GitHub also resolves a commit SHA from any fork
+// through the upstream name, so a SHA or branch ref could run a fork's code.
+const RELEASE_TAG_REF = /^v\d+(?:\.\d+){0,2}$/;
+const RELEASE_TAG_HINT = "v<major>[.<minor>[.<patch>]]";
+const usesReleaseTag = (step, prefix) => {
+  const uses = stepUses(step);
+  return (
+    uses.startsWith(prefix) && RELEASE_TAG_REF.test(uses.slice(prefix.length))
+  );
+};
 
-const validateLicenseCheckJob = (workflow, errors) => {
+const recordRuntimeEnv = (errors, scope, env, gate) => {
+  for (const key of Object.keys(env ?? {})) {
+    if (GATE_RUNTIME_ENV.test(key)) {
+      record(
+        errors,
+        `${scope} must not set ${key}; it changes which programs the ${gate} runs`,
+      );
+    }
+  }
+};
+
+const validateBlockingGateJob = (
+  workflow,
+  errors,
+  {
+    jobId,
+    steps,
+    stepNames,
+    preGateSteps,
+    checkoutWith,
+    gate,
+    forbiddenEnv,
+    envReason,
+  },
+) => {
   // A default shell such as `true {0}` would turn every run step into a
   // no-op that exits 0, so the job and the workflow keep the runner's shell.
   for (const [scope, defaults] of [
     ["workflow", workflow?.defaults],
-    [
-      `jobs.${LICENSE_CHECK_JOB_ID}`,
-      workflow?.jobs?.[LICENSE_CHECK_JOB_ID]?.defaults,
-    ],
+    [`jobs.${jobId}`, workflow?.jobs?.[jobId]?.defaults],
   ]) {
     for (const key of ["shell", "working-directory"]) {
       if (hasOwn(defaults?.run, key)) {
         record(
           errors,
-          `${scope} must not set defaults.run.${key}; it would change how the license gate runs`,
+          `${scope} must not set defaults.run.${key}; it would change how the ${gate} runs`,
         );
       }
     }
   }
   for (const key of Object.keys(workflow?.env ?? {})) {
-    if (LICENSE_CHECK_FORBIDDEN_ENV.test(key)) {
+    if (forbiddenEnv.test(key)) {
       record(
         errors,
-        `workflow env must not set ${key}; npm and Go settings change what the license gate collects`,
+        `workflow env must not set ${key}; ${envReason} the ${gate} collects`,
       );
     }
   }
-  const job = workflow?.jobs?.[LICENSE_CHECK_JOB_ID];
+  recordRuntimeEnv(errors, "workflow env", workflow?.env, gate);
+  const job = workflow?.jobs?.[jobId];
   if (!job || typeof job !== "object" || Array.isArray(job)) {
-    record(errors, `jobs.${LICENSE_CHECK_JOB_ID} must exist`);
+    record(errors, `jobs.${jobId} must exist`);
     return;
   }
   if (hasOwn(job, "continue-on-error")) {
-    record(
-      errors,
-      `jobs.${LICENSE_CHECK_JOB_ID} must not set continue-on-error`,
-    );
+    record(errors, `jobs.${jobId} must not set continue-on-error`);
   }
   for (const key of Object.keys(job.env ?? {})) {
-    if (LICENSE_CHECK_FORBIDDEN_ENV.test(key)) {
+    if (forbiddenEnv.test(key)) {
       record(
         errors,
-        `jobs.${LICENSE_CHECK_JOB_ID} must not set ${key}; npm and Go settings change what the gate collects`,
+        `jobs.${jobId} must not set ${key}; ${envReason} the gate collects`,
       );
     }
   }
-  for (const { name, line, label } of LICENSE_CHECK_STEPS) {
+  recordRuntimeEnv(errors, `jobs.${jobId}`, job.env, gate);
+  const names = asArray(job.steps).map(stepName);
+  if (JSON.stringify(names) !== JSON.stringify(stepNames)) {
+    record(
+      errors,
+      `jobs.${jobId} steps must be exactly: ${stepNames.join(", ")}`,
+    );
+  }
+  // Neither a pre-gate step nor the checkout may be skipped, tolerate its
+  // own failure, or change how it runs.
+  const STEP_OVERRIDES = [
+    "env",
+    "shell",
+    "working-directory",
+    "if",
+    "continue-on-error",
+  ];
+  const OVERRIDES_TEXT =
+    "set no env, shell, working-directory, if or continue-on-error";
+  const hasOverride = (step) => STEP_OVERRIDES.some((key) => hasOwn(step, key));
+  for (const { name, uses, run, with: inputs = {} } of preGateSteps) {
+    const step = asArray(job.steps).find(
+      (candidate) => stepName(candidate) === name,
+    );
+    if (!step) continue; // the step list check above reports it
+    const pinned =
+      uses !== undefined
+        ? // A versioned ref ("owner/action@") takes a release tag; a local
+          // action path must match exactly.
+          (uses.endsWith("@")
+            ? usesReleaseTag(step, uses)
+            : stepUses(step) === uses) &&
+          !hasOwn(step, "run") &&
+          JSON.stringify(step.with ?? {}) === JSON.stringify(inputs)
+        : stepRun(step) === run && !hasOwn(step, "uses");
+    if (!pinned || hasOverride(step)) {
+      const expected =
+        uses !== undefined
+          ? `use ${uses}${uses.endsWith("@") ? RELEASE_TAG_HINT : ""} with exactly ${JSON.stringify(inputs)}`
+          : `run exactly ${run}`;
+      record(
+        errors,
+        `jobs.${jobId} ${name} step must ${expected} and ${OVERRIDES_TEXT}`,
+      );
+    }
+  }
+  // The gate must read the commit under test, with the history it needs.
+  const checkout = asArray(job.steps).find(
+    (step) => stepName(step) === "Checkout",
+  );
+  if (
+    checkout &&
+    (!usesReleaseTag(checkout, CHECKOUT_ACTION_PREFIX) ||
+      JSON.stringify(checkout.with ?? {}) !== JSON.stringify(checkoutWith) ||
+      hasOverride(checkout))
+  ) {
+    record(
+      errors,
+      `jobs.${jobId} Checkout step must use ${CHECKOUT_ACTION_PREFIX}${RELEASE_TAG_HINT} with exactly ${JSON.stringify(checkoutWith)} and ${OVERRIDES_TEXT}`,
+    );
+  }
+  for (const { name, line, label } of steps) {
     const index = requireStrictRunStep(job, errors, {
-      jobId: LICENSE_CHECK_JOB_ID,
+      jobId,
       name,
       line,
       label,
-      message: `jobs.${LICENSE_CHECK_JOB_ID} must run ${line}`,
+      message: `jobs.${jobId} must run ${line}`,
     });
     const step = asArray(job.steps)[index];
     for (const key of ["shell", "env", "working-directory"]) {
       if (hasOwn(step, key)) {
-        record(
-          errors,
-          `jobs.${LICENSE_CHECK_JOB_ID} ${label} step must not set ${key}`,
-        );
+        record(errors, `jobs.${jobId} ${label} step must not set ${key}`);
       }
     }
   }
@@ -1111,7 +1304,9 @@ export const checkCiWorkflowGuards = (workflow) => {
   validateShardInventories(jobs, errors);
   validateFrontendJobs(jobs, errors);
   validatePlanDocConsistencyJob(jobs, errors);
-  validateLicenseCheckJob(workflow, errors);
+  for (const gate of BLOCKING_GATES) {
+    validateBlockingGateJob(workflow, errors, gate);
+  }
   validateWindowsDevReliabilityJob(jobs, errors);
   validateApiContractsJob(jobs, errors);
 

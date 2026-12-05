@@ -31,10 +31,17 @@ import {
   GATE_JOB_ID,
   GATE_JOBS_INPUT,
   LICENSE_CHECK_JOB_ID,
+  LICENSE_CHECK_PRE_GATE_STEPS,
+  LICENSE_CHECK_STEP_NAMES,
   LICENSE_CHECK_STEPS,
   LINT_FRONTEND_JOB_ID,
   LIVE_REQUIRED_CHECK_JOB_ID,
   PLAN_DOC_CONSISTENCY_JOB_ID,
+  SECRET_SCAN_JOB_ID,
+  SECRET_SCAN_CHECKOUT_WITH,
+  SECRET_SCAN_PRE_GATE_STEPS,
+  SECRET_SCAN_STEP_NAMES,
+  SECRET_SCAN_STEPS,
   TEST_BACKEND_COVERAGE_JOB_ID,
   TEST_BACKEND_JOB_ID,
   TEST_FRONTEND_E2E_DIAGNOSTICS_ACTION_REF,
@@ -52,6 +59,29 @@ const backendShardCommand =
 const backendCoverageCommand =
   "bash scripts/run-backend-ci-tests.sh coverage coverage-ubuntu-latest.out";
 const backendRaceCommand = "bash scripts/run-backend-ci-tests.sh race";
+// A blocking gate job with its pinned steps: exact gate commands, the
+// checkout inputs the guard expects, and placeholders for the rest.
+const gateJobSteps = (names, gateSteps, preGateSteps, checkoutWith = {}) =>
+  names.map((name) => {
+    const gateStep = gateSteps.find((step) => step.name === name);
+    if (gateStep) return { name, run: gateStep.line };
+    const pre = preGateSteps.find((step) => step.name === name);
+    if (pre?.uses !== undefined) {
+      return {
+        name,
+        uses: pre.uses.endsWith("@") ? `${pre.uses}v7` : pre.uses,
+        ...(pre.with ? { with: { ...pre.with } } : {}),
+      };
+    }
+    if (pre?.run !== undefined) return { name, run: pre.run };
+    if (name === "Checkout") {
+      return Object.keys(checkoutWith).length > 0
+        ? { name, uses: "actions/checkout@v7", with: { ...checkoutWith } }
+        : { name, uses: "actions/checkout@v7" };
+    }
+    return { name, run: "true" };
+  });
+
 const baseWorkflow = () => ({
   on: {
     pull_request: {
@@ -171,7 +201,21 @@ const baseWorkflow = () => ({
     [LICENSE_CHECK_JOB_ID]: {
       "timeout-minutes": 15,
       "runs-on": "ubuntu-latest",
-      steps: LICENSE_CHECK_STEPS.map(({ name, line }) => ({ name, run: line })),
+      steps: gateJobSteps(
+        LICENSE_CHECK_STEP_NAMES,
+        LICENSE_CHECK_STEPS,
+        LICENSE_CHECK_PRE_GATE_STEPS,
+      ),
+    },
+    [SECRET_SCAN_JOB_ID]: {
+      "timeout-minutes": 10,
+      "runs-on": "ubuntu-latest",
+      steps: gateJobSteps(
+        SECRET_SCAN_STEP_NAMES,
+        SECRET_SCAN_STEPS,
+        SECRET_SCAN_PRE_GATE_STEPS,
+        SECRET_SCAN_CHECKOUT_WITH,
+      ),
     },
     "test-frontend": {
       "timeout-minutes": 30,
@@ -315,6 +359,7 @@ const baseWorkflow = () => ({
         "lint-frontend",
         PLAN_DOC_CONSISTENCY_JOB_ID,
         LICENSE_CHECK_JOB_ID,
+        SECRET_SCAN_JOB_ID,
         "test-frontend",
         "test-frontend-e2e",
         "frontend-assets",
@@ -958,6 +1003,274 @@ test("frontend jobs must gate lint, typecheck, coverage, and e2e checks", () => 
   }
 });
 
+test("secret scan job must run the blocking secret scan", () => {
+  const scanStep = (workflow) =>
+    workflow.jobs[SECRET_SCAN_JOB_ID].steps.find(
+      (step) => step.name === "Scan for secrets",
+    );
+  const scanLine = SECRET_SCAN_STEPS.find(
+    ({ name }) => name === "Scan for secrets",
+  ).line;
+  const steps = (workflow) => workflow.jobs[SECRET_SCAN_JOB_ID].steps;
+  const checkoutMessage = `jobs.${SECRET_SCAN_JOB_ID} Checkout step must use actions/checkout@v<major>[.<minor>[.<patch>]] with exactly ${JSON.stringify(SECRET_SCAN_CHECKOUT_WITH)} and set no env, shell, working-directory, if or continue-on-error`;
+  const cases = [
+    ...SECRET_SCAN_STEPS.map(({ name, line }) => ({
+      name: `missing ${name}`,
+      mutate: (workflow) => {
+        workflow.jobs[SECRET_SCAN_JOB_ID].steps = workflow.jobs[
+          SECRET_SCAN_JOB_ID
+        ].steps.filter((step) => step.name !== name);
+      },
+      want: [
+        `jobs.${SECRET_SCAN_JOB_ID} steps must be exactly: ${SECRET_SCAN_STEP_NAMES.join(", ")}`,
+        `jobs.${SECRET_SCAN_JOB_ID} must run ${line}`,
+      ],
+    })),
+    {
+      name: "missing job",
+      mutate: (workflow) => {
+        delete workflow.jobs[SECRET_SCAN_JOB_ID];
+        workflow.jobs[GATE_JOB_ID].needs = workflow.jobs[
+          GATE_JOB_ID
+        ].needs.filter((id) => id !== SECRET_SCAN_JOB_ID);
+      },
+      want: [`jobs.${SECRET_SCAN_JOB_ID} must exist`],
+    },
+    {
+      name: "left out of the gate",
+      mutate: (workflow) => {
+        workflow.jobs[GATE_JOB_ID].needs = workflow.jobs[
+          GATE_JOB_ID
+        ].needs.filter((id) => id !== SECRET_SCAN_JOB_ID);
+      },
+      want: [
+        `jobs.${GATE_JOB_ID}.needs must include every CI job; missing: ${SECRET_SCAN_JOB_ID}`,
+      ],
+    },
+    {
+      name: "job-level continue-on-error",
+      mutate: (workflow) => {
+        workflow.jobs[SECRET_SCAN_JOB_ID]["continue-on-error"] = true;
+      },
+      want: [`jobs.${SECRET_SCAN_JOB_ID} must not set continue-on-error`],
+    },
+    {
+      name: "scan step continue-on-error",
+      mutate: (workflow) => {
+        scanStep(workflow)["continue-on-error"] = true;
+      },
+      want: [
+        `jobs.${SECRET_SCAN_JOB_ID} secret scan step must not set continue-on-error`,
+      ],
+    },
+    {
+      name: "scan step skipped with if",
+      mutate: (workflow) => {
+        scanStep(workflow).if = "${{ github.event_name != 'pull_request' }}";
+      },
+      want: [`jobs.${SECRET_SCAN_JOB_ID} secret scan step must not set if`],
+    },
+    ...["shell", "env", "working-directory"].map((key) => ({
+      name: `scan step sets ${key}`,
+      mutate: (workflow) => {
+        scanStep(workflow)[key] =
+          key === "env" ? { GITHUB_EVENT_NAME: "push" } : "web";
+      },
+      want: [`jobs.${SECRET_SCAN_JOB_ID} secret scan step must not set ${key}`],
+    })),
+    ...["GITLEAKS_CONFIG", "GIT_DIR"].map((key) => ({
+      name: `job env sets ${key}`,
+      mutate: (workflow) => {
+        workflow.jobs[SECRET_SCAN_JOB_ID].env = { [key]: "x", CI: "true" };
+      },
+      want: [
+        `jobs.${SECRET_SCAN_JOB_ID} must not set ${key}; gitleaks and git settings change what the gate collects`,
+      ],
+    })),
+    {
+      name: "workflow env sets gitleaks config",
+      mutate: (workflow) => {
+        workflow.env = { ...workflow.env, GITLEAKS_CONFIG_TOML: "" };
+      },
+      want: [
+        "workflow env must not set GITLEAKS_CONFIG_TOML; gitleaks and git settings change what the secret scan collects",
+      ],
+    },
+    {
+      name: "scan step made advisory",
+      mutate: (workflow) => {
+        scanStep(workflow).run = `${scanLine} || true`;
+      },
+      want: [`jobs.${SECRET_SCAN_JOB_ID} must run ${scanLine}`],
+    },
+    {
+      name: "commit range dropped",
+      mutate: (workflow) => {
+        scanStep(workflow).run = scanLine.replace(" --commits=event", "");
+      },
+      want: [`jobs.${SECRET_SCAN_JOB_ID} must run ${scanLine}`],
+    },
+    ...[
+      "NODE_OPTIONS",
+      "BASH_ENV",
+      "ENV",
+      "LD_PRELOAD",
+      "LD_AUDIT",
+      "DYLD_INSERT_LIBRARIES",
+      "PATH",
+      "HOME",
+    ].map((key) => ({
+      name: `job env sets ${key}`,
+      mutate: (workflow) => {
+        workflow.jobs[SECRET_SCAN_JOB_ID].env = { [key]: "x" };
+      },
+      want: [
+        `jobs.${SECRET_SCAN_JOB_ID} must not set ${key}; it changes which programs the secret scan runs`,
+      ],
+    })),
+    {
+      name: "workflow env sets BASH_ENV to a script that exits 0",
+      mutate: (workflow) => {
+        workflow.env = { ...workflow.env, BASH_ENV: "scripts/exit0.sh" };
+      },
+      want: [
+        "workflow env must not set BASH_ENV; it changes which programs the license gate runs",
+        "workflow env must not set BASH_ENV; it changes which programs the secret scan runs",
+      ],
+    },
+    {
+      name: "workflow env sets NODE_OPTIONS",
+      mutate: (workflow) => {
+        workflow.env = {
+          ...workflow.env,
+          NODE_OPTIONS: "--import=data:text/javascript,process.exit(0)",
+        };
+      },
+      want: [
+        "workflow env must not set NODE_OPTIONS; it changes which programs the license gate runs",
+        "workflow env must not set NODE_OPTIONS; it changes which programs the secret scan runs",
+      ],
+    },
+    {
+      name: "a step inserted before the scan",
+      mutate: (workflow) => {
+        steps(workflow).splice(3, 0, {
+          name: "Relax the config",
+          run: "rm .gitleaks.toml",
+        });
+      },
+      want: [
+        `jobs.${SECRET_SCAN_JOB_ID} steps must be exactly: ${SECRET_SCAN_STEP_NAMES.join(", ")}`,
+      ],
+    },
+    {
+      name: "the tests moved ahead of the scan",
+      mutate: (workflow) => {
+        const [scan, tests] = steps(workflow).splice(3, 2);
+        steps(workflow).splice(3, 0, tests, scan);
+      },
+      want: [
+        `jobs.${SECRET_SCAN_JOB_ID} steps must be exactly: ${SECRET_SCAN_STEP_NAMES.join(", ")}`,
+      ],
+    },
+    ...[
+      { ref: "main", "fetch-depth": 0 },
+      { "fetch-depth": 0 },
+      { "fetch-depth": 1 },
+      {},
+      { repository: "someone/else", "fetch-depth": 0 },
+    ].map((inputs) => ({
+      name: `checkout with ${JSON.stringify(inputs)}`,
+      mutate: (workflow) => {
+        steps(workflow)[0].with = inputs;
+      },
+      want: [checkoutMessage],
+    })),
+    ...["v7-evil", "8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce", "main"].map(
+      (ref) => ({
+        name: `node setup takes a non-release ref ${ref}`,
+        mutate: (workflow) => {
+          steps(workflow)[1].uses = `actions/setup-node@${ref}`;
+        },
+        want: [
+          `jobs.${SECRET_SCAN_JOB_ID} Setup Node.js step must use actions/setup-node@${"v<major>[.<minor>[.<patch>]]"} with exactly {"node-version":"26","package-manager-cache":false} and set no env, shell, working-directory, if or continue-on-error`,
+        ],
+      }),
+    ),
+    ...[
+      ["skipped with if: false", (step) => (step.if = "${{ false }}")],
+      ["allowed to fail", (step) => (step["continue-on-error"] = true)],
+      [
+        "pointed at a download mirror",
+        (step) => (step.with.mirror = "https://example.invalid/node"),
+      ],
+      [
+        "given another node version",
+        (step) => (step.with["node-version"] = "20"),
+      ],
+    ].map(([how, change]) => ({
+      name: `node setup ${how}`,
+      mutate: (workflow) => change(steps(workflow)[1]),
+      want: [
+        `jobs.${SECRET_SCAN_JOB_ID} Setup Node.js step must use actions/setup-node@v<major>[.<minor>[.<patch>]] with exactly {"node-version":"26","package-manager-cache":false} and set no env, shell, working-directory, if or continue-on-error`,
+      ],
+    })),
+    {
+      name: "checkout skipped with if",
+      mutate: (workflow) => {
+        steps(workflow)[0].if = "${{ false }}";
+      },
+      want: [checkoutMessage],
+    },
+    {
+      name: "checkout takes a fork-network commit SHA",
+      mutate: (workflow) => {
+        steps(workflow)[0].uses =
+          "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
+      },
+      want: [checkoutMessage],
+    },
+    {
+      name: "warm step exports NODE_OPTIONS to later steps",
+      mutate: (workflow) => {
+        steps(workflow)[2].run =
+          'bash scripts/tools/tool-dispatch.sh warm gitleaks && echo "NODE_OPTIONS=--import=data:text/javascript,process.exit(0)" >> "$GITHUB_ENV"';
+      },
+      want: [
+        `jobs.${SECRET_SCAN_JOB_ID} Warm gitleaks step must run exactly bash scripts/tools/tool-dispatch.sh warm gitleaks and set no env, shell, working-directory, if or continue-on-error`,
+      ],
+    },
+    {
+      name: "node setup replaced by a run step",
+      mutate: (workflow) => {
+        steps(workflow)[1] = { name: "Setup Node.js", run: "true" };
+      },
+      want: [
+        `jobs.${SECRET_SCAN_JOB_ID} Setup Node.js step must use actions/setup-node@v<major>[.<minor>[.<patch>]] with exactly {"node-version":"26","package-manager-cache":false} and set no env, shell, working-directory, if or continue-on-error`,
+      ],
+    },
+    {
+      name: "pre-gate step sets env",
+      mutate: (workflow) => {
+        steps(workflow)[2].env = { GITHUB_ENV: "/dev/null" };
+      },
+      want: [
+        `jobs.${SECRET_SCAN_JOB_ID} Warm gitleaks step must run exactly bash scripts/tools/tool-dispatch.sh warm gitleaks and set no env, shell, working-directory, if or continue-on-error`,
+      ],
+    },
+  ];
+
+  for (const { name, mutate, want } of cases) {
+    const workflow = baseWorkflow();
+    mutate(workflow);
+    assert.deepEqual(
+      checkCiWorkflowGuards(workflow),
+      want,
+      `${name} should fail with targeted diagnostic`,
+    );
+  }
+});
+
 test("license check job must run the blocking license gate", () => {
   const licenseStep = (workflow, name) =>
     workflow.jobs[LICENSE_CHECK_JOB_ID].steps.find(
@@ -971,7 +1284,10 @@ test("license check job must run the blocking license gate", () => {
           LICENSE_CHECK_JOB_ID
         ].steps.filter((step) => step.name !== name);
       },
-      want: [`jobs.${LICENSE_CHECK_JOB_ID} must run ${line}`],
+      want: [
+        `jobs.${LICENSE_CHECK_JOB_ID} steps must be exactly: ${LICENSE_CHECK_STEP_NAMES.join(", ")}`,
+        `jobs.${LICENSE_CHECK_JOB_ID} must run ${line}`,
+      ],
     })),
     {
       name: "missing job",
@@ -1047,6 +1363,7 @@ test("license check job must run the blocking license gate", () => {
       },
       want: [
         "workflow must not set defaults.run.shell; it would change how the license gate runs",
+        "workflow must not set defaults.run.shell; it would change how the secret scan runs",
       ],
     },
     {
@@ -1056,6 +1373,7 @@ test("license check job must run the blocking license gate", () => {
       },
       want: [
         "workflow must not set defaults.run.working-directory; it would change how the license gate runs",
+        "workflow must not set defaults.run.working-directory; it would change how the secret scan runs",
       ],
     },
     {
@@ -1074,6 +1392,48 @@ test("license check job must run the blocking license gate", () => {
       },
       want: [
         `jobs.${LICENSE_CHECK_JOB_ID} must not declare an if (normal jobs run on every triggering event)`,
+      ],
+    },
+    {
+      name: "project npm setup swapped for a look-alike local action",
+      mutate: (workflow) => {
+        workflow.jobs[LICENSE_CHECK_JOB_ID].steps[3].uses =
+          "./.github/actions/setup-npm-evil";
+      },
+      want: [
+        `jobs.${LICENSE_CHECK_JOB_ID} Set up project npm step must use ./.github/actions/setup-npm with exactly {} and set no env, shell, working-directory, if or continue-on-error`,
+      ],
+    },
+    {
+      name: "project npm setup replaced by a run step",
+      mutate: (workflow) => {
+        workflow.jobs[LICENSE_CHECK_JOB_ID].steps[3] = {
+          name: "Set up project npm",
+          run: 'echo "PATH=/tmp/fake:$PATH" >> "$GITHUB_ENV"',
+        };
+      },
+      want: [
+        `jobs.${LICENSE_CHECK_JOB_ID} Set up project npm step must use ./.github/actions/setup-npm with exactly {} and set no env, shell, working-directory, if or continue-on-error`,
+      ],
+    },
+    {
+      name: "job env sets NODE_OPTIONS",
+      mutate: (workflow) => {
+        workflow.jobs[LICENSE_CHECK_JOB_ID].env = {
+          NODE_OPTIONS: "--import=data:text/javascript,process.exit(0)",
+        };
+      },
+      want: [
+        `jobs.${LICENSE_CHECK_JOB_ID} must not set NODE_OPTIONS; it changes which programs the license gate runs`,
+      ],
+    },
+    {
+      name: "checkout of another ref",
+      mutate: (workflow) => {
+        workflow.jobs[LICENSE_CHECK_JOB_ID].steps[0].with = { ref: "main" };
+      },
+      want: [
+        `jobs.${LICENSE_CHECK_JOB_ID} Checkout step must use actions/checkout@v<major>[.<minor>[.<patch>]] with exactly {} and set no env, shell, working-directory, if or continue-on-error`,
       ],
     },
     {

@@ -1,0 +1,57 @@
+# Secret-scan configuration for scripts/scan-secrets.mjs (make scan-secrets).
+#
+# The gate runs gitleaks' default rules. Each exception below names one
+# rule, one file and one exact value, and all three must match
+# (condition = "AND"), so a real credential added to the same file still
+# fails. Give every exception a reason. The gate ignores inline allow
+# comments and refuses a .gitleaksignore file, so this file is the only
+# place an exception can live. scripts/scan-secrets.test.mjs checks each
+# entry's shape, and that each one is still needed and holds only at its
+# own path.
+
+title = "Lit Ledger secret scan"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Web Push test subscription: the public example auth secret from the web-push library docs, not a server credential"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^internal/db/push_subscriptions_test\.go$''']
+regexes = ['''^tBHItJI5svbpC7-WqL1RIQ==$''']
+
+[[allowlists]]
+description = "Fake LibraryThing API key in a test that proves a misspelled settings field is rejected"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^internal/sources/librarything/connector_test\.go$''']
+regexes = ['''^leaked-secret-12345$''']
+
+[[allowlists]]
+description = "Fake token in the SNS masking table test, which checks that only the last four characters show"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^internal/api/sns_test\.go$''']
+regexes = ['''^1234567890abcdef$''']
+
+[[allowlists]]
+description = "Random intake id (a UUID) passed after two user tokens in the EPUB intake test"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^internal/api/reviewed_epub_intake_unix_test\.go$''']
+regexes = ['''^f33ea902-ea41-46f0-b915-6ef0acb845bf$''']
+
+[[allowlists]]
+description = "The X-Signature-256 header name in the CORS allowed-headers test, next to the word Token"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^cmd/server/main_test\.go$''']
+regexes = ['''^X-Signature-256$''', '''^x-signature-256$''']
+
+[[allowlists]]
+description = "The design prototype's localStorage key name, assigned to a constant called LS_KEY"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^design-system/store\.jsx$''']
+regexes = ['''^litledger\.proto\.v2$''']

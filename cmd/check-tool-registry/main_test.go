@@ -213,3 +213,52 @@ func writeTempRegistry(t *testing.T, registry map[string]any) string {
 	}
 	return path
 }
+
+// TestRunAssetArchValidated pins the optional asset_arch map: it may only
+// rename the dispatcher's canonical arch keys, and every alias must be a
+// plain asset-name segment.
+func TestRunAssetArchValidated(t *testing.T) {
+	cases := []struct {
+		name      string
+		assetArch any
+		want      string
+	}{
+		{name: "valid aliases", assetArch: map[string]any{"amd64": "x64", "386": "x32"}},
+		{name: "not an object", assetArch: "x64", want: "gitleaks: asset_arch: not an object (string)"},
+		{name: "unknown arch key", assetArch: map[string]any{"x86_64": "x64"}, want: `gitleaks: asset_arch["x86_64"]: key must be one of 386, amd64, arm64, armv6`},
+		{name: "non-string alias", assetArch: map[string]any{"amd64": 64}, want: `gitleaks: asset_arch["amd64"]: not a string (float64)`},
+		{name: "empty alias", assetArch: map[string]any{"amd64": ""}, want: `gitleaks: asset_arch["amd64"]: "" must be a lowercase asset-name segment`},
+		{name: "path in alias", assetArch: map[string]any{"amd64": "../x64"}, want: `gitleaks: asset_arch["amd64"]: "../x64" must be a lowercase asset-name segment`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := map[string]any{
+				"kind":                "github-binary",
+				"version":             "8.30.1",
+				"repo":                "gitleaks/gitleaks",
+				"asset_template":      "gitleaks_${version}_${os}_${arch}.${ext}",
+				"asset_arch":          tc.assetArch,
+				"archive_kind_per_os": map[string]any{"linux": "tar.gz", "darwin": "tar.gz", "windows": "zip"},
+				"binary_name_per_os":  map[string]any{"linux": "gitleaks", "darwin": "gitleaks", "windows": "gitleaks.exe"},
+				"checksums": map[string]any{
+					"linux_amd64": "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb",
+				},
+			}
+			path := writeTempRegistry(t, map[string]any{"tools": map[string]any{"gitleaks": entry}})
+			var stdout, stderr bytes.Buffer
+			err := run([]string{"-registry", path}, &stdout, &stderr)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("expected success, got %v; stderr=%q", err, stderr.String())
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("expected a violation, got success; stdout=%q", stdout.String())
+			}
+			if got := strings.TrimSpace(stderr.String()); got != tc.want {
+				t.Fatalf("violation = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

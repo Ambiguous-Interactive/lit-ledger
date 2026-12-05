@@ -30,6 +30,8 @@
     "test:plan-aws-lowcost": "node --test scripts/check-plan-aws-lowcost.test.mjs",
     "check:licenses": "node scripts/check-licenses.mjs",
     "test:licenses": "node --test scripts/check-licenses.test.mjs",
+    "scan:secrets": "node scripts/scan-secrets.mjs --tree=HEAD --commits=origin/main..HEAD",
+    "test:secret-scan": "node --test scripts/scan-secrets.test.mjs",
     "check:db-portability": "bash scripts/check-db-portability-policy.sh",
     "hooks:install": "node scripts/install-hooks.mjs",
     "lint:llm": "make lint-llm-instructions",

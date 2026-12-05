@@ -22,6 +22,9 @@
 //	  - Every checksums key is of the form "<os>_<arch>" (two non-empty
 //	    lowercase segments separated by one underscore) and every value
 //	    is exactly 64 lowercase hex characters (SHA256).
+//	  - The optional asset_arch map renames the dispatcher's arch keys
+//	    (386, amd64, arm64, armv6) in asset names only. Each key is one
+//	    of those, and each value is a lowercase asset-name segment.
 //
 //	For every python-module tool:
 //	  - module is a non-empty string.
@@ -47,6 +50,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -117,7 +121,11 @@ var (
 	checksumKeyPattern = regexp.MustCompile(`^[a-z0-9]+_[a-z0-9]+$`)
 	sha256Pattern      = regexp.MustCompile(`^[a-f0-9]{64}$`)
 	pythonPkgPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._\-]*==[0-9][0-9A-Za-z._\-]*$`)
+	assetArchPattern   = regexp.MustCompile(`^[a-z0-9]+$`)
 )
+
+// dispatcherArchKeys are the arch names tool-dispatch.{sh,ps1} detect.
+var dispatcherArchKeys = []string{"386", "amd64", "arm64", "armv6"}
 
 // validate runs every rule against every tool in the registry and
 // returns a deterministic-order slice of human-readable violation
@@ -187,6 +195,8 @@ func validateGitHubBinary(name string, entry map[string]any) []string {
 			}
 		}
 	}
+
+	v = append(v, validateAssetArch(name, entry)...)
 
 	requiredOSes := []string{"linux", "darwin", "windows"}
 
@@ -268,6 +278,44 @@ func validateGitHubBinary(name string, entry map[string]any) []string {
 		}
 	}
 
+	return v
+}
+
+// validateAssetArch checks the optional asset_arch map, which renames a
+// dispatcher arch key in the release asset name (gitleaks ships x64, not
+// amd64). An unknown key would never be looked up, and an alias holding a
+// path separator would change the download URL's path.
+func validateAssetArch(name string, entry map[string]any) []string {
+	raw, ok := entry["asset_arch"]
+	if !ok {
+		return nil
+	}
+	aliases, ok := raw.(map[string]any)
+	if !ok {
+		return []string{fmt.Sprintf("%s: asset_arch: not an object (%T)", name, raw)}
+	}
+	keys := make([]string, 0, len(aliases))
+	for k := range aliases {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var v []string
+	for _, k := range keys {
+		if !slices.Contains(dispatcherArchKeys, k) {
+			v = append(v, fmt.Sprintf("%s: asset_arch[%q]: key must be one of %s",
+				name, k, strings.Join(dispatcherArchKeys, ", ")))
+			continue
+		}
+		alias, ok := aliases[k].(string)
+		if !ok {
+			v = append(v, fmt.Sprintf("%s: asset_arch[%q]: not a string (%T)", name, k, aliases[k]))
+			continue
+		}
+		if !assetArchPattern.MatchString(alias) {
+			v = append(v, fmt.Sprintf("%s: asset_arch[%q]: %q must be a lowercase asset-name segment",
+				name, k, alias))
+		}
+	}
 	return v
 }
 

@@ -102,7 +102,8 @@ These are the final quality bar:
 - [ ] Commit history is clean (no "fix typo" chains)
 - [ ] CHANGELOG updated for user-facing changes (validated earlier with `npm run preflight:changelog` + `make changelog-check`)
 - [ ] Architecture Decision Record filed for significant changes
-- [ ] Scan for secrets: `grep -rn 'PRIVATE\|SECRET\|PASSWORD\|API_KEY\|token.*=.*[A-Za-z0-9]' --include='*.go' .`
+- [ ] Scan for secrets: `make scan-secrets` (gitleaks over the HEAD export and
+      the commits not yet on `origin/main`; CI runs it as `Secret Scan`)
 
 Once all applicable Tier 3 gates pass and GitHub accepts the current PR
 revision for merging, squash-merge it without waiting for separate owner

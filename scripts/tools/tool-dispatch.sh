@@ -204,6 +204,14 @@ registry_map_field() {
             in_tool = 1
             next
         }
+        # Stop at the end of the tool block (a closing brace at depth 2 or
+        # shallower), so a map the tool lacks is not read from the next
+        # tool in the registry.
+        in_tool == 1 && in_map == 0 && $0 ~ "^[[:space:]]*\\}[[:space:]]*,?[[:space:]]*$" {
+            if (match($0, /[^[:space:]]/) - 1 <= 4) {
+                exit 0
+            }
+        }
         in_tool == 1 && $0 ~ "^[[:space:]]+\"" map_name "\"[[:space:]]*:[[:space:]]*\\{" {
             in_map = 1
             next
@@ -483,11 +491,21 @@ resolve_github_binary() (
 
     mkdir -p "$cache_dir"
 
+    # Some projects spell architectures differently in release asset names
+    # (gitleaks ships x64/x32, not amd64/386). The optional asset_arch map
+    # renames the arch for the asset only; the cache path and checksum key
+    # keep the canonical name.
+    local asset_arch
+    asset_arch="$(registry_map_field "$tool" 'asset_arch' "$arch_key")"
+    if [[ -z "$asset_arch" ]]; then
+        asset_arch="$arch_key"
+    fi
+
     local asset
     asset="$template"
     asset="${asset//\$\{version\}/$version}"
     asset="${asset//\$\{os\}/$os_key}"
-    asset="${asset//\$\{arch\}/$arch_key}"
+    asset="${asset//\$\{arch\}/$asset_arch}"
     asset="${asset//\$\{ext\}/$ext}"
 
     local url="https://github.com/$repo/releases/download/v$version/$asset"

@@ -421,6 +421,62 @@ PY
     fi
 fi
 
+# registry_map_field must stay inside the named tool's block. Before the
+# fix, a map the tool lacks (asset_arch) was read from the NEXT tool, so
+# actionlint on amd64 asked for gitleaks' "x64" asset name.
+map_fixture_dir=""
+if contract_assign_temp_dir map_fixture_dir \
+    "registry_map_field fixture directory must be creatable" "$TD_SH" "tempdir"; then
+    cat >"$map_fixture_dir/registry.json" <<'JSON'
+{
+  "tools": {
+    "first": {
+      "kind": "github-binary",
+      "checksums": {
+        "linux_amd64": "1111111111111111111111111111111111111111111111111111111111111111"
+      }
+    },
+    "second": {
+      "kind": "github-binary",
+      "asset_arch": {
+        "amd64": "x64"
+      },
+      "checksums": {
+        "linux_arm64": "2222222222222222222222222222222222222222222222222222222222222222"
+      }
+    }
+  }
+}
+JSON
+    map_field_probe="$(
+        REGISTRY_PATH="$map_fixture_dir/registry.json" bash -c '
+            set -euo pipefail
+            source <(sed -n "/^registry_map_field() {/,/^}/p" "$1")
+            printf "%s|%s|%s|%s\n" \
+                "$(registry_map_field first asset_arch amd64)" \
+                "$(registry_map_field first checksums linux_arm64)" \
+                "$(registry_map_field second asset_arch amd64)" \
+                "$(registry_map_field second checksums linux_arm64)"
+        ' _ "$REPO_ROOT/$TD_SH" 2>&1
+    )" || true
+    rm -rf "$map_fixture_dir"
+    if [[ "$map_field_probe" != "||x64|2222222222222222222222222222222222222222222222222222222222222222" ]]; then
+        contract_record_failure \
+            "registry_map_field must not read a map from the next tool's block" \
+            "$TD_SH" \
+            "registry_map_field" \
+            "expected '||x64|2222…', got '$map_field_probe'"
+    fi
+fi
+
+if ! version_out="$(bash "$REPO_ROOT/$TD_SH" run gitleaks --version 2>&1)"; then
+    behavioral_failures+=("tool-dispatch.sh run gitleaks --version exited non-zero")
+    behavioral_failures+=("  output: $version_out")
+elif [[ "$version_out" != *"8.30.1"* ]]; then
+    behavioral_failures+=("tool-dispatch.sh run gitleaks --version did not contain literal 8.30.1")
+    behavioral_failures+=("  output: $version_out")
+fi
+
 if (( ${#behavioral_failures[@]} > 0 )); then
     for line in "${behavioral_failures[@]}"; do
         contract_record_failure \

@@ -12,7 +12,7 @@
 
 Workflow lint tools (`yamllint`, `actionlint`) and other version-pinned binaries are resolved through `scripts/tools/tool-dispatch.{sh,ps1}` driven by `scripts/tools/registry.json`. The dispatcher:
 
-- Downloads checksum-verified release binaries to a repo-local cache (`.cache/tools/<tool>/<version>/<os>_<arch>/`) for tools registered as `kind: github-binary` (currently `actionlint`).
+- Downloads checksum-verified release binaries to a repo-local cache (`.cache/tools/<tool>/<version>/<os>_<arch>/`) for tools registered as `kind: github-binary` (currently `actionlint` and `gitleaks`).
 - Invokes Python modules directly via `<python> -m <module>` for tools registered as `kind: python-module` (currently `yamllint`), bypassing PATH-based discovery — the root cause of the original Windows hook failure where pip reported "Requirement already satisfied" yet `command -v yamllint` failed because the user-base `Scripts/` directory was not on PATH.
 - Verifies SHA256 against the registry on every download; exits non-zero with a structured diagnostic on mismatch.
 - Replaces the cached binary via `mv -f` from a staging directory. The publish is fully atomic on POSIX (rename(2) on the same mount); on Windows it resolves to a delete-then-rename which is atomic provided no other handle holds the destination open — the small remaining race window only matters under highly concurrent hook invocations, which we accept.
@@ -52,7 +52,7 @@ This shifts the entire failure category of "missing yamllint/actionlint at commi
 When introducing a new version-pinned developer tool:
 
 1. Add an entry to `scripts/tools/registry.json` with `kind: github-binary` (and `repo`/`asset_template`/`archive_kind_per_os`/`binary_name_per_os`/`checksums`) OR `kind: python-module` (with `module` + `package`).
-2. For `github-binary`, populate `checksums.<os>_<arch>` for every supported platform tuple — the dispatcher hard-fails with exit 4 on a missing checksum entry.
+2. For `github-binary`, populate `checksums.<os>_<arch>` for every supported platform tuple — the dispatcher hard-fails with exit 4 on a missing checksum entry. When a project spells an arch differently in its asset names, map the dispatcher's key to that spelling in `asset_arch` (gitleaks: `"amd64": "x64"`, `"386": "x32"`). The cache path and checksum keys keep the dispatcher's names.
 3. Run `make lint-tool-registry`. The Go validator under `cmd/check-tool-registry/` walks every entry and fails on: malformed `repo` field, `asset_template` missing the `${version}` / `${os}` / `${arch}` placeholders, `archive_kind_per_os` / `binary_name_per_os` missing any of linux/darwin/windows, a Windows binary name that does not end in `.exe`, a `checksums` key that is not `<os>_<arch>` with both halves lowercase, a checksum value that is not 64 lowercase hex chars (SHA256), or a `python-module` `package` field that is not pinned in the `<name>==<version>` form whose `<name>` matches the registry key. This validator runs in `make agent-workflow-checks`, not default hooks or `preflight:all-early`.
 4. Decide whether the tool should be a member of the default warm-set (`make doctor` / `npm run preflight:tools` arg list) — if it gates pre-commit, yes; if it is only needed by an opt-in subcommand, leave it out of the default set so cold cache warms stay fast.
 5. If the tool is used by CI as well, add `bash scripts/tools/tool-dispatch.sh warm <tool>` to the relevant workflow job before its first invocation.

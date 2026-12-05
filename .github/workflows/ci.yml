@@ -806,6 +806,47 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
+  secret-scan:
+    name: Secret Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Fails when gitleaks finds a credential in a `git archive HEAD` export
+    # or in the commits this event adds. gitleaks is pinned in
+    # scripts/tools/registry.json; reasoned exceptions live in
+    # .gitleaks.toml. The full history lets git resolve the event's base
+    # commit; the scan fails rather than pass if it cannot.
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+
+      - name: Warm gitleaks
+        run: bash scripts/tools/tool-dispatch.sh warm gitleaks
+
+      # The scan runs first, so a leak fails here with its report. The tests
+      # then check the gate itself.
+      - name: Scan for secrets
+        run: node scripts/scan-secrets.mjs --tree=HEAD --commits=event --report=secret-scan-report.md
+
+      - name: Test secret scan gate
+        run: node --test scripts/scan-secrets.test.mjs
+
+      - name: Publish secret scan summary
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          if [[ -f secret-scan-report.md ]]; then
+            cat secret-scan-report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   supervisor-integration:
     name: Supervisor Compose Integration
     runs-on: ubuntu-latest
@@ -1060,6 +1101,7 @@ jobs:
       - dev-script-reliability-windows
       - vulncheck-backend
       - license-check
+      - secret-scan
       - supervisor-integration
       - frontend-assets
       - build
