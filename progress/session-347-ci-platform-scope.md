@@ -1,8 +1,9 @@
 # Session 347 · Scope the macOS and Windows test legs to their inputs (CI1a)
 
 Focus item CI1 ([#314](https://github.com/Ambiguous-Interactive/lit-ledger/issues/314)) was split.
-CI1a scopes the backend and frontend test matrices. CI1b covers the Windows
-ARM64 jobs and routine release snapshots.
+CI1a scopes the backend and frontend test matrices. CI1b (#417) covers the
+Windows ARM64 jobs, routine release snapshots and the rest of #314's plan.
+It waits on an owner decision about rule 55.
 
 ## Outcome
 

@@ -30,7 +30,7 @@ item's whole gate passes, delete its line here in the PR that lands it, and
 the tracker shows it checked. Split an item that cannot fit one session into
 lettered items in place. `[owner]` items wait on the list below.
 
-- [ ] **CI1b** Scope the Windows ARM64 dev-script and release-smoke jobs and routine release snapshots to their inputs (#314).
+- [ ] **CI1b** `[owner: rule 55]` Select the Windows ARM64 jobs and routine release snapshots by their inputs (#417).
 - [ ] **S3b** Extend the Postgres smoke to uploads, KOSync, and Calibre sync; fix gaps (#368).
 - [ ] **O4** Module `github.com/Ambiguous-Interactive/lit-ledger`, id `io.litledger.app` (#369).
 - [ ] **O5** Untrack binaries; public export exclusion manifest (#370).
@@ -61,6 +61,9 @@ provider (#388), DCO sign-off check (#402), multi-tenant hosting.
 Zero-touch rule: agents automate every step through the agent GitHub token
 or GitHub Actions secrets. Only steps with no vendor API wait here.
 
+- CI1b: decide whether to revise rule 55, which starts the Windows ARM64
+  dev-script job on every event with no `needs`, and whether CI1b runs
+  before or after O7, when standard runners become free (#417).
 - C4: switch the `litledger.io` nameservers at Squarespace Domains to the
   four Route53 servers C2 creates (posted on #382). Squarespace has no DNS API.
 - M6: create the App Store Connect app record for `io.litledger.app` once.
