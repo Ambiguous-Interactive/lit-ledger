@@ -114,5 +114,11 @@ shows these timings:
 - `CI Success` passed 5m31s after the run started. The session 327 baseline
   was 5m23s.
 
-The first docs-only pull request after the merge should run Ubuntu legs
-only. #314 tracks that check.
+After the merge, the push run on main
+([47615297445](https://github.com/Ambiguous-Interactive/lit-ledger/actions/runs/47615297445))
+diffed `bf36b13` against `526eea5`, the head of the last successful push run
+`47609585030`. It selected every leg for the `ci.yml` change and passed. That
+run used the `actions: read` token and a depth-one fetch of the base commit.
+
+The pull request that adds this paragraph changes only this note, so it is
+the docs-only check.
