@@ -25,6 +25,12 @@ import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
+import {
+  LINUX_LEG,
+  PLATFORM_LEGS,
+  SCOPE_JOB_ID,
+  SUITE_JOB_IDS,
+} from "./ci-platform-scope.mjs";
 import { cliArgs } from "./lib/cli-argv.mjs";
 import { isMainModule } from "./lib/esm-entrypoint.mjs";
 
@@ -184,6 +190,35 @@ export const API_CONTRACTS_JOB_ID = "api-contracts";
 export const TEST_BACKEND_JOB_ID = "test-backend";
 export const TEST_BACKEND_COVERAGE_JOB_ID = "test-backend-coverage";
 export const TEST_BACKEND_COVERAGE_RUNS_ON = "ubuntu-latest";
+// The backend and frontend matrices come from the platform-scope job, which
+// always includes the Ubuntu leg (see scripts/ci-platform-scope.mjs).
+export const PLATFORM_SCOPE_JOB_ID = SCOPE_JOB_ID;
+export const PLATFORM_SHARD_INVENTORY = [
+  "macos-latest:1/1",
+  "ubuntu-latest:1/1",
+  "windows-latest:1/2",
+  "windows-latest:2/2",
+];
+export const PLATFORM_SCOPE_MATRIX = {
+  [TEST_BACKEND_JOB_ID]:
+    "${{ fromJSON(needs.platform-scope.outputs.backend-matrix) }}",
+  [TEST_FRONTEND_JOB_ID]:
+    "${{ fromJSON(needs.platform-scope.outputs.frontend-matrix) }}",
+};
+export const PLATFORM_SCOPE_OUTPUTS = {
+  "backend-matrix": "${{ steps.scope.outputs.backend-matrix }}",
+  "frontend-matrix": "${{ steps.scope.outputs.frontend-matrix }}",
+};
+export const PLATFORM_SCOPE_STEPS = [
+  {
+    name: "Test platform scope selection",
+    line: "node --test scripts/ci-platform-scope.test.mjs",
+  },
+  {
+    name: "Select platform test legs",
+    line: "node scripts/ci-platform-scope.mjs",
+  },
+];
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -335,36 +370,127 @@ const requireUsesStep = (job, errors, { jobId, name, uses, message }) => {
   return index;
 };
 
+const legLabel = (leg) => `${leg?.os}:${leg?.shard}`;
+
+// The selector's complete inventory must be the four legs CI has always
+// run, with the Ubuntu leg as the one every event keeps.
+export const validatePlatformInventory = (
+  errors,
+  linuxLeg = LINUX_LEG,
+  platformLegs = PLATFORM_LEGS,
+) => {
+  const labels = [linuxLeg, ...platformLegs].map(legLabel).sort();
+  if (JSON.stringify(labels) !== JSON.stringify(PLATFORM_SHARD_INVENTORY)) {
+    record(
+      errors,
+      `scripts/ci-platform-scope.mjs must select the complete shard inventory ${PLATFORM_SHARD_INVENTORY.join(", ")} exactly once`,
+    );
+  }
+  if (legLabel(linuxLeg) !== "ubuntu-latest:1/1") {
+    record(
+      errors,
+      "scripts/ci-platform-scope.mjs must keep ubuntu-latest:1/1 as the leg every event runs",
+    );
+  }
+};
+
+const validatePlatformScopeJob = (jobs, errors) => {
+  const jobId = PLATFORM_SCOPE_JOB_ID;
+  const job = jobs[jobId];
+  if (!job || typeof job !== "object" || Array.isArray(job)) {
+    record(errors, `jobs.${jobId} must exist`);
+    return;
+  }
+  if (job["runs-on"] !== "ubuntu-latest") {
+    record(errors, `jobs.${jobId} must run on ubuntu-latest`);
+  }
+  for (const key of ["needs", "continue-on-error", "strategy"]) {
+    if (hasOwn(job, key)) record(errors, `jobs.${jobId} must not set ${key}`);
+  }
+  if (
+    JSON.stringify(job.outputs ?? {}) !== JSON.stringify(PLATFORM_SCOPE_OUTPUTS)
+  ) {
+    record(
+      errors,
+      `jobs.${jobId}.outputs must be exactly ${JSON.stringify(PLATFORM_SCOPE_OUTPUTS)}`,
+    );
+  }
+  const checkout = asArray(job.steps)[0];
+  if (
+    !stepUses(checkout).startsWith("actions/checkout@") ||
+    checkout?.with?.["fetch-depth"] !== 2
+  ) {
+    record(
+      errors,
+      `jobs.${jobId} must start by checking out with fetch-depth 2 so a pull request's merge commit keeps its base parent`,
+    );
+  }
+  const indexes = PLATFORM_SCOPE_STEPS.map(({ name, line }) =>
+    requireStrictRunStep(job, errors, { jobId, name, line }),
+  );
+  const selectIndex = indexes.at(-1);
+  if (indexes.every((index) => index !== -1) && indexes[0] > selectIndex) {
+    record(errors, `jobs.${jobId} must test the selector before it selects`);
+  }
+  if (selectIndex !== -1 && asArray(job.steps)[selectIndex]?.id !== "scope") {
+    record(
+      errors,
+      `jobs.${jobId} Select platform test legs step must have id scope`,
+    );
+  }
+};
+
 const validateShardInventories = (jobs, errors) => {
-  const expected = [
-    "macos-latest:1/1",
-    "ubuntu-latest:1/1",
-    "windows-latest:1/2",
-    "windows-latest:2/2",
-  ];
-  for (const jobId of [
-    TEST_BACKEND_JOB_ID,
-    TEST_FRONTEND_JOB_ID,
-    "dev-script-reliability",
-  ]) {
+  validatePlatformInventory(errors);
+  validatePlatformScopeJob(jobs, errors);
+  if (
+    SUITE_JOB_IDS.backend !== TEST_BACKEND_JOB_ID ||
+    SUITE_JOB_IDS.frontend !== TEST_FRONTEND_JOB_ID
+  ) {
+    record(
+      errors,
+      `scripts/ci-platform-scope.mjs must compare the ${TEST_BACKEND_JOB_ID} and ${TEST_FRONTEND_JOB_ID} job blocks`,
+    );
+  }
+  for (const [jobId, expression] of Object.entries(PLATFORM_SCOPE_MATRIX)) {
     const job = jobs[jobId];
     if (!job) continue;
-    const matrix = job.strategy?.matrix ?? {};
-    const isReliability = jobId === "dev-script-reliability";
-    const axis = isReliability ? "group" : "include";
-    const labels = asArray(matrix[axis])
-      .map((entry) => (isReliability ? entry : `${entry?.os}:${entry?.shard}`))
-      .sort();
-    const targets = isReliability ? ["backend", "launcher", "shell"] : expected;
+    const matrix = job.strategy?.matrix;
     if (
-      Object.keys(matrix).length !== 1 ||
-      JSON.stringify(labels) !== JSON.stringify(targets)
+      typeof matrix !== "string" ||
+      normalizeExpression(matrix) !== normalizeExpression(expression)
     ) {
       record(
         errors,
-        `jobs.${jobId} matrix must cover the complete shard inventory exactly once`,
+        `jobs.${jobId} matrix must be ${expression} so CI keeps the Ubuntu leg and adds every in-scope platform leg`,
       );
     }
+    if (!needsIncludes(job, PLATFORM_SCOPE_JOB_ID)) {
+      record(
+        errors,
+        `jobs.${jobId}.needs must include ${PLATFORM_SCOPE_JOB_ID}`,
+      );
+    }
+    if (job.strategy?.["fail-fast"] !== false) {
+      record(
+        errors,
+        `jobs.${jobId} strategy.fail-fast must be false so every selected leg reports`,
+      );
+    }
+  }
+  const jobId = "dev-script-reliability";
+  const job = jobs[jobId];
+  if (!job) return;
+  const matrix = job.strategy?.matrix ?? {};
+  const labels = asArray(matrix.group).sort();
+  if (
+    Object.keys(matrix).length !== 1 ||
+    JSON.stringify(labels) !== JSON.stringify(["backend", "launcher", "shell"])
+  ) {
+    record(
+      errors,
+      `jobs.${jobId} matrix must cover the complete shard inventory exactly once`,
+    );
   }
 };
 

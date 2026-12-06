@@ -1,0 +1,405 @@
+#!/usr/bin/env node
+// Selects the legs of the backend and frontend test matrices in ci.yml.
+//
+// The Ubuntu leg runs every test on every event. The macOS and Windows legs
+// guard against platform regressions (paths, line endings, case folding,
+// process handling), so they run when a change touches a file those suites
+// compile, read or execute. Anything this script cannot prove (an unlisted
+// diff, an unknown event, a push without an earlier successful run) selects
+// every leg.
+//
+// The input sets come from strace captures of the Linux suites (session 347):
+// every repository file that `go test` and the frontend matrix steps opened
+// is listed below, with whole directories where a suite owns the directory.
+// Re-run the capture in progress/session-347-ci-platform-scope.md when a
+// test starts reading a file outside these sets.
+//
+// ci.yml itself counts for a suite only where it can change what that suite
+// runs: everything outside the other jobs' blocks.
+//
+// ci.yml consumes the outputs through `fromJSON`, so each job always runs and
+// reports a verdict to CI Success. A matrix is never empty: a skipped job
+// would count as passing a required check.
+import { execFileSync } from "node:child_process";
+import { appendFileSync } from "node:fs";
+import { cliArgs } from "./lib/cli-argv.mjs";
+import { isMainModule } from "./lib/esm-entrypoint.mjs";
+
+export const LINUX_LEG = Object.freeze({ os: "ubuntu-latest", shard: "1/1" });
+export const PLATFORM_LEGS = Object.freeze([
+  Object.freeze({ os: "macos-latest", shard: "1/1" }),
+  Object.freeze({ os: "windows-latest", shard: "1/2" }),
+  Object.freeze({ os: "windows-latest", shard: "2/2" }),
+]);
+
+export const CI_WORKFLOW_PATH = ".github/workflows/ci.yml";
+export const SCOPE_JOB_ID = "platform-scope";
+export const SUITE_JOB_IDS = Object.freeze({
+  backend: "test-backend",
+  frontend: "test-frontend",
+});
+
+// Inputs of both suites: line-ending policy for the Windows checkout, and
+// this selector.
+export const SHARED_INPUTS = Object.freeze([
+  ".gitattributes",
+  "scripts/ci-platform-scope.mjs",
+  "scripts/lib/cli-argv.mjs",
+  "scripts/lib/esm-entrypoint.mjs",
+]);
+
+export const BACKEND_INPUTS = Object.freeze([
+  "**/*.go",
+  "go.mod",
+  "go.sum",
+  "cmd/**",
+  "internal/**",
+  "docker/**",
+  "supervisor/**",
+  "testdata/**",
+  "web/dist/**",
+  "docs/openapi.yaml",
+  "docs/permissions/**",
+  ".llm/context.md",
+  ".llm/skills/go-sqlite-operations.md",
+  ".llm/skills/library-data-model.md",
+  "scripts/list-backend-packages.sh",
+  "scripts/run-backend-ci-tests.sh",
+  "scripts/lib/otel-bundled-env.sh",
+  "scripts/tools/registry.json",
+]);
+
+export const FRONTEND_INPUTS = Object.freeze([
+  ".github/actions/setup-npm/**",
+  "web/src/**",
+  "web/eslint-rules/**",
+  "web/public/**",
+  "web/package.json",
+  "web/tsconfig*.json",
+  "web/vite.config.ts",
+  "web/vitest.config.ts",
+  "packages/**",
+  "package.json",
+  "package-lock.json",
+  ".npmrc",
+  "apps/*/package.json",
+  "scripts/tsc.mjs",
+  "testdata/**",
+  "internal/services/eventbus/topics.go",
+]);
+
+const ZERO_SHA = /^0+$/;
+const SHA = /^[0-9a-f]{40}$/;
+
+// `**/` matches zero or more directories, `**` anything, `*` one path segment.
+const globToRegExp = (glob) => {
+  let source = "";
+  for (let index = 0; index < glob.length; index += 1) {
+    const char = glob[index];
+    if (char === "*" && glob[index + 1] === "*") {
+      if (glob[index + 2] === "/") {
+        source += "(?:.*/)?";
+        index += 2;
+      } else {
+        source += ".*";
+        index += 1;
+      }
+    } else if (char === "*") {
+      source += "[^/]*";
+    } else {
+      source += char.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
+    }
+  }
+  return new RegExp(`^${source}$`);
+};
+
+const compile = (globs) =>
+  globs.map((glob) => ({ glob, regex: globToRegExp(glob) }));
+const SHARED_MATCHERS = compile(SHARED_INPUTS);
+const SUITE_MATCHERS = {
+  backend: [...SHARED_MATCHERS, ...compile(BACKEND_INPUTS)],
+  frontend: [...SHARED_MATCHERS, ...compile(FRONTEND_INPUTS)],
+};
+
+const JOB_KEY = /^ {2}([A-Za-z0-9_-]+):\s*(?:#.*)?$/;
+
+const JOBS_KEY = /^jobs:\s*(?:#.*)?$/;
+const TOP_LEVEL_KEY = /^[^\s#]/;
+const SUITE_NEEDS = `    needs: ${SCOPE_JOB_ID}`;
+
+// The workflow text that can change what `jobId` runs: everything except the
+// blocks of other jobs. Null, which counts as a change, when the jobs cannot
+// be told apart, or when the suite job needs more than the selector and so
+// could consume another job's outputs.
+export const workflowSlice = (text, jobId) => {
+  if (typeof text !== "string") return null;
+  const keep = new Set([SCOPE_JOB_ID, jobId]);
+  const seen = new Set();
+  const kept = [];
+  let inJobs = false;
+  let job = null;
+  for (const line of text.replace(/\r\n/g, "\n").split("\n")) {
+    if (TOP_LEVEL_KEY.test(line)) {
+      inJobs = JOBS_KEY.test(line);
+      job = null;
+    } else if (inJobs) {
+      const key = line.match(JOB_KEY);
+      if (key) {
+        if (seen.has(key[1])) return null;
+        seen.add(key[1]);
+        job = key[1];
+      }
+    }
+    if (job === null || keep.has(job)) kept.push(line);
+    if (job === jobId && /^ {4}needs:/.test(line) && line !== SUITE_NEEDS) {
+      return null;
+    }
+  }
+  if (![...keep].every((id) => seen.has(id))) return null;
+  return kept.join("\n");
+};
+
+const workflowChanged = (workflow, jobId) => {
+  const base = workflowSlice(workflow?.base, jobId);
+  const head = workflowSlice(workflow?.head, jobId);
+  return base === null || head === null || base !== head;
+};
+
+const suiteScope = (suite, files, workflow) => {
+  if (files === null) {
+    return { platform: true, trigger: null };
+  }
+  const jobId = SUITE_JOB_IDS[suite];
+  for (const file of files) {
+    if (file === CI_WORKFLOW_PATH) {
+      if (workflowChanged(workflow, jobId)) {
+        return {
+          platform: true,
+          trigger: {
+            file,
+            glob: `ci.yml outside the jobs other than ${SCOPE_JOB_ID} and ${jobId}`,
+          },
+        };
+      }
+      continue;
+    }
+    const matcher = SUITE_MATCHERS[suite].find(({ regex }) => regex.test(file));
+    if (matcher)
+      return { platform: true, trigger: { file, glob: matcher.glob } };
+  }
+  return { platform: false, trigger: null };
+};
+
+const matrixFor = ({ platform }) => ({
+  include: platform ? [LINUX_LEG, ...PLATFORM_LEGS] : [LINUX_LEG],
+});
+
+// `files` is the complete list of changed paths, or null when the list is
+// unknown. Null selects every leg. `workflow` holds the base and head text
+// of ci.yml when it changed; without it a ci.yml change selects every leg.
+export const selectMatrices = (files, workflow = null) => {
+  if (files !== null && !Array.isArray(files)) {
+    throw new TypeError("changed files must be an array or null");
+  }
+  const backend = suiteScope("backend", files, workflow);
+  const frontend = suiteScope("frontend", files, workflow);
+  return {
+    backend: { ...backend, matrix: matrixFor(backend) },
+    frontend: { ...frontend, matrix: matrixFor(frontend) },
+  };
+};
+
+const runGit = (args) =>
+  execFileSync("git", args, {
+    encoding: "utf8",
+    // A mass rename must not overflow the default 1 MiB buffer.
+    maxBuffer: 256 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+const showFile = (git, commit, path) => {
+  try {
+    return git(["show", `${commit}:${path}`]);
+  } catch {
+    return null;
+  }
+};
+
+const diffChanges = (git, base, head, reason) => {
+  const files = git([
+    "diff",
+    "--no-renames",
+    "--name-only",
+    "-z",
+    base,
+    head,
+    "--",
+  ])
+    .split("\0")
+    .filter(Boolean);
+  const workflow = files.includes(CI_WORKFLOW_PATH)
+    ? {
+        base: showFile(git, base, CI_WORKFLOW_PATH),
+        head: showFile(git, head, CI_WORKFLOW_PATH),
+      }
+    : null;
+  return { files, workflow, reason };
+};
+
+// The last commit on the branch whose CI push run succeeded. Its platform
+// legs either passed or were proven unnecessary the same way, so a push
+// that changes no platform input since then needs no platform legs.
+export const findVerifiedPushBase = async ({ env, fetchImpl = fetch }) => {
+  const {
+    GITHUB_API_URL,
+    GITHUB_REPOSITORY,
+    GITHUB_REF_NAME,
+    GITHUB_RUN_ID,
+    GH_TOKEN,
+  } = env;
+  if (!GITHUB_API_URL || !GITHUB_REPOSITORY || !GITHUB_REF_NAME || !GH_TOKEN) {
+    return { sha: null, reason: "the GitHub API context is incomplete" };
+  }
+  const query = new URLSearchParams({
+    branch: GITHUB_REF_NAME,
+    event: "push",
+    status: "success",
+    per_page: "10",
+  });
+  const url = `${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?${query}`;
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      headers: {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${GH_TOKEN}`,
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+    });
+  } catch (error) {
+    return {
+      sha: null,
+      reason: `the workflow run query failed: ${error.message}`,
+    };
+  }
+  if (!response.ok) {
+    return {
+      sha: null,
+      reason: `the workflow run query returned HTTP ${response.status}`,
+    };
+  }
+  const body = await response.json();
+  const run = (body?.workflow_runs ?? []).find(
+    (candidate) =>
+      String(candidate?.id) !== String(GITHUB_RUN_ID) &&
+      candidate?.conclusion === "success" &&
+      SHA.test(candidate?.head_sha ?? ""),
+  );
+  if (!run) {
+    return {
+      sha: null,
+      reason: `no successful CI push run on ${GITHUB_REF_NAME}`,
+    };
+  }
+  return { sha: run.head_sha, reason: `last successful CI push run ${run.id}` };
+};
+
+// Lists the files the event changes, or null with the reason it cannot.
+export const listChangedFiles = async ({
+  eventName,
+  env,
+  git = runGit,
+  findPushBase = findVerifiedPushBase,
+}) => {
+  if (eventName === "pull_request") {
+    // actions/checkout checks out the PR's test merge commit. Its first
+    // parent is the base branch tip the merge was computed against.
+    const commits = git(["rev-list", "--parents", "-n", "1", "HEAD"])
+      .trim()
+      .split(" ");
+    if (commits.length !== 3) {
+      return {
+        files: null,
+        reason: "HEAD is not the pull request's two-parent merge commit",
+      };
+    }
+    return diffChanges(
+      git,
+      commits[1],
+      commits[0],
+      `pull request merge commit against base ${commits[1]}`,
+    );
+  }
+  if (eventName === "push") {
+    if (ZERO_SHA.test(env.PUSH_BEFORE_SHA ?? "")) {
+      return { files: null, reason: "the push created the branch" };
+    }
+    const base = await findPushBase({ env });
+    if (!base.sha) return { files: null, reason: base.reason };
+    try {
+      git(["fetch", "--no-tags", "--depth=1", "origin", base.sha]);
+    } catch (error) {
+      return {
+        files: null,
+        reason: `fetching ${base.sha} failed: ${error.message}`,
+      };
+    }
+    return diffChanges(git, base.sha, "HEAD", `${base.reason} at ${base.sha}`);
+  }
+  return {
+    files: null,
+    reason: `${eventName || "an unknown"} event selects every leg`,
+  };
+};
+
+const describe = (suite, scope) => {
+  if (scope.trigger) {
+    return `${suite}: macOS and Windows legs selected by ${scope.trigger.file} (${scope.trigger.glob})`;
+  }
+  return scope.platform
+    ? `${suite}: macOS and Windows legs selected because the change list is unknown`
+    : `${suite}: Ubuntu leg only; no changed file is a ${suite} platform input`;
+};
+
+export const run = async ({
+  args = cliArgs(),
+  env = process.env,
+  list = listChangedFiles,
+} = {}) => {
+  if (args.length !== 0) {
+    throw new Error(
+      "Usage: node scripts/ci-platform-scope.mjs (reads GITHUB_* and writes GITHUB_OUTPUT)",
+    );
+  }
+  const changes = await list({ eventName: env.GITHUB_EVENT_NAME, env });
+  const selection = selectMatrices(changes.files, changes.workflow ?? null);
+  const lines = [
+    `Change list: ${changes.reason}`,
+    changes.files === null
+      ? "Changed files: unknown"
+      : `Changed files: ${changes.files.length}`,
+    describe("backend", selection.backend),
+    describe("frontend", selection.frontend),
+  ];
+  console.log(lines.join("\n"));
+  const outputs = [
+    `backend-matrix=${JSON.stringify(selection.backend.matrix)}`,
+    `frontend-matrix=${JSON.stringify(selection.frontend.matrix)}`,
+  ];
+  if (env.GITHUB_OUTPUT)
+    appendFileSync(env.GITHUB_OUTPUT, `${outputs.join("\n")}\n`);
+  if (env.GITHUB_STEP_SUMMARY) {
+    appendFileSync(
+      env.GITHUB_STEP_SUMMARY,
+      `## Platform test scope\n\n${lines.map((line) => `- ${line}`).join("\n")}\n`,
+    );
+  }
+  return selection;
+};
+
+if (isMainModule(import.meta.url)) {
+  run().catch((error) => {
+    console.error(`::error::${error.message}`);
+    process.exitCode = 1;
+  });
+}

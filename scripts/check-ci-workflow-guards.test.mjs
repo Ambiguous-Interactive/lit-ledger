@@ -37,6 +37,9 @@ import {
   LINT_FRONTEND_JOB_ID,
   LIVE_REQUIRED_CHECK_JOB_ID,
   PLAN_DOC_CONSISTENCY_JOB_ID,
+  PLATFORM_SCOPE_JOB_ID,
+  PLATFORM_SCOPE_MATRIX,
+  PLATFORM_SCOPE_OUTPUTS,
   SECRET_SCAN_JOB_ID,
   SECRET_SCAN_CHECKOUT_WITH,
   SECRET_SCAN_PRE_GATE_STEPS,
@@ -50,6 +53,7 @@ import {
   checkCiNightlyRaceWorkflow,
   checkCiWorkflowGuards,
   jobRequiresDiagnosticsGuard,
+  validatePlatformInventory,
 } from "./check-ci-workflow-guards.mjs";
 
 // The fixture models cancellable diagnostics and an unconditional gate.
@@ -97,20 +101,36 @@ const baseWorkflow = () => ({
       "runs-on": "ubuntu-latest",
       steps: [{ run: "true" }],
     },
+    [PLATFORM_SCOPE_JOB_ID]: {
+      "timeout-minutes": 5,
+      "runs-on": "ubuntu-latest",
+      permissions: { contents: "read", actions: "read" },
+      outputs: { ...PLATFORM_SCOPE_OUTPUTS },
+      steps: [
+        {
+          name: "Checkout",
+          uses: "actions/checkout@v7",
+          with: { "fetch-depth": 2 },
+        },
+        {
+          name: "Test platform scope selection",
+          run: "node --test scripts/ci-platform-scope.test.mjs",
+        },
+        {
+          name: "Select platform test legs",
+          id: "scope",
+          run: "node scripts/ci-platform-scope.mjs",
+        },
+      ],
+    },
     "test-backend": {
       "timeout-minutes": 60,
       if: EXPECTED_DIAGNOSTICS_GUARD,
-      needs: ["lint-workflows"],
+      needs: ["lint-workflows", PLATFORM_SCOPE_JOB_ID],
       "runs-on": "${{ matrix.os }}",
       strategy: {
-        matrix: {
-          include: [
-            { os: "ubuntu-latest", shard: "1/1" },
-            { os: "macos-latest", shard: "1/1" },
-            { os: "windows-latest", shard: "1/2" },
-            { os: "windows-latest", shard: "2/2" },
-          ],
-        },
+        "fail-fast": false,
+        matrix: PLATFORM_SCOPE_MATRIX["test-backend"],
       },
       steps: [
         {
@@ -220,17 +240,11 @@ const baseWorkflow = () => ({
     "test-frontend": {
       "timeout-minutes": 30,
       if: EXPECTED_DIAGNOSTICS_GUARD,
-      needs: "lint-frontend",
+      needs: ["lint-frontend", PLATFORM_SCOPE_JOB_ID],
       "runs-on": "${{ matrix.os }}",
       strategy: {
-        matrix: {
-          include: [
-            { os: "ubuntu-latest", shard: "1/1" },
-            { os: "macos-latest", shard: "1/1" },
-            { os: "windows-latest", shard: "1/2" },
-            { os: "windows-latest", shard: "2/2" },
-          ],
-        },
+        "fail-fast": false,
+        matrix: PLATFORM_SCOPE_MATRIX["test-frontend"],
       },
       steps: [
         {
@@ -362,6 +376,7 @@ const baseWorkflow = () => ({
       if: EXPECTED_ALWAYS_GUARD,
       needs: [
         "lint-workflows",
+        PLATFORM_SCOPE_JOB_ID,
         "test-backend",
         "test-backend-coverage",
         "lint-frontend",
@@ -613,23 +628,173 @@ test("expression normalization tolerates multiline guards", () => {
   assert.deepEqual(checkCiWorkflowGuards(workflow), []);
 });
 
-test("every platform shard and reliability group must run exactly once", () => {
-  for (const jobId of [
-    "test-backend",
-    "test-frontend",
-    "dev-script-reliability",
-  ]) {
+test("the platform matrices come from the selector and the reliability groups run once", () => {
+  const cases = [
+    {
+      name: "a static backend matrix",
+      mutate: (workflow) => {
+        workflow.jobs["test-backend"].strategy.matrix = {
+          include: [{ os: "ubuntu-latest", shard: "1/1" }],
+        };
+      },
+      error:
+        "jobs.test-backend matrix must be ${{ fromJSON(needs.platform-scope.outputs.backend-matrix) }}",
+    },
+    {
+      name: "the frontend matrix on the backend job",
+      mutate: (workflow) => {
+        workflow.jobs["test-backend"].strategy.matrix =
+          PLATFORM_SCOPE_MATRIX["test-frontend"];
+      },
+      error: "jobs.test-backend matrix must be",
+    },
+    {
+      name: "a frontend job that does not wait for the selector",
+      mutate: (workflow) => {
+        workflow.jobs["test-frontend"].needs = "lint-frontend";
+      },
+      error: `jobs.test-frontend.needs must include ${PLATFORM_SCOPE_JOB_ID}`,
+    },
+    {
+      name: "fail-fast legs",
+      mutate: (workflow) => {
+        delete workflow.jobs["test-backend"].strategy["fail-fast"];
+      },
+      error: "jobs.test-backend strategy.fail-fast must be false",
+    },
+    {
+      name: "a missing selector",
+      mutate: (workflow) => {
+        delete workflow.jobs[PLATFORM_SCOPE_JOB_ID];
+        workflow.jobs["ci-success"].needs = workflow.jobs[
+          "ci-success"
+        ].needs.filter((job) => job !== PLATFORM_SCOPE_JOB_ID);
+      },
+      error: `jobs.${PLATFORM_SCOPE_JOB_ID} must exist`,
+    },
+    {
+      name: "a selector that waits on another job",
+      mutate: (workflow) => {
+        workflow.jobs[PLATFORM_SCOPE_JOB_ID].needs = ["lint-workflows"];
+      },
+      error: `jobs.${PLATFORM_SCOPE_JOB_ID} must not set needs`,
+    },
+    {
+      name: "a selector that can be skipped",
+      mutate: (workflow) => {
+        workflow.jobs[PLATFORM_SCOPE_JOB_ID].steps[2].if =
+          "${{ github.event_name == 'push' }}";
+      },
+      error: `jobs.${PLATFORM_SCOPE_JOB_ID} Select platform test legs step must not set if`,
+    },
+    {
+      name: "a selector whose failure is ignored",
+      mutate: (workflow) => {
+        workflow.jobs[PLATFORM_SCOPE_JOB_ID].steps[2]["continue-on-error"] =
+          true;
+      },
+      error: `jobs.${PLATFORM_SCOPE_JOB_ID} Select platform test legs step must not set continue-on-error`,
+    },
+    {
+      name: "an untested selector",
+      mutate: (workflow) => {
+        workflow.jobs[PLATFORM_SCOPE_JOB_ID].steps.splice(1, 1);
+      },
+      error: `jobs.${PLATFORM_SCOPE_JOB_ID} must include step 'Test platform scope selection'`,
+    },
+    {
+      name: "a selector tested after it selects",
+      mutate: (workflow) => {
+        const steps = workflow.jobs[PLATFORM_SCOPE_JOB_ID].steps;
+        [steps[1], steps[2]] = [steps[2], steps[1]];
+      },
+      error: `jobs.${PLATFORM_SCOPE_JOB_ID} must test the selector before it selects`,
+    },
+    {
+      name: "a shallow checkout without the base parent",
+      mutate: (workflow) => {
+        workflow.jobs[PLATFORM_SCOPE_JOB_ID].steps[0].with["fetch-depth"] = 1;
+      },
+      error: `jobs.${PLATFORM_SCOPE_JOB_ID} must start by checking out with fetch-depth 2`,
+    },
+    {
+      name: "an output the suites do not read",
+      mutate: (workflow) => {
+        workflow.jobs[PLATFORM_SCOPE_JOB_ID].outputs["backend-matrix"] =
+          '{"include":[{"os":"ubuntu-latest","shard":"1/1"}]}';
+      },
+      error: `jobs.${PLATFORM_SCOPE_JOB_ID}.outputs must be exactly`,
+    },
+    {
+      name: "a renamed selection step id",
+      mutate: (workflow) => {
+        workflow.jobs[PLATFORM_SCOPE_JOB_ID].steps[2].id = "select";
+      },
+      error: `jobs.${PLATFORM_SCOPE_JOB_ID} Select platform test legs step must have id scope`,
+    },
+    {
+      name: "a duplicated reliability group",
+      mutate: (workflow) => {
+        const groups =
+          workflow.jobs["dev-script-reliability"].strategy.matrix.group;
+        groups[groups.length - 1] = groups[0];
+      },
+      error:
+        "jobs.dev-script-reliability matrix must cover the complete shard inventory exactly once",
+    },
+  ];
+  for (const { name, mutate, error } of cases) {
     const workflow = baseWorkflow();
-    const matrix = workflow.jobs[jobId].strategy.matrix;
-    const axis = matrix.include ?? matrix.group;
-    axis[axis.length - 1] = axis[0];
+    mutate(workflow);
+    const errors = checkCiWorkflowGuards(workflow);
     assert.ok(
-      checkCiWorkflowGuards(workflow).some(
-        (error) => error.includes(jobId) && error.includes("inventory"),
-      ),
-      jobId,
+      errors.some((message) => message.startsWith(error)),
+      `${name}: ${JSON.stringify(errors)}`,
     );
   }
+});
+
+test("the selector must keep the complete leg inventory with Ubuntu always on", () => {
+  const ubuntu = { os: "ubuntu-latest", shard: "1/1" };
+  const macos = { os: "macos-latest", shard: "1/1" };
+  const windows = [
+    { os: "windows-latest", shard: "1/2" },
+    { os: "windows-latest", shard: "2/2" },
+  ];
+  const cases = [
+    {
+      name: "the shipped inventory",
+      linux: ubuntu,
+      platform: [macos, ...windows],
+      errors: 0,
+    },
+    {
+      name: "a dropped Windows shard",
+      linux: ubuntu,
+      platform: [macos, windows[0]],
+      errors: 1,
+    },
+    {
+      name: "a duplicated macOS leg",
+      linux: ubuntu,
+      platform: [macos, macos, ...windows],
+      errors: 1,
+    },
+    {
+      name: "macOS as the always-on leg",
+      linux: macos,
+      platform: [ubuntu, ...windows],
+      errors: 1,
+    },
+  ];
+  for (const { name, linux, platform, errors: expected } of cases) {
+    const errors = [];
+    validatePlatformInventory(errors, linux, platform);
+    assert.equal(errors.length, expected, `${name}: ${JSON.stringify(errors)}`);
+  }
+  const shipped = [];
+  validatePlatformInventory(shipped);
+  assert.deepEqual(shipped, []);
 });
 
 test("dev reliability job must prepare Node dependencies before script contracts", () => {
@@ -2771,14 +2936,17 @@ test("CI starts independent checks immediately and shares one same-run frontend 
     "lint-backend",
     "staticcheck-backend",
     "vet-backend",
-    "test-backend",
+    PLATFORM_SCOPE_JOB_ID,
     "test-backend-coverage",
     "postgres-migrations",
-    "test-frontend",
     "frontend-assets",
   ]) {
     assert.ok(jobs[job], job);
     assert.equal(jobs[job].needs, undefined, job);
+  }
+  // The platform matrices wait only for the selector that sizes them.
+  for (const job of ["test-backend", "test-frontend"]) {
+    assert.equal(jobs[job].needs, PLATFORM_SCOPE_JOB_ID, job);
   }
   const staticcheckSteps = jobs["staticcheck-backend"].steps;
   const lintSteps = jobs["lint-backend"].steps;

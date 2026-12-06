@@ -102,6 +102,31 @@ Reasons for requiring a single aggregation gate include the following.
 Requiring only `CI Success` sidesteps both: it always runs and rolls up
 every job's result into one stable, required context.
 
+## Platform test scope
+
+`test-backend` and `test-frontend` take their matrix from the
+`platform-scope` job through
+`fromJSON(needs.platform-scope.outputs.<suite>-matrix)`. The Ubuntu leg
+runs on every event. `scripts/ci-platform-scope.mjs` adds the macOS and
+Windows legs when the change touches a file that suite compiles, reads or
+runs. A skip would count as passing, so a matrix is never empty and no job
+is skipped. When the selector fails, both test jobs are skipped and
+`CI Success` turns red.
+
+- **Pull requests** diff the test merge commit against its base parent.
+- **Pushes** diff against the last commit whose CI push run succeeded.
+  When that commit is unknown, every leg runs.
+- **Merge groups**, unknown events and unknown change lists run every leg.
+- **`ci.yml`** counts for a suite unless every change is inside other
+  jobs. A suite job that needs more than `platform-scope` always counts.
+
+The input sets come from strace captures of the Linux suites. When a test
+starts reading a file outside them, add the file to the selector and a
+case to `scripts/ci-platform-scope.test.mjs`. The capture command is in
+`progress/session-347-ci-platform-scope.md`. The guard pins the matrix
+expressions, the selector job's steps and outputs, and the four-leg
+inventory.
+
 ## Adding or changing a CI job
 
 ANY new job added to `ci.yml` MUST also be added to `ci-success.needs`.

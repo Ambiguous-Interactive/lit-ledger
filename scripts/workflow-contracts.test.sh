@@ -14,6 +14,7 @@ readonly CI_WORKFLOW_GUARD_TEST_SCRIPT="scripts/check-ci-workflow-guards.test.mj
 readonly LIVE_REQUIRED_CHECK_TEST_SCRIPT="scripts/check-live-required-check.test.mjs"
 readonly BACKEND_CI_CHECK_SCRIPT="scripts/run-backend-ci-check.sh"
 readonly BUILD_CI_ARTIFACT_SCRIPT="scripts/build-ci-artifact.sh"
+readonly PLATFORM_SCOPE_SCRIPT="scripts/ci-platform-scope.mjs"
 readonly -a WORKFLOW_FILE_GLOBS=(
     '.github/workflows/*.yml'
     '.github/workflows/*.yaml'
@@ -29,6 +30,7 @@ contract_assert_file_exists "$CI_WORKFLOW_GUARD_TEST_SCRIPT" "ci workflow semant
 contract_assert_file_exists "$LIVE_REQUIRED_CHECK_TEST_SCRIPT" "live required-check guard tests must exist"
 contract_assert_file_exists "$BACKEND_CI_CHECK_SCRIPT" "backend CI analysis script must exist"
 contract_assert_file_exists "$BUILD_CI_ARTIFACT_SCRIPT" "CI artifact build script must exist"
+contract_assert_file_exists "$PLATFORM_SCOPE_SCRIPT" "platform test scope selector must exist"
 if [[ "${WORKFLOW_FILE_GLOBS[*]}" != ".github/workflows/*.yml .github/workflows/*.yaml" ]]; then
     contract_record_failure \
         "workflow PIPESTATUS sweep must scan both .yml and .yaml workflow files" \
@@ -91,8 +93,6 @@ actionlint|ci workflow missing actionlint usage
 go install github\.com/rhysd/actionlint/cmd/actionlint@v1\.7\.12|workflow lint job must install actionlint via pinned go install
 yamllint|ci workflow missing yamllint usage
 ubuntu-latest|ci workflow missing ubuntu-latest coverage
-macos-latest|ci workflow missing macos-latest coverage
-windows-latest|ci workflow missing windows-latest coverage
 ^[[:space:]]*run:[[:space:]]*/usr/bin/bash[[:space:]]+scripts/check-workflows\.sh[[:space:]]*$|workflow lint step must invoke scripts/check-workflows.sh via /usr/bin/bash
 ^[[:space:]]*name:[[:space:]]+Build Artifacts[[:space:]]*$|build job name must avoid unresolved matrix macro placeholders
 go-version-file:[[:space:]]*go\.mod|ci workflow must source Go version from go.mod via setup-go
@@ -120,6 +120,16 @@ npm-ci-install-diagnostics\.json|frontend lint artifact upload must include npm 
 ^[[:space:]]*name:[[:space:]]+lit-ledger-\$\{\{ matrix\.target \}\}-attempt-\$\{\{ github\.run_attempt \}\}[[:space:]]*$|binary artifact name must include matrix target and run attempt
 ^[[:space:]]*path:[[:space:]]*\$\{\{ steps\.build-backend\.outputs\.artifact_path \}\}[[:space:]]*$|artifact upload must use explicit build output path
 ^  lint-frontend:[[:space:]]*$|ci workflow must use 2-space indent at top-level job keys (lint-frontend). Scope-aware awk scanners rely on literal '^  ' / '^    ' / '^      ' prefixes for awk-dialect portability; a reformat to 4-space indent would silently disable them.
+EOF
+
+# The macOS and Windows legs of the backend and frontend matrices are
+# selected per change by the platform-scope job.
+while IFS='|' read -r pattern description; do
+    assert_pattern_in_file "$pattern" "$description" "$PLATFORM_SCOPE_SCRIPT"
+done <<'EOF'
+os: "macos-latest", shard: "1/1"|platform scope selector missing the macos-latest leg
+os: "windows-latest", shard: "1/2"|platform scope selector missing windows-latest shard 1/2
+os: "windows-latest", shard: "2/2"|platform scope selector missing windows-latest shard 2/2
 EOF
 
 while IFS='|' read -r pattern description; do

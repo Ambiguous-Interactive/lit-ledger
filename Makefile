@@ -64,9 +64,10 @@ check-workflow-lint-deps: ## Verify dependencies required by workflow lint check
 lint-workflows: check-workflow-lint-deps ## Run GitHub workflow/action YAML linters
 	bash scripts/check-workflows.sh
 
-test-ci-workflow-guards: ## Verify CI workflow trigger/cancellation/job-if policy
+test-ci-workflow-guards: ## Verify CI workflow trigger/cancellation/job-if policy and platform test scope
 	node scripts/check-ci-workflow-guards.mjs
 	node --test scripts/check-ci-workflow-guards.test.mjs
+	node --test scripts/ci-platform-scope.test.mjs
 
 test-live-required-check: ## Verify live required-check analyzer behavior without network access
 	node --test scripts/check-live-required-check.test.mjs
