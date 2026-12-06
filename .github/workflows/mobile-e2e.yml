@@ -4,8 +4,10 @@ name: Mobile E2E
 # server image and a test OIDC issuer, from docker/docker-compose.oidc-test.yml.
 # Chromium redeems an OIDC invitation on the web. It then completes the
 # sign-in the app performs, with the browser standing in for the app's auth
-# session. Pull requests run it when the stack, the spec, or the server's or
-# the web app's sign-in code changes, and a weekly run catches drift.
+# session. A second job installs an x86_64 preview APK on an Android emulator
+# and signs it in to the same stack with Maestro. Pull requests run both when
+# the stack, the spec, the app, or the server's or the web app's sign-in code
+# changes, and a weekly run catches drift.
 on:
   pull_request:
     paths:
@@ -19,12 +21,14 @@ on:
       - "internal/oidcurl/**"
       - "internal/services/auth_service.go"
       - "internal/services/oidc_provider.go"
-      - "packages/api-client/src/index.ts"
+      - "packages/api-client/**"
+      - "packages/domain/**"
       - "web/src/lib/auth-*.ts"
       - "web/src/lib/session-storage.ts"
       - "web/src/pages/auth/**"
       - "web/e2e/compose/**"
       - "web/playwright.compose.config.ts"
+      - "apps/mobile/**"
       - ".github/workflows/mobile-e2e.yml"
   schedule:
     - cron: "23 7 * * 1"
@@ -82,6 +86,159 @@ jobs:
         with:
           name: oidc-sign-in-captures
           path: web/test-results/compose
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Stop the stack
+        if: always()
+        run: docker compose down --volumes
+
+  android-emulator-sign-in:
+    name: Preview APK signs in on an Android emulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      APK_DIR: mobile-e2e-apk
+      CAPTURE_DIR: mobile-e2e-captures
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+
+      - name: Set up project npm
+        uses: ./.github/actions/setup-npm
+
+      - name: Setup Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # The Gradle build, the stack's images and the emulator do not fit on
+      # the runner's disk together. Remove preinstalled toolchains this job
+      # never uses, and keep the Android SDK and the tool cache, which hold
+      # the emulator, Java and Node.
+      - name: Free disk space
+        uses: endersonmenezes/free-disk-space@4516616667e257a13e9a7738695253958f4bb4c6  # v4.1.1
+        with:
+          remove_android: false
+          remove_dotnet: true
+          remove_haskell: true
+          remove_tool_cache: false
+          remove_folders: /usr/share/swift /usr/local/share/boost /usr/local/share/powershell /opt/hostedtoolcache/CodeQL
+
+      # The key covers every input of the APK's native build and JavaScript
+      # bundle. Bump its version when the build steps below change.
+      - name: Restore the emulator APK
+        id: apk-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.APK_DIR }}
+          key: >-
+            mobile-e2e-apk-x86_64-v1-${{ hashFiles('apps/mobile/**', '!apps/mobile/maestro/**',
+            'packages/api-client/**', 'packages/domain/**', 'package.json', 'package-lock.json', '.npmrc') }}
+
+      - name: Install workspace dependencies
+        run: npm ci
+
+      - name: Generate the Android project
+        if: steps.apk-cache.outputs.cache-hit != 'true'
+        working-directory: apps/mobile
+        env:
+          CI: "1"
+        run: npx expo prebuild --platform android --no-install
+
+      # The emulator runs x86_64 only, so the build skips the arm64-v8a
+      # native libraries that mobile-preview.yml adds for phones.
+      - name: Build the x86_64 preview APK
+        if: steps.apk-cache.outputs.cache-hit != 'true'
+        run: |
+          started=$(date +%s)
+          (cd apps/mobile/android && ./gradlew :app:assembleRelease --no-daemon -PreactNativeArchitectures=x86_64)
+          mkdir -p "$APK_DIR"
+          cp apps/mobile/android/app/build/outputs/apk/release/app-release.apk "$APK_DIR/"
+          echo "x86_64 APK build: $(($(date +%s) - started))s, $(stat -c %s "$APK_DIR/app-release.apk") bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+          rm -rf apps/mobile/android "$HOME/.gradle"
+          echo "Free disk after the build: $(df -h --output=avail / | tail -1 | xargs)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Save the emulator APK
+        if: steps.apk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.APK_DIR }}
+          key: ${{ steps.apk-cache.outputs.cache-primary-key }}
+
+      - name: Record the reused APK
+        if: steps.apk-cache.outputs.cache-hit == 'true'
+        run: |
+          echo "x86_64 APK reused from the cache, $(stat -c %s "$APK_DIR/app-release.apk") bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Start the server and the test issuer
+        run: docker compose up --build --wait --wait-timeout 300
+
+      - name: Install Playwright browser
+        run: npm exec --workspace web -- playwright install --with-deps chromium
+
+      # A first sign-in works only for an identity that an invitation linked,
+      # and the server refuses invitations in the native flow. The spec links
+      # the reader on the web before the app signs in.
+      - name: Link the reader on the web
+        run: npm run test:e2e:compose --workspace web
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Install Maestro
+        env:
+          MAESTRO_VERSION: "2.13.0"
+          MAESTRO_SHA256: ccc536679ed35e3a84b7e9e5c364f2371204c291fb331fec8c00e3e496dda5ff
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/maestro.zip" "https://github.com/mobile-dev-inc/maestro/releases/download/cli-$MAESTRO_VERSION/maestro.zip"
+          echo "$MAESTRO_SHA256  $RUNNER_TEMP/maestro.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/maestro.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/maestro/bin" >> "$GITHUB_PATH"
+
+      # A Google APIs image has Chrome, which serves expo-web-browser's auth
+      # session, and lets adb run as root. KVM on the runner offers two vCPUs
+      # while the repository is private, and a busier emulator shows "isn't
+      # responding" dialogs over the app.
+      - name: Sign in on the emulator
+        uses: reactivecircus/android-emulator-runner@v2.38.0
+        env:
+          MAESTRO_CLI_NO_ANALYTICS: "1"
+          MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED: "true"
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 2
+          ram-size: 4096M
+          disk-size: 6G
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: bash apps/mobile/maestro/emulator-sign-in.sh "$APK_DIR/app-release.apk" "$CAPTURE_DIR"
+
+      - name: Show the stack's logs
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Upload the sign-in captures
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-sign-in-captures
+          path: |
+            ${{ env.CAPTURE_DIR }}
+            web/test-results/compose
           if-no-files-found: warn
           retention-days: 14
 

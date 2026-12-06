@@ -7,6 +7,7 @@ import type {
 import * as React from "react";
 
 import { requireCompatibleServer } from "../server/compatibility";
+import { createKeyedOnce } from "./keyedOnce";
 import {
   completeOidcCallback,
   getAuthMe,
@@ -36,7 +37,6 @@ export interface MobileAuthContextValue {
   error: string | null;
   beginOidcSignIn: (serverUrl: string) => Promise<NativeOidcAuthorization>;
   completeOidcSignIn: (code: string, state: string) => Promise<void>;
-  cancelOidcSignIn: (state: string) => Promise<void>;
   logout: () => Promise<void>;
   /** Ends the session after the server rejected `token` with a 401. */
   expireSession: (token: string) => void;
@@ -291,6 +291,11 @@ export function MobileAuthProvider({
     };
   }, [clearRefreshTimer, endSession, queueSessionStorage, scheduleRefresh]);
 
+  // A dismissed auth session keeps its handoff: on Android the redirect can
+  // arrive after the app reports that it became active. The next sign-in
+  // clears the handoff it leaves behind.
+  const pendingOidcStateRef = React.useRef<string | null>(null);
+
   const beginOidcSignIn = React.useCallback(
     async (serverUrl: string): Promise<NativeOidcAuthorization> => {
       const baseUrl = normalizeServerBaseUrl(serverUrl);
@@ -329,6 +334,11 @@ export function MobileAuthProvider({
         baseUrl,
         nativeHandoffVerifier: nativeStart.nativeHandoffVerifier,
       });
+      const abandonedState = pendingOidcStateRef.current;
+      pendingOidcStateRef.current = oidcState;
+      if (abandonedState !== null && abandonedState !== oidcState) {
+        await clearPendingOidcServer(abandonedState).catch(() => {});
+      }
       if (mountedRef.current) {
         setServerBaseUrl(baseUrl);
         setError(null);
@@ -342,35 +352,39 @@ export function MobileAuthProvider({
     [],
   );
 
-  const completeOidcSignIn = React.useCallback(
-    async (code: string, state: string): Promise<void> => {
-      const handoff = await readPendingOidcServer(state);
-      if (!handoff) {
-        throw new Error("This sign-in attempt is no longer available.");
-      }
-      const baseUrl = handoff.baseUrl;
-      try {
-        const payload = await completeOidcCallback(
-          baseUrl,
-          code,
-          state,
-          handoff.nativeHandoffVerifier,
-        );
-        await clearPendingOidcServer(state);
-        await applySession(baseUrl, payload);
-      } catch (caught) {
-        if (isUnrecoverableOidcCallbackFailure(caught)) {
-          await clearPendingOidcServer(state);
-        }
-        throw caught;
-      }
-    },
-    [applySession],
+  // On Android the redirect reaches both the auth session in the sign-in
+  // screen and the /auth/callback route. Both complete the same sign-in
+  // through here, so the server sees one callback and both callers succeed.
+  const [completeOidcSignInOnce] = React.useState(() =>
+    createKeyedOnce<void>(),
   );
 
-  const cancelOidcSignIn = React.useCallback(async (state: string) => {
-    await clearPendingOidcServer(state);
-  }, []);
+  const completeOidcSignIn = React.useCallback(
+    (code: string, state: string): Promise<void> =>
+      completeOidcSignInOnce(state, async () => {
+        const handoff = await readPendingOidcServer(state);
+        if (!handoff) {
+          throw new Error("This sign-in attempt is no longer available.");
+        }
+        const baseUrl = handoff.baseUrl;
+        try {
+          const payload = await completeOidcCallback(
+            baseUrl,
+            code,
+            state,
+            handoff.nativeHandoffVerifier,
+          );
+          await clearPendingOidcServer(state);
+          await applySession(baseUrl, payload);
+        } catch (caught) {
+          if (isUnrecoverableOidcCallbackFailure(caught)) {
+            await clearPendingOidcServer(state);
+          }
+          throw caught;
+        }
+      }),
+    [applySession, completeOidcSignInOnce],
+  );
 
   const logout = React.useCallback(async (): Promise<void> => {
     const session = storedRef.current;
@@ -410,14 +424,12 @@ export function MobileAuthProvider({
       error,
       beginOidcSignIn,
       completeOidcSignIn,
-      cancelOidcSignIn,
       logout,
       expireSession,
       clearError: () => setError(null),
     }),
     [
       beginOidcSignIn,
-      cancelOidcSignIn,
       completeOidcSignIn,
       error,
       expireSession,

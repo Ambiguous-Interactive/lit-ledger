@@ -30,7 +30,7 @@ item's whole gate passes, delete its line here in the PR that lands it, and
 the tracker shows it checked. Split an item that cannot fit one session into
 lettered items in place. `[owner]` items wait on the list below.
 
-- [ ] **M1d** Mobile preview APK signs in to the compose stack on an emulator (#412).
+- [ ] **CI1** Cut private-repo CI spend: Linux on every PR, macOS and Windows matrices scoped to their inputs (#314).
 - [ ] **S3b** Extend the Postgres smoke to uploads, KOSync, and Calibre sync; fix gaps (#368).
 - [ ] **O4** Module `github.com/Ambiguous-Interactive/lit-ledger`, id `io.litledger.app` (#369).
 - [ ] **O5** Untrack binaries; public export exclusion manifest (#370).

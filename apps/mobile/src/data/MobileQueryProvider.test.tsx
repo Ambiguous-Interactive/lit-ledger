@@ -438,3 +438,80 @@ describe("sign-in compatibility check", () => {
     });
   });
 });
+
+describe("completing OIDC sign-in", () => {
+  const ready: Reply = {
+    status: 200,
+    body: { data: { bootstrapRequired: false, oidcEnabled: true } },
+  };
+  const signedIn: Reply = {
+    status: 201,
+    body: { data: { ...principal, sessionToken: "token-new" } },
+  };
+
+  function started(state: string): Reply {
+    return {
+      status: 200,
+      body: {
+        data: {
+          authorizationUrl: `https://idp.example.com/authorize?state=${state}`,
+          nativeHandoffVerifier: `verifier-${state}`,
+        },
+      },
+    };
+  }
+
+  function pendingKey(state: string): string {
+    return `lit-ledger.mobile.oidc.server.${state}`;
+  }
+
+  async function beginSignIn(): Promise<string> {
+    let state = "";
+    await React.act(async () => {
+      ({ state } = await auth.beginOidcSignIn(baseUrl));
+    });
+    return state;
+  }
+
+  beforeEach(() => {
+    reply("/api/server-info", serverInfo());
+    reply("/api/auth/status", ready);
+    reply("/api/auth/me", { status: 200, body: { data: principal } });
+  });
+
+  it("sends one callback when the auth session and the callback route both complete it", async () => {
+    // Android hands the redirect to openAuthSessionAsync and to the
+    // /auth/callback route, and both complete the same sign-in.
+    reply("/api/auth/oidc/start", started("abc"));
+    reply("/api/auth/oidc/callback", signedIn);
+    await renderApp();
+    const state = await beginSignIn();
+
+    await React.act(async () => {
+      await Promise.all([
+        auth.completeOidcSignIn("code", state),
+        auth.completeOidcSignIn("code", state),
+      ]);
+    });
+
+    expect(
+      requests.filter((path) => path === "/api/auth/oidc/callback"),
+    ).toHaveLength(1);
+    expect(auth.status).toBe("authenticated");
+    expect(secureStore.has(pendingKey(state))).toBe(false);
+  });
+
+  it("clears an abandoned sign-in's handoff when the next one starts", async () => {
+    // A dismissed auth session keeps its handoff, because on Android the
+    // redirect can arrive after the app reports that it became active.
+    reply("/api/auth/oidc/start", started("abc"), started("def"));
+    await renderApp();
+
+    const abandoned = await beginSignIn();
+    expect(secureStore.has(pendingKey(abandoned))).toBe(true);
+    const next = await beginSignIn();
+
+    expect(secureStore.has(pendingKey(abandoned))).toBe(false);
+    expect(secureStore.has(pendingKey(next))).toBe(true);
+  });
+});

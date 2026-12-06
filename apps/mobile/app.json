@@ -14,7 +14,7 @@
     "android": {
       "package": "com.wallstopstudios.litledger"
     },
-    "plugins": ["expo-router"],
+    "plugins": ["expo-router", "./plugins/withLoopbackCleartext"],
     "experiments": {
       "typedRoutes": true
     }

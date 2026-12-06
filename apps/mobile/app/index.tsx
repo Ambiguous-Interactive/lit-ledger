@@ -26,7 +26,6 @@ export default function Home(): React.JSX.Element {
     serverBaseUrl,
     error: authError,
     beginOidcSignIn,
-    cancelOidcSignIn,
     completeOidcSignIn,
     logout,
     clearError,
@@ -46,17 +45,15 @@ export default function Home(): React.JSX.Element {
     setFormError(null);
     clearError();
     try {
-      const {
-        authorizationUrl,
-        redirectUri,
-        state: pendingState,
-      } = await beginOidcSignIn(serverUrl);
+      const { authorizationUrl, redirectUri } =
+        await beginOidcSignIn(serverUrl);
       const result = await WebBrowser.openAuthSessionAsync(
         authorizationUrl,
         redirectUri,
       );
+      // On Android a dismissal can come before the redirect, which the
+      // /auth/callback route then completes. The handoff stays for it.
       if (result.type !== "success") {
-        await cancelOidcSignIn(pendingState);
         return;
       }
       const callback = new URL(result.url);
@@ -158,6 +155,7 @@ export default function Home(): React.JSX.Element {
             placeholder="https://library.example.com"
             placeholderTextColor={theme.colors.fg3}
             style={styles.input}
+            testID="server-url"
             value={serverUrl}
             editable={!submitting}
           />

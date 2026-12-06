@@ -1,0 +1,56 @@
+# Signs the preview APK in to the stack in docker/docker-compose.oidc-test.yml
+# through the test issuer. emulator-sign-in.sh runs it after the reader's
+# identity was linked on the web, because the server refuses invitations in
+# the native flow.
+appId: com.wallstopstudios.litledger
+name: Sign in through the test issuer
+---
+- launchApp:
+    clearState: true
+# emulator-sign-in.sh hides "isn't responding" dialogs. Wait out any that
+# still appear.
+- runFlow:
+    when:
+      visible: ".*isn't responding"
+    commands:
+      - tapOn: "Wait"
+- extendedWaitUntil:
+    visible: "Connect your library"
+    timeout: 60000
+- tapOn:
+    id: "server-url"
+- inputText: "http://localhost:8080"
+- hideKeyboard
+- takeScreenshot: 01-server-url
+- tapOn: "Continue with OIDC"
+# Chrome serves the auth session. emulator-sign-in.sh turns off its
+# first-run screens, and these steps pass any that still appear.
+- extendedWaitUntil:
+    visible: "Sign in|Accept & continue|Use without an account|No thanks"
+    timeout: 90000
+- runFlow:
+    when:
+      visible: "Accept & continue"
+    commands:
+      - tapOn: "Accept & continue"
+- runFlow:
+    when:
+      visible: "Use without an account"
+    commands:
+      - tapOn: "Use without an account"
+- runFlow:
+    when:
+      visible: "No thanks"
+    commands:
+      - tapOn: "No thanks"
+- extendedWaitUntil:
+    visible: "Sign in"
+    timeout: 60000
+- takeScreenshot: 02-issuer
+- tapOn: "Sign in"
+- extendedWaitUntil:
+    visible: "Signed in as"
+    timeout: 60000
+- assertVisible: "reader@example.test"
+- assertNotVisible: "Sign-in failed"
+- takeScreenshot: 03-signed-in
