@@ -317,7 +317,7 @@ function BookCover({
         data-testid={showImage ? undefined : "cover-pending"}
       >
         {showImage && (
-          /* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */
+          /* oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */
           <img
             src={coverUrl}
             alt={accessibleAlt}

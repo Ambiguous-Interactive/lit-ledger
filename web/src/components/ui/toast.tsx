@@ -214,6 +214,6 @@ function ToastProvider({
   );
 }
 
-// eslint-disable-next-line react-refresh/only-export-components
+// oxlint-disable-next-line react/only-export-components
 export { ToastProvider, useToast };
 export type { ToastOptions, ToastTone };

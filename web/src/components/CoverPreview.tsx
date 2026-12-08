@@ -103,7 +103,7 @@ function CoverPreview({ url, alt, className, size = "md" }: CoverPreviewProps) {
   const isAbsoluteHttp = /^https?:\/\//i.test(trimmed);
 
   const img = (
-    // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
     <img
       src={trimmed}
       alt={alt}

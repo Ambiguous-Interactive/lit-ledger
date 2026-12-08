@@ -113,6 +113,6 @@ const Banner = React.forwardRef<HTMLDivElement, BannerProps>(
 );
 Banner.displayName = "Banner";
 
-// eslint-disable-next-line react-refresh/only-export-components
+// oxlint-disable-next-line react/only-export-components
 export { Banner, bannerVariants };
 export type { BannerProps, BannerTone };

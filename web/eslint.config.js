@@ -5,8 +5,25 @@ import reactRefresh from "eslint-plugin-react-refresh";
 import jsxA11y from "eslint-plugin-jsx-a11y";
 import security from "eslint-plugin-security";
 import tseslint from "typescript-eslint";
+import oxlint from "eslint-plugin-oxlint";
 import { defineConfig, globalIgnores } from "eslint/config";
 import litLedgerPlugin from "./eslint-rules/index.js";
+
+// -----------------------------------------------------------------------------
+// Lint split: oxlint runs first, ESLint runs what oxlint cannot.
+//
+// `npm run lint` runs oxlint (Rust, `.oxlintrc.json`) and then ESLint. oxlint
+// owns every rule it implements natively: core, typescript-eslint (including
+// the type-aware no-floating-promises/await-thenable via tsgolint), the React
+// Compiler rules from eslint-plugin-react-hooks, react-refresh and jsx-a11y.
+// The last entry below turns those rules off here, so each rule runs in
+// exactly one tool. ESLint keeps the lit-ledger rules, eslint-plugin-security,
+// and the core rules oxlint lacks (no-octal, no-useless-assignment).
+//
+// To add a rule oxlint implements, add it to `.oxlintrc.json`; everything else
+// goes here. Suppress oxlint rules with `// oxlint-disable-next-line <rule>`.
+// The split took ESLint from 24 s to about 10 s (session 348).
+// -----------------------------------------------------------------------------
 
 // -----------------------------------------------------------------------------
 // Guardrail: no bare <Input>/<Textarea> path fields.
@@ -194,4 +211,15 @@ export default defineConfig([
       },
     },
   },
+  {
+    // react-hooks/config and react-hooks/gating validate React Compiler
+    // options this repo never sets, and oxlint has no equivalent. Leaving them
+    // on would run the full compiler pass in ESLint again for no findings.
+    files: ["**/*.{ts,tsx}"],
+    rules: {
+      "react-hooks/config": "off",
+      "react-hooks/gating": "off",
+    },
+  },
+  ...oxlint.buildFromOxlintConfigFile(`${import.meta.dirname}/.oxlintrc.json`),
 ]);

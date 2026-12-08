@@ -37,7 +37,7 @@ const ICON_MAP: Record<string, LucideIcon> = {
 const warnedIcons = new Set<string>();
 
 /** Test helper: reset the once-per-id warn cache between test cases. */
-// eslint-disable-next-line react-refresh/only-export-components
+// oxlint-disable-next-line react/only-export-components
 export function __resetIconWarnCache(): void {
   warnedIcons.clear();
 }

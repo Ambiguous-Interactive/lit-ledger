@@ -85,6 +85,6 @@ const Progress = React.forwardRef<HTMLDivElement, ProgressProps>(
 );
 Progress.displayName = "Progress";
 
-// eslint-disable-next-line react-refresh/only-export-components
+// oxlint-disable-next-line react/only-export-components
 export { Progress, progressIndicatorVariants };
 export type { ProgressProps };

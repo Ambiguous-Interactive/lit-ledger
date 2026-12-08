@@ -1,6 +1,6 @@
 # Skill: Formatting
 
-<!-- trigger: format, lint, gofmt, prettier, black | After ANY file change (gofmt/prettier/etc.) | Core -->
+<!-- trigger: format, lint, gofmt, prettier, ruff | After ANY file change (gofmt/prettier/etc.) | Core -->
 
 **Trigger**: After ANY file change, run the appropriate formatter.
 
@@ -23,7 +23,7 @@
 | -------------- | ---------- | ---------------------------------------------------------------------------------------------------------- |
 | `.go`          | gofmt      | `git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' \| xargs -0 gofmt -w`     |
 | `.go`          | goimports  | `git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' \| xargs -0 goimports -w` |
-| `.py`          | black      | `black <file>`                                                                                             |
+| `.py`          | ruff       | `ruff format <file>`                                                                                       |
 | `.py`          | ruff       | `ruff check --fix <file>`                                                                                  |
 | `.md`          | prettier   | `npx prettier --write -- <file>`                                                                           |
 | `.json`        | prettier   | `npx prettier --write -- <file>`                                                                           |
@@ -57,7 +57,7 @@ go vet ./...
 npx prettier --write -- <file>
 
 # Python
-black <file>
+ruff format <file>
 ruff check --fix <file>
 ```
 

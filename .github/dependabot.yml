@@ -93,12 +93,16 @@ updates:
       prefix: "chore(npm-web)"
       include: "scope"
     groups:
+      # eslint-plugin-oxlint maps oxlint's rules onto ESLint's, so oxlint
+      # and the plugin update together.
       npm-web-eslint-ecosystem:
         patterns:
           - "eslint"
           - "@eslint/*"
           - "typescript-eslint"
           - "eslint-plugin-*"
+          - "oxlint"
+          - "oxlint-tsgolint"
         update-types:
           - "major"
           - "minor"
@@ -111,6 +115,8 @@ updates:
           - "@eslint/*"
           - "typescript-eslint"
           - "eslint-plugin-*"
+          - "oxlint"
+          - "oxlint-tsgolint"
         update-types:
           - "major"
           - "minor"

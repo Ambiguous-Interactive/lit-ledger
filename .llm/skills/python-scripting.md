@@ -52,13 +52,13 @@ if __name__ == "__main__":
 2. **Use `pathlib.Path`** — never `os.path.join`
 3. **Use `argparse`** for CLI arguments
 4. **Return exit codes** — 0 for success, non-zero for failure
-5. **Format with `black`** and **lint with `ruff`**
+5. **Format with `ruff format`** and **lint with `ruff check`**
 6. **Use `if __name__ == "__main__":` guard** — always
 
 ## Formatting
 
 ```bash
-black script.py
+ruff format script.py
 ruff check --fix script.py
 ```
 

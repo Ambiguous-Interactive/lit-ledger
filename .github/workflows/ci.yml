@@ -448,7 +448,12 @@ jobs:
         working-directory: .
         run: npm run guard:workspace-deps
 
-      - name: Lint
+      # oxlint runs the rules it implements natively (about 1 s); ESLint runs
+      # the lit-ledger and security rules it cannot. See web/eslint.config.js.
+      - name: Lint (oxlint)
+        run: npm run lint:oxlint --workspace web -- --format github
+
+      - name: Lint (ESLint)
         run: npm run lint:eslint --workspace web -- --format json --output-file
           eslint-report.json
 

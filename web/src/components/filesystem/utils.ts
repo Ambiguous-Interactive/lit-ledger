@@ -172,7 +172,7 @@ export function validateFolderName(name: string): string | null {
   if (trimmed.length > 255) return "Name is too long";
   if (trimmed === "." || trimmed === "..") return "Invalid name";
   if (/[\\/]/.test(trimmed)) return "Name cannot contain / or \\";
-  // eslint-disable-next-line no-control-regex
+  // oxlint-disable-next-line no-control-regex
   if (/[\x00-\x1f]/.test(trimmed)) return "Name contains control characters";
   return null;
 }

@@ -172,7 +172,7 @@ exclusion lists, and triage guidance live in
 ### Python Code Changed
 
 ```bash
-black <files>
+ruff format <files>
 ruff check --fix <files>
 python -m pytest
 ```
@@ -191,9 +191,9 @@ npm run test --workspace web
 npm run tsc -- --noEmit -p web/tsconfig.app.json
 ```
 
-`npm run lint` chains `guard:eslint-major` + `guard:peer-deps` then
-`eslint . --max-warnings=0`. The security plugin scope, type-aware rule
-set, parser-project list, and the perf budget rationale live in
+`npm run lint` chains `guard:eslint-major` + `guard:peer-deps`, then
+`oxlint`, then `eslint . --max-warnings=0`. Which tool owns which rule, the
+suppression comment each tool reads, and the perf budget live in
 [static-analysis-gates](./static-analysis-gates.md).
 
 ### Shell Scripts Changed

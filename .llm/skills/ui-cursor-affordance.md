@@ -100,8 +100,8 @@ so this pattern gets the pointer affordance automatically.
 
 - **Backdrop / dismiss overlays**: a full-viewport `<div onClick={close}>`
   with `aria-hidden="true"` is a visual scrim, not an interactive
-  target. Keyboard users dismiss via `Escape` instead. The ESLint rule
-  ignores overlays when `aria-hidden="true"` is present.
+  target. Keyboard users dismiss via `Escape` instead. The jsx-a11y rule
+  (run by oxlint) ignores overlays when `aria-hidden="true"` is present.
 - **Event propagation stops**: `<div onClick={(e) => e.stopPropagation()}>`
   on a container that contains real buttons is not itself interactive.
   Mark it with `data-interactive-override="stop-propagation"` or use a
@@ -128,8 +128,8 @@ The global rule switches the cursor to `not-allowed` automatically when
 
 | Layer                                                             | What it catches                                                                                        | Runner                     |
 | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | -------------------------- |
-| ESLint `jsx-a11y/no-noninteractive-element-interactions`          | `<div onClick>` / `<span onClick>` without `role` + keyboard handler                                   | `cd web && npm run lint`   |
-| ESLint `jsx-a11y/click-events-have-key-events` (when enabled)     | `role="button"` without a matching `onKeyDown`                                                         | `cd web && npm run lint`   |
+| oxlint `jsx-a11y/no-noninteractive-element-interactions`          | `<div onClick>` / `<span onClick>` without `role` + keyboard handler                                   | `cd web && npm run lint`   |
+| oxlint `jsx-a11y/click-events-have-key-events` (when enabled)     | `role="button"` without a matching `onKeyDown`                                                         | `cd web && npm run lint`   |
 | Vitest `web/src/components/__tests__/Layout.test.tsx` and friends | Smoke coverage that interactive elements render as buttons/anchors rather than bare divs               | `cd web && npx vitest run` |
 | Global CSS `web/src/index.css @layer base`                        | Automatic `cursor: pointer` on all semantic interactive selectors, `cursor: not-allowed` when disabled | Browser runtime            |
 

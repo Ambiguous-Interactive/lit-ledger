@@ -429,7 +429,7 @@ function Library() {
 
   // Reset page when search query changes
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- synchronizing derived state from URL params
+    // oxlint-disable-next-line react/set-state-in-effect -- synchronizing derived state from URL params
     setPage(0);
   }, [q]);
 

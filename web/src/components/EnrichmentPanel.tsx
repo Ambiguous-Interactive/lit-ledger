@@ -530,7 +530,7 @@ function EnrichmentPanel({ bookId, book }: EnrichmentPanelProps) {
   // compiler attempts to preserve an existing useMemo but cannot.
   // Since the compiler isn't actually running at build time, the
   // useMemo IS effective at runtime; the warning is noise here.
-  // eslint-disable-next-line react-hooks/preserve-manual-memoization
+  // oxlint-disable-next-line react/preserve-manual-memoization
   const effectiveResult = useMemo(
     () => deriveEffectiveResult(enrichmentResult, selectedCandidateKey),
     [enrichmentResult, selectedCandidateKey],
@@ -555,7 +555,7 @@ function EnrichmentPanel({ bookId, book }: EnrichmentPanelProps) {
   const { changeCount } = useMemo(() => {
     if (!effectiveResult) return { changeCount: 0 };
     return buildApplyPayload(effectiveResult);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // oxlint-disable-next-line react/exhaustive-deps
   }, [effectiveResult, fieldSources, book]);
 
   return (

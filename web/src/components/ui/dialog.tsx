@@ -236,7 +236,7 @@ function DialogContent({
         document level). See .llm/skills/ui-cursor-affordance.md for the
         "stop-propagation container" escape hatch.
       */}
-      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/click-events-have-key-events */}
+      {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/click-events-have-key-events */}
       <div
         ref={contentRef}
         role="dialog"

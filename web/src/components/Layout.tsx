@@ -33,7 +33,7 @@ import { useAuth } from "@/lib/auth-context";
 // Exported so tests can derive their parametrized path lists from the single
 // source of truth — any new sidebar entry automatically gains active-state
 // coverage without a second edit in the test file.
-// eslint-disable-next-line react-refresh/only-export-components
+// oxlint-disable-next-line react/only-export-components
 export const navItems = [
   { to: "/", label: "Dashboard", icon: LayoutDashboard },
   { to: "/library", label: "Library", icon: Library },

@@ -73,6 +73,8 @@ export const FRONTEND_INPUTS = Object.freeze([
   ".github/actions/setup-npm/**",
   "web/src/**",
   "web/eslint-rules/**",
+  "web/eslint.config.js",
+  "web/.oxlintrc.json",
   "web/public/**",
   "web/package.json",
   "web/tsconfig*.json",

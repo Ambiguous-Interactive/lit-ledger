@@ -55,12 +55,15 @@ interface AvatarProps
 const Avatar = React.forwardRef<HTMLSpanElement, AvatarProps>(
   ({ className, size, name, src, ...props }, ref) => {
     const [errored, setErrored] = React.useState(false);
+    const [renderedSrc, setRenderedSrc] = React.useState(src);
 
-    // Reset the error latch whenever the source changes so a previously-failed
-    // avatar retries when reassigned a new URL.
-    React.useEffect(() => {
+    // Reset the error latch during render whenever the source changes, so a
+    // previously-failed avatar retries when reassigned a new URL. An effect
+    // would paint the stale fallback first and render twice.
+    if (src !== renderedSrc) {
+      setRenderedSrc(src);
       setErrored(false);
-    }, [src]);
+    }
 
     const showImage = Boolean(src) && !errored;
     const initials = initialsFromName(name);
@@ -75,7 +78,7 @@ const Avatar = React.forwardRef<HTMLSpanElement, AvatarProps>(
         {showImage ? (
           // onError is a resource load-failure hook (not a user interaction);
           // it drives the graceful fallback to initials when the URL is broken.
-          // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
+          // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
           <img
             src={src ?? undefined}
             alt={name}
@@ -93,6 +96,6 @@ const Avatar = React.forwardRef<HTMLSpanElement, AvatarProps>(
 );
 Avatar.displayName = "Avatar";
 
-// eslint-disable-next-line react-refresh/only-export-components
+// oxlint-disable-next-line react/only-export-components
 export { Avatar, avatarVariants };
 export type { AvatarProps };

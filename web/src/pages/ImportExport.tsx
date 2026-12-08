@@ -221,7 +221,7 @@ function LibraryThingImportCard() {
           opens the OS file picker on Enter/Space); the outer div is a
           visual affordance for mouse drag-drop. See .llm/skills/web-accessibility.md.
         */}
-        {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions */}
+        {/* oxlint-disable-next-line jsx-a11y/no-static-element-interactions */}
         <div
           className="flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-border p-6 text-sm text-muted-foreground transition-colors hover:border-primary/50"
           onDragOver={(e) => e.preventDefault()}
@@ -352,7 +352,7 @@ function CSVImportCard() {
       </CardHeader>
       <CardContent className="space-y-4">
         {/* Dropzone div — see the TSV dropzone comment above for rationale. */}
-        {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions */}
+        {/* oxlint-disable-next-line jsx-a11y/no-static-element-interactions */}
         <div
           className="flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-border p-6 text-sm text-muted-foreground transition-colors hover:border-primary/50"
           onDragOver={(e) => e.preventDefault()}
@@ -477,7 +477,7 @@ function JSONImportCard() {
       </CardHeader>
       <CardContent className="space-y-4">
         {/* Dropzone div — see the TSV dropzone comment above for rationale. */}
-        {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions */}
+        {/* oxlint-disable-next-line jsx-a11y/no-static-element-interactions */}
         <div
           className="flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-border p-6 text-sm text-muted-foreground transition-colors hover:border-primary/50"
           onDragOver={(e) => e.preventDefault()}

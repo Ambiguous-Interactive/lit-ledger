@@ -76,6 +76,6 @@ const Pill = React.forwardRef<HTMLSpanElement, PillProps>(
 );
 Pill.displayName = "Pill";
 
-// eslint-disable-next-line react-refresh/only-export-components
+// oxlint-disable-next-line react/only-export-components
 export { Pill, pillVariants };
 export type { PillProps };

@@ -346,6 +346,10 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Changed
 
+- The web lint runs oxlint before ESLint, and each rule runs in only one of them. oxlint runs every rule it implements natively, including the type-aware and React Compiler rules. ESLint keeps the lit-ledger and security rules. `npm run lint --workspace web` takes about 13 s instead of 24 s. Suppress an oxlint rule with `// oxlint-disable-next-line <rule>`; the rule names are in `web/.oxlintrc.json`. The avatar now resets a failed image while rendering instead of in an effect, so a new image URL shows without a second render.
+
+- Agent instructions format Python with `ruff format`, which the development container installs, instead of `black`, which it does not.
+
 - Lit Ledger is licensed under MIT No Attribution (MIT-0), copyright Ambiguous Interactive. Copies and modified versions no longer need to keep the copyright and permission notice. `CONTRIBUTING.md` asks contributors to sign off commits under the Developer Certificate of Origin, `SECURITY.md` explains how to report a vulnerability privately, and `CODE_OF_CONDUCT.md` adopts the Contributor Covenant 2.1.
 
 - Generate OPDS covers in the background for published EPUBs with missing or unreadable embedded cover art. Uploaded EPUBs remain unchanged.

@@ -643,7 +643,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 // file's surface to `AuthProvider` + `useAuth`). The hook export is what trips
 // Fast Refresh's "components-only" check; disabling here is consistent with
 // the repo's other context/provider modules.
-// eslint-disable-next-line react-refresh/only-export-components
+// oxlint-disable-next-line react/only-export-components
 export function useAuth(): AuthContextValue {
   const value = useContext(AuthContext);
   if (value === null) {

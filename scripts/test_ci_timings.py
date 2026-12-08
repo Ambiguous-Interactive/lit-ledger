@@ -95,23 +95,35 @@ class TimingTests(unittest.TestCase):
         self.assertIsNone(nearest_rank([], 0.95))
 
     def test_truncated_pages_fail_closed(self) -> None:
-        with patch("ci_timings.api", return_value={"total_count": 2, "jobs": [{"id": 1}]}):
+        with patch(
+            "ci_timings.api", return_value={"total_count": 2, "jobs": [{"id": 1}]}
+        ):
             with self.assertRaisesRegex(ValueError, "Incomplete GitHub results"):
                 list(pages("run-jobs", "jobs"))
 
     def test_pages_reject_results_that_shift_during_a_scan(self) -> None:
         for key in ("workflow_runs", "jobs"):
-            with self.subTest(key=key), patch(
-                "ci_timings.api",
-                side_effect=[
-                    {"total_count": 101, key: [{"id": n} for n in range(101, 1, -1)]},
-                    {"total_count": 102, key: [{"id": 2}, {"id": 1}]},
-                ],
+            with (
+                self.subTest(key=key),
+                patch(
+                    "ci_timings.api",
+                    side_effect=[
+                        {
+                            "total_count": 101,
+                            key: [{"id": n} for n in range(101, 1, -1)],
+                        },
+                        {"total_count": 102, key: [{"id": 2}, {"id": 1}]},
+                    ],
+                ),
             ):
-                with self.assertRaisesRegex(ValueError, "retry or shorten the time window"):
+                with self.assertRaisesRegex(
+                    ValueError, "retry or shorten the time window"
+                ):
                     list(pages("listing", key))
 
-    def test_workflow_pages_reject_overlapping_ids_when_the_total_is_stable(self) -> None:
+    def test_workflow_pages_reject_overlapping_ids_when_the_total_is_stable(
+        self,
+    ) -> None:
         with patch(
             "ci_timings.api",
             side_effect=[
@@ -127,16 +139,21 @@ class TimingTests(unittest.TestCase):
 
     def test_workflow_search_limit_requires_a_shorter_window(self) -> None:
         for total in (999, 1000, 1001):
-            with self.subTest(total=total), patch(
-                "ci_timings.api",
-                side_effect=[
-                    {
-                        "total_count": total,
-                        "workflow_runs": [{"id": n} for n in range(start, start + 100)],
-                    }
-                    for start in range(1, 1001, 100)
-                ],
-            ) as fetch:
+            with (
+                self.subTest(total=total),
+                patch(
+                    "ci_timings.api",
+                    side_effect=[
+                        {
+                            "total_count": total,
+                            "workflow_runs": [
+                                {"id": n} for n in range(start, start + 100)
+                            ],
+                        }
+                        for start in range(1, 1001, 100)
+                    ],
+                ) as fetch,
+            ):
                 if total == 1000:
                     completed = list(pages("workflow-runs", "workflow_runs"))
                     self.assertEqual(len(completed), total)
@@ -165,9 +182,10 @@ class TimingTests(unittest.TestCase):
             "2026-01-01",
             "--full-window",
         ]
-        with patch("sys.argv", argv), patch(
-            "ci_timings.pages", side_effect=[shifting_runs(), []]
-        ) as fetch:
+        with (
+            patch("sys.argv", argv),
+            patch("ci_timings.pages", side_effect=[shifting_runs(), []]) as fetch,
+        ):
             with self.assertRaisesRegex(ValueError, "retry or shorten the time window"):
                 main()
         self.assertEqual(fetch.call_count, 1)

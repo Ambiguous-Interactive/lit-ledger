@@ -23,9 +23,7 @@ describe("Avatar", () => {
 
   it("derives initials from the first two letters of a single-word name", () => {
     renderWithProviders(<Avatar name="cosmos" />, { authenticated: false });
-    expect(screen.getByRole("img", { name: "cosmos" })).toHaveTextContent(
-      "CO",
-    );
+    expect(screen.getByRole("img", { name: "cosmos" })).toHaveTextContent("CO");
   });
 
   it("falls back to initials when the image fails to load", () => {
@@ -36,6 +34,23 @@ describe("Avatar", () => {
     expect(screen.getByRole("img", { name: "Ada Lovelace" })).toHaveTextContent(
       "AL",
     );
+  });
+
+  it("retries the image when src changes after a load error", () => {
+    const { rerender } = renderWithProviders(
+      <Avatar name="Ada Lovelace" src="/missing.png" />,
+      { authenticated: false },
+    );
+    fireEvent.error(screen.getByRole("img", { name: "Ada Lovelace" }));
+    expect(screen.getByRole("img", { name: "Ada Lovelace" }).tagName).toBe(
+      "SPAN",
+    );
+
+    rerender(<Avatar name="Ada Lovelace" src="/avatar.png" />);
+
+    const image = screen.getByRole("img", { name: "Ada Lovelace" });
+    expect(image.tagName).toBe("IMG");
+    expect(image).toHaveAttribute("src", "/avatar.png");
   });
 
   it("renders an icon fallback for a blank name", () => {

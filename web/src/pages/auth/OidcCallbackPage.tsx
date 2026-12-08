@@ -79,7 +79,7 @@ export function OidcCallbackPage() {
     if (!code || !callbackState) {
       // Synchronizing UI state from the URL query (an external system) during
       // the callback readiness effect.
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- derive error from missing URL params
+      // oxlint-disable-next-line react/set-state-in-effect -- derive error from missing URL params
       setError({
         message: "This sign-in link is missing required information.",
         destination: fallbackDestination,
