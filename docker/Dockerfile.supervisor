@@ -48,9 +48,9 @@
 # -----------------------------------------------------------------------------
 # Stage 1: build the static supervisor binary.
 # -----------------------------------------------------------------------------
-# golang:1.27.4-alpine matches `toolchain go1.27.4` in go.mod.
+# golang:1.27.5-alpine matches `toolchain go1.27.5` in go.mod.
 # Bump both together when upgrading the Go runtime.
-FROM golang:1.27.4-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 
 WORKDIR /src
 

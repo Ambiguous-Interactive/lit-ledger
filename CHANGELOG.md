@@ -413,6 +413,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Security
 
+- Build the server and supervisor with Go 1.27.5, which fixes standard-library vulnerabilities flagged by the backend scan.
+
 - OPDS EPUB and cover lookups recheck the reading-device credential before opening the copy. Revoking one device leaves the reader's other credentials active.
 
 - Update Expo's Windows development tooling to use `cross-spawn` 7.1.2, which includes the fix for CVE-2026-137199.
