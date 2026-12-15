@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
 // Single-source-of-truth SQL literals shared by multiple identity repository

@@ -10,9 +10,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/models"
-	"github.com/wallstop/lit-ledger/internal/services"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services"
 )
 
 func seedCalibreSharedFormatLibrary(t *testing.T, repo *db.CalibreRepository, name, year, epub, azw3 string, owner int64) (*models.CalibreLibrary, string) {

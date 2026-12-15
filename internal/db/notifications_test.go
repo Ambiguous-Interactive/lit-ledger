@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
 // seedNotificationTestUser inserts a real user row so the per-user

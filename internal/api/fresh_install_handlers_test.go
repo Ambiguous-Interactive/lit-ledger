@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/api"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/api"
 )
 
 // TestFreshInstallDashboardListEndpoints pins the "empty database"

@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	dbpkg "github.com/wallstop/lit-ledger/internal/db"
+	dbpkg "github.com/Ambiguous-Interactive/lit-ledger/internal/db"
 )
 
 // backupPattern matches valid backup filenames produced by this engine.

@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/config"
-	"github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/config"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
 func TestStoryGraphReadingHistoryExport(t *testing.T) {

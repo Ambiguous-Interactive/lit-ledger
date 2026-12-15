@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
 func testKOReaderReceiptBudget(t *testing.T, database *DB, access OPDSAccess, document, assetID string, current models.KOReaderPosition) {

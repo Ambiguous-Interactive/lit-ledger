@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	dbpkg "github.com/wallstop/lit-ledger/internal/db"
+	dbpkg "github.com/Ambiguous-Interactive/lit-ledger/internal/db"
 )
 
 // ErrBookNotFound is returned when a requested Calibre book does not exist.

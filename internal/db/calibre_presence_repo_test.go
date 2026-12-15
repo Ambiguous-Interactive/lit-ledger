@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
 // seedPresenceTestLibrary inserts a library row (with unique name) and

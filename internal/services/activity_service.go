@@ -22,10 +22,10 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/deps"
-	"github.com/wallstop/lit-ledger/internal/models"
-	"github.com/wallstop/lit-ledger/internal/services/eventbus"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/deps"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services/eventbus"
 )
 
 // ActivityEntry is the canonical wire shape for one in-flight job. The

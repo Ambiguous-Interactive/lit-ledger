@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/sources"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/sources"
 )
 
 // TestMigration012_BackfillsCalibreSource verifies the 012 migration backfills

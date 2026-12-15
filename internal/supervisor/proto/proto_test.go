@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/supervisor/proto"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/supervisor/proto"
 )
 
 // TestRequestValidate exercises every supported Action and the rejection

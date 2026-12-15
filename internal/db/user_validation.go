@@ -3,7 +3,7 @@ package db
 import (
 	"fmt"
 
-	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
 func requirePositiveUserID(repository string, userID int64) error {

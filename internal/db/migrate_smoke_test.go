@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
 )
 
 // Keep the smoke test self-contained so go test can run this file on its own.

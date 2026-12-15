@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services"
 	"github.com/labstack/echo/v5"
-	"github.com/wallstop/lit-ledger/internal/services"
 )
 
 // ListResponse is the JSON envelope for paginated list endpoints.

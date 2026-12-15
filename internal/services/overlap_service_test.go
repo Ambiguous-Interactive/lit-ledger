@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/models"
-	"github.com/wallstop/lit-ledger/internal/services"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services"
 )
 
 // NOTE: the seed helpers in this file (seedLibrary, seedSyncLog, seedBook,

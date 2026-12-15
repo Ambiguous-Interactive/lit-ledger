@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/supervisor"
-	"github.com/wallstop/lit-ledger/internal/supervisor/proto"
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/supervisor"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/supervisor/proto"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 // recordingServer is a minimal unix-socket HTTP server that records every

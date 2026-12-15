@@ -11,7 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/services/eventbus"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services/eventbus"
 )
 
 // Compile-time assertion: keeps fakeReconcileManager honest if the

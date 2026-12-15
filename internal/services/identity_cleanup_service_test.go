@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/storage"
 	"github.com/google/uuid"
-	"github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/models"
-	"github.com/wallstop/lit-ledger/internal/storage"
 )
 
 type fakeOIDCPurger struct {

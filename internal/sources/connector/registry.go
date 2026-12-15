@@ -5,7 +5,7 @@ import (
 	"sort"
 	"sync"
 
-	"github.com/wallstop/lit-ledger/internal/sources"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/sources"
 )
 
 // Registry is the process-scoped index of installed Connector

@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
 )
 
 func decodeResponseEnvelope(t *testing.T, raw []byte) map[string]any {

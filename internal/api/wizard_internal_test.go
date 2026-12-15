@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/services"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services"
 )
 
 // TestExtractCalibreEnabledFromStepDataStringCases pins the case-insensitive

@@ -5,7 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/wallstop/lit-ledger/internal/pathutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/pathutil"
 )
 
 // ResolveLibraryFile returns the relative and absolute target paths under the

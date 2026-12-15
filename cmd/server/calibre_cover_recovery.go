@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/services"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services"
 )
 
 func runCalibreCoverRecovery(args []string) error {

@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/db/dialect"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db/dialect"
 )
 
 // migration030Name is the SQLite per-user-scope migration whose migration-time

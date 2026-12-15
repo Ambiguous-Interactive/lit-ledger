@@ -6,9 +6,9 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/metadata"
-	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/metadata"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
 type unverifiedISBNProvider struct{}

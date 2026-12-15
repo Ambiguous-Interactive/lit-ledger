@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/wallstop/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
 )
 
 func (s *UploadService) indexPendingEPUBCovers(ctx context.Context) error {

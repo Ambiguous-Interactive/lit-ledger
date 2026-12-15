@@ -106,7 +106,7 @@ func TestPaginationContractViolationsDetectsAllShapes(t *testing.T) {
 			name: "dot-imported helper no guard on unpagedListMetadata",
 			// With a dot-imported apiutil the exported PascalCase spelling
 			// is a bare ident; the walker still flags the unguarded call.
-			imports: `import . "` + "github.com/wallstop/lit-ledger/internal/api/apiutil" + `"`,
+			imports: `import . "` + "github.com/Ambiguous-Interactive/lit-ledger/internal/api/apiutil" + `"`,
 			snippet: `func List(c echoContext) error {
 	_ = UnpagedListMetadata(3)
 	return nil
@@ -238,7 +238,7 @@ func TestPaginationContractViolationsDetectsAllShapes(t *testing.T) {
 		},
 		{
 			name:    "dot-imported helper guard before unpagedListMetadata",
-			imports: `import . "github.com/wallstop/lit-ledger/internal/api/apiutil"`,
+			imports: `import . "github.com/Ambiguous-Interactive/lit-ledger/internal/api/apiutil"`,
 			snippet: `func List(c echoContext) error {
 	if err := RejectPaginationParams(c); err != nil {
 		return err

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/wallstop/lit-ledger/internal/metadata"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/metadata"
 )
 
 var storyGraphColumns = []string{

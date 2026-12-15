@@ -8,9 +8,9 @@ import (
 	"runtime/debug"
 	"strings"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/deps"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/supervisor"
 	"github.com/labstack/echo/v5"
-	"github.com/wallstop/lit-ledger/internal/deps"
-	"github.com/wallstop/lit-ledger/internal/supervisor"
 )
 
 // EnsureTriggerer is the narrow surface the Ensure / Restart handlers
@@ -62,13 +62,13 @@ const remediationKindDepRestartLoop = "dep-restart-loop"
 // markdown in-browser. If a future release adds a server-side `/docs/`
 // route, swap this to the relative path; both ends rendezvous on this
 // constant.
-const hostBindMissingDocURL = "https://github.com/wallstop/lit-ledger/blob/main/docs/runbooks/supervisor-host-bind.md"
+const hostBindMissingDocURL = "https://github.com/Ambiguous-Interactive/lit-ledger/blob/main/docs/runbooks/supervisor-host-bind.md"
 
-const depRuntimeSpecDocURL = "https://github.com/wallstop/lit-ledger/blob/main/docs/runbooks/supervisor-dep-runtime-spec.md"
+const depRuntimeSpecDocURL = "https://github.com/Ambiguous-Interactive/lit-ledger/blob/main/docs/runbooks/supervisor-dep-runtime-spec.md"
 
-const depDataDirUnwritableDocURL = "https://github.com/wallstop/lit-ledger/blob/main/docs/runbooks/supervisor-dep-data-dir.md"
+const depDataDirUnwritableDocURL = "https://github.com/Ambiguous-Interactive/lit-ledger/blob/main/docs/runbooks/supervisor-dep-data-dir.md"
 
-const depRestartLoopDocURL = "https://github.com/wallstop/lit-ledger/blob/main/docs/runbooks/supervisor-dep-restart-loop.md"
+const depRestartLoopDocURL = "https://github.com/Ambiguous-Interactive/lit-ledger/blob/main/docs/runbooks/supervisor-dep-restart-loop.md"
 
 // devSupervisorRemediationCommand is the operator-facing command line that
 // the remediation banner offers as a one-click copy. Centralised here so

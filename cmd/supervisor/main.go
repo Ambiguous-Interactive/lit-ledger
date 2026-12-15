@@ -54,7 +54,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/supervisor"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/supervisor"
 )
 
 const (

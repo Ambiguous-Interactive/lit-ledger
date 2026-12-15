@@ -9,10 +9,10 @@
     "platforms": ["ios", "android"],
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.wallstopstudios.litledger"
+      "bundleIdentifier": "io.litledger.app"
     },
     "android": {
-      "package": "com.wallstopstudios.litledger"
+      "package": "io.litledger.app"
     },
     "plugins": ["expo-router", "./plugins/withLoopbackCleartext"],
     "experiments": {

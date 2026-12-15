@@ -35,10 +35,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/models"
-	"github.com/wallstop/lit-ledger/internal/services"
-	"github.com/wallstop/lit-ledger/internal/sources/connector"
-	ltapi "github.com/wallstop/lit-ledger/internal/sources/librarything/api"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/sources/connector"
+	ltapi "github.com/Ambiguous-Interactive/lit-ledger/internal/sources/librarything/api"
 )
 
 // SourceID is the connector's identifier; must be present in

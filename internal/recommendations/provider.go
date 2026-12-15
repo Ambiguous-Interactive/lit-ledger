@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
 // ErrUnsupported indicates the requested operation is not supported by the

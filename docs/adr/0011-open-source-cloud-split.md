@@ -95,7 +95,7 @@ Two capabilities are deferred:
 | History        | A pattern sweep of 522 refs found 0 secrets. The `supervisor` binary (11.4 MB) is tracked, and a 14.9 MB `server` binary is in history.                                |
 | Internal files | `progress/` holds 331 files (2.2 MB).                                                                                                                                  |
 | Cloud          | There is no infrastructure as code. `cmd/server/main.go` always opens SQLite. The S3 provider returns "not implemented".                                               |
-| Mobile         | `apps/mobile` is Expo 58 with server-URL entry and OIDC/PKCE sign-in only. There is no `eas.json`. The bundle id is `com.wallstopstudios.litledger`.                   |
+| Mobile         | `apps/mobile` is Expo 58 with server-URL entry and OIDC/PKCE sign-in only. There is no `eas.json`. The bundle id is `io.litledger.app`.                                |
 
 ## Owner decisions and automation (2026-12-04)
 

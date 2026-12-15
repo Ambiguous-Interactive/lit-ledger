@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 // Limitation: this check operates on a single string-literal node at a

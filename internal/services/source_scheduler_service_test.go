@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/models"
-	"github.com/wallstop/lit-ledger/internal/sources/connector"
-	ltapi "github.com/wallstop/lit-ledger/internal/sources/librarything/api"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/sources/connector"
+	ltapi "github.com/Ambiguous-Interactive/lit-ledger/internal/sources/librarything/api"
 )
 
 func newTestDBForSourceSched(t *testing.T) *db.DB {

@@ -78,7 +78,7 @@ func TestHealthRouteUsesItemResponseEnvelope(t *testing.T) {
 
 	foundHealthRoute := false
 	usesItemResponse := false
-	apiImportAliases, hasDotAPIImport := collectImportAliases(file, "github.com/wallstop/lit-ledger/internal/api")
+	apiImportAliases, hasDotAPIImport := collectImportAliases(file, "github.com/Ambiguous-Interactive/lit-ledger/internal/api")
 
 	ast.Inspect(file, func(node ast.Node) bool {
 		call, ok := node.(*ast.CallExpr)
@@ -180,7 +180,7 @@ func typeIsAPIItemResponse(t types.Type) bool {
 		return false
 	}
 
-	return obj.Name() == "ItemResponse" && obj.Pkg().Path() == "github.com/wallstop/lit-ledger/internal/api"
+	return obj.Name() == "ItemResponse" && obj.Pkg().Path() == "github.com/Ambiguous-Interactive/lit-ledger/internal/api"
 }
 
 func isAPIItemResponseType(expr ast.Expr, apiImportAliases map[string]bool, hasDotAPIImport bool) bool {

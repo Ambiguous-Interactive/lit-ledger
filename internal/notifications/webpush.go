@@ -9,9 +9,9 @@ import (
 	"log/slog"
 	"sync"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 	webpush "github.com/SherClockHolmes/webpush-go"
-	"github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/models"
 )
 
 const (

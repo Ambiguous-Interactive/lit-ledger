@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 // TestPublishStatusTerminalCarriesBooksInvalidate locks CLAUDE.md
@@ -65,12 +65,12 @@ func TestPublishStatusTerminalCarriesBooksInvalidate(t *testing.T) {
 	}
 
 	eventbusNames, eventbusDot, _ := testutil.ImportLocalNames(node,
-		"github.com/wallstop/lit-ledger/internal/services/eventbus")
+		"github.com/Ambiguous-Interactive/lit-ledger/internal/services/eventbus")
 	if len(eventbusNames) == 0 && !eventbusDot {
 		t.Fatal("eventbus import not resolved; cannot enforce terminal-invalidate contract")
 	}
 	modelsNames, modelsDot, _ := testutil.ImportLocalNames(node,
-		"github.com/wallstop/lit-ledger/internal/models")
+		"github.com/Ambiguous-Interactive/lit-ledger/internal/models")
 	if len(modelsNames) == 0 && !modelsDot {
 		t.Fatal("models import not resolved; cannot enforce terminal-invalidate contract")
 	}

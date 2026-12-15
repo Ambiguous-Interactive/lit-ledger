@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 // TestValidationErrorMessageNoRawErrorEcho walks every non-test Go file in

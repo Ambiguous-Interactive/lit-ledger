@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/metadata/querynorm"
-	"github.com/wallstop/lit-ledger/internal/observability"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/metadata/querynorm"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/observability"
 )
 
 const locBaseURL = "https://www.loc.gov/books/"

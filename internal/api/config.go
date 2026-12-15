@@ -8,11 +8,11 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/config"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services"
 	"github.com/labstack/echo/v5"
-	"github.com/wallstop/lit-ledger/internal/config"
-	"github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/models"
-	"github.com/wallstop/lit-ledger/internal/services"
 )
 
 type setConfigRequest struct {

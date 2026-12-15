@@ -6,7 +6,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/wallstop/lit-ledger/internal/db/dialect"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db/dialect"
 )
 
 // PostgresDSNWithSearchPath returns dsn with an options parameter that pins

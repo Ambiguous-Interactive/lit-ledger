@@ -3,10 +3,10 @@ package api
 import (
 	"net/http"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/notifications"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services"
 	"github.com/labstack/echo/v5"
-	"github.com/wallstop/lit-ledger/internal/models"
-	"github.com/wallstop/lit-ledger/internal/notifications"
-	"github.com/wallstop/lit-ledger/internal/services"
 )
 
 // SNSHandler handles HTTP requests for mobile push device registration via AWS SNS.

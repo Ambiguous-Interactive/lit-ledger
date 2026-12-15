@@ -12,10 +12,10 @@ import (
 	"github.com/go-co-op/gocron/v2"
 	"github.com/google/uuid"
 
-	"github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/models"
-	"github.com/wallstop/lit-ledger/internal/sources/connector"
-	ltapi "github.com/wallstop/lit-ledger/internal/sources/librarything/api"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/sources/connector"
+	ltapi "github.com/Ambiguous-Interactive/lit-ledger/internal/sources/librarything/api"
 )
 
 // defaultRateLimitBackoff is the minimum cooldown the scheduler applies to a

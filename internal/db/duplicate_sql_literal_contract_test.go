@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 // sqlStatementPrefixPattern matches a SQL statement keyword ONLY at the very

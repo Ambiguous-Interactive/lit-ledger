@@ -12,9 +12,9 @@ import (
 
 	"github.com/labstack/echo/v5"
 
-	"github.com/wallstop/lit-ledger/internal/api"
-	"github.com/wallstop/lit-ledger/internal/services/eventbus"
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/api"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services/eventbus"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 // TestEventsEnvelopeContract is a runtime contract over the

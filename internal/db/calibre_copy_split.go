@@ -9,9 +9,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/wallstop/lit-ledger/internal/metadata"
-	"github.com/wallstop/lit-ledger/internal/models"
-	"github.com/wallstop/lit-ledger/internal/sources"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/metadata"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/sources"
 )
 
 // ErrCalibreCopySplitChanged reports that the confirmed Calibre repair preview no longer applies.

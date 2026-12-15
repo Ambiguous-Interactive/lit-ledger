@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/wallstop/lit-ledger/internal/calibre"
-	"github.com/wallstop/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/calibre"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
 )
 
 // RecoverLegacyCalibreCover restores a moved cover after the operator verifies its source.

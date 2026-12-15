@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
 // MapBook converts a CalibreBook into a domain Book. CreatedAt and UpdatedAt

@@ -5,9 +5,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/models"
-	"github.com/wallstop/lit-ledger/internal/recommendations"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/recommendations"
 )
 
 func TestBookServicePrincipalDeleteBehavior(t *testing.T) {

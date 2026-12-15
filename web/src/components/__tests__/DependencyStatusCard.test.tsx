@@ -299,7 +299,7 @@ describe("DependencyStatusCard host-bind-missing remediation", () => {
   // to the anchor's href without rewriting, so the fixture and the DOM
   // attribute MUST match exactly.
   const docURL =
-    "https://github.com/wallstop/lit-ledger/blob/main/docs/runbooks/supervisor-host-bind.md";
+    "https://github.com/Ambiguous-Interactive/lit-ledger/blob/main/docs/runbooks/supervisor-host-bind.md";
 
   it("renders HostBindMissingBanner when remediation.kind === 'host-bind-missing'", () => {
     renderWithProviders(
@@ -398,7 +398,7 @@ describe("DependencyStatusCard host-bind-missing remediation", () => {
 
 describe("DependencyStatusCard runbook remediations", () => {
   const docURL =
-    "https://github.com/wallstop/lit-ledger/blob/main/docs/runbooks/example.md";
+    "https://github.com/Ambiguous-Interactive/lit-ledger/blob/main/docs/runbooks/example.md";
 
   it.each([
     {

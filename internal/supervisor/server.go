@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/supervisor/proto"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/supervisor/proto"
 )
 
 // socketPerms is the canonical mode for the supervisor unix socket.

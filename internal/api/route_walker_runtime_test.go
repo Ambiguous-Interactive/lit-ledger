@@ -8,12 +8,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/api"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/config"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/observability"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/observability/ringbuf"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services/eventbus"
 	"github.com/labstack/echo/v5"
-	"github.com/wallstop/lit-ledger/internal/api"
-	"github.com/wallstop/lit-ledger/internal/config"
-	"github.com/wallstop/lit-ledger/internal/observability"
-	"github.com/wallstop/lit-ledger/internal/observability/ringbuf"
-	"github.com/wallstop/lit-ledger/internal/services/eventbus"
 )
 
 // TestContractWalkerMatchesRuntimeRoutes builds the real router and checks

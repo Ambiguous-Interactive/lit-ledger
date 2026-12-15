@@ -10,13 +10,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/calibre"
-	"github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/deps"
-	depscalibre "github.com/wallstop/lit-ledger/internal/deps/calibre"
-	depsollama "github.com/wallstop/lit-ledger/internal/deps/ollama"
-	"github.com/wallstop/lit-ledger/internal/observability"
-	"github.com/wallstop/lit-ledger/internal/supervisor"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/calibre"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/deps"
+	depscalibre "github.com/Ambiguous-Interactive/lit-ledger/internal/deps/calibre"
+	depsollama "github.com/Ambiguous-Interactive/lit-ledger/internal/deps/ollama"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/observability"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/supervisor"
 )
 
 // supervisorSocketEnv is the operator-controllable env var for the

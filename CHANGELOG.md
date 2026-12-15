@@ -348,6 +348,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Changed
 
+- The Go module is `github.com/Ambiguous-Interactive/lit-ledger`, and the mobile app's bundle id and Android package are `io.litledger.app`. Importers of the module and builds of the app use the permanent identifiers from now on; the URL scheme stays `litledger`. A contract test fails the build if the retired identifiers reappear in any tracked file outside the changelog.
+
 - The web lint runs oxlint before ESLint, and each rule runs in only one of them. oxlint runs every rule it implements natively, including the type-aware and React Compiler rules. ESLint keeps the lit-ledger and security rules. `npm run lint --workspace web` takes about 13 s instead of 24 s. Suppress an oxlint rule with `// oxlint-disable-next-line <rule>`; the rule names are in `web/.oxlintrc.json`. The avatar now resets a failed image while rendering instead of in an effect, so a new image URL shows without a second render.
 
 - Agent instructions format Python with `ruff format`, which the development container installs, instead of `black`, which it does not.

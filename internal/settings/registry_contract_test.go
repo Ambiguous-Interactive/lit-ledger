@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/settings"
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/settings"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 // TestSettingsRegistryContract is the forever-enforcement layer for
@@ -90,7 +90,7 @@ func TestSettingsRegistryContract(t *testing.T) {
 	}
 	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", ".."))
 
-	const modulePath = "github.com/wallstop/lit-ledger"
+	const modulePath = "github.com/Ambiguous-Interactive/lit-ledger"
 
 	files := testutil.WalkGoSourceFiles(t, []string{repoRoot}, testutil.WalkOptions{})
 	if len(files) == 0 {

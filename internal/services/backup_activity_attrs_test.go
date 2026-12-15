@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/observability"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/observability"
 )
 
 // TestMegaBackup_CtxWrappingShape pins the kind/id pair the

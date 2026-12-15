@@ -28,8 +28,8 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
-	"github.com/wallstop/lit-ledger/internal/db/dialect"
-	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db/dialect"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
 // smokeChildEnv makes the test binary run main() instead of the tests, so the

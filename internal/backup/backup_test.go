@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	dbpkg "github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	dbpkg "github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 // newTestDB creates a temporary SQLite database with some test data.

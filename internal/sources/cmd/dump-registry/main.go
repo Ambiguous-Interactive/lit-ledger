@@ -11,7 +11,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/wallstop/lit-ledger/internal/sources"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/sources"
 )
 
 func main() {

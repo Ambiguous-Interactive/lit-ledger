@@ -66,7 +66,7 @@ import (
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 
-	"github.com/wallstop/lit-ledger/internal/observability/ringbuf"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/observability/ringbuf"
 )
 
 // Default values applied by [NewConfigFromEnv] when an environment variable

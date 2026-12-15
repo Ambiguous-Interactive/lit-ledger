@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
 func ensureLegacyZeroLibraryForContract(t *testing.T, database *DB, name string) {

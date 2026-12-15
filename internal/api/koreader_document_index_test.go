@@ -14,12 +14,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/api"
-	"github.com/wallstop/lit-ledger/internal/config"
-	"github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/models"
-	"github.com/wallstop/lit-ledger/internal/services"
-	"github.com/wallstop/lit-ledger/internal/storage"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/api"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/config"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/storage"
 )
 
 const failKOReaderAliasInsert = `CREATE TRIGGER fail_alias_index BEFORE INSERT ON koreader_documents

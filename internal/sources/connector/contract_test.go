@@ -26,13 +26,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/models"
-	"github.com/wallstop/lit-ledger/internal/services"
-	"github.com/wallstop/lit-ledger/internal/sources"
-	"github.com/wallstop/lit-ledger/internal/sources/connector"
-	connectorprod "github.com/wallstop/lit-ledger/internal/sources/connector/production"
-	sourceslt "github.com/wallstop/lit-ledger/internal/sources/librarything"
-	ltapi "github.com/wallstop/lit-ledger/internal/sources/librarything/api"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/sources"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/sources/connector"
+	connectorprod "github.com/Ambiguous-Interactive/lit-ledger/internal/sources/connector/production"
+	sourceslt "github.com/Ambiguous-Interactive/lit-ledger/internal/sources/librarything"
+	ltapi "github.com/Ambiguous-Interactive/lit-ledger/internal/sources/librarything/api"
 )
 
 // stubCalibreSync satisfies sourcescalibre.CalibreSyncAdapter for the

@@ -11,8 +11,8 @@ os.RemoveAll
 (*compress/gzip.Writer).Close
 (*mime/multipart.Writer).Close
 (*compress/gzip.Reader).Close
-(*github.com/wallstop/lit-ledger/internal/db.DB).Close
-(*github.com/wallstop/lit-ledger/internal/calibre.Reader).Close
-(*github.com/wallstop/lit-ledger/internal/calibre.Writer).Close
-(github.com/wallstop/lit-ledger/internal/services.calibreReader).Close
-(*github.com/wallstop/lit-ledger/internal/services.SourceSchedulerService).Stop
+(*github.com/Ambiguous-Interactive/lit-ledger/internal/db.DB).Close
+(*github.com/Ambiguous-Interactive/lit-ledger/internal/calibre.Reader).Close
+(*github.com/Ambiguous-Interactive/lit-ledger/internal/calibre.Writer).Close
+(github.com/Ambiguous-Interactive/lit-ledger/internal/services.calibreReader).Close
+(*github.com/Ambiguous-Interactive/lit-ledger/internal/services.SourceSchedulerService).Stop

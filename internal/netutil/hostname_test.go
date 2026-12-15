@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/netutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/netutil"
 )
 
 func TestValidHostname(t *testing.T) {

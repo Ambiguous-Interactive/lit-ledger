@@ -10,7 +10,7 @@ import (
 
 	"github.com/labstack/echo/v5"
 
-	"github.com/wallstop/lit-ledger/internal/services"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services"
 )
 
 // activityKeepAliveInterval is the cadence at which idle SSE connections

@@ -6,7 +6,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
 func TestImportHistoryRepositoryCRUD(t *testing.T) {

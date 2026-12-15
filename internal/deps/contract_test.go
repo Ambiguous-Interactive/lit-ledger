@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/deps"
-	"github.com/wallstop/lit-ledger/internal/settings"
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/deps"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/settings"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 // expectedManager is one row in the hand-curated table consumed by

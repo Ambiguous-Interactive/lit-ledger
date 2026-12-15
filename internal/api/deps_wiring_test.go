@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/deps"
-	depscalibre "github.com/wallstop/lit-ledger/internal/deps/calibre"
-	depsollama "github.com/wallstop/lit-ledger/internal/deps/ollama"
-	"github.com/wallstop/lit-ledger/internal/supervisor"
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/deps"
+	depscalibre "github.com/Ambiguous-Interactive/lit-ledger/internal/deps/calibre"
+	depsollama "github.com/Ambiguous-Interactive/lit-ledger/internal/deps/ollama"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/supervisor"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 // recordingConfigReader is the fake configReader used by the dev-fallback

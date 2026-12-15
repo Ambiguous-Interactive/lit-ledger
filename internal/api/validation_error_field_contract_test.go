@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 func TestAPIValidationErrorFieldIsClientFacing(t *testing.T) {
@@ -50,7 +50,7 @@ type apiFieldContractViolation struct {
 
 func apiFieldContractViolations(fset *token.FileSet, file *ast.File) []apiFieldContractViolation {
 	var out []apiFieldContractViolation
-	servicesNames, servicesDot, _ := testutil.ImportLocalNames(file, "github.com/wallstop/lit-ledger/internal/services")
+	servicesNames, servicesDot, _ := testutil.ImportLocalNames(file, "github.com/Ambiguous-Interactive/lit-ledger/internal/services")
 	ast.Inspect(file, func(n ast.Node) bool {
 		lit, ok := n.(*ast.CompositeLit)
 		if !ok {
@@ -185,15 +185,15 @@ func TestAPIFieldContractViolationsUnit(t *testing.T) {
 		snippet       string
 		wantViolation bool
 	}{
-		{name: "lower camel literal accepted", snippet: `import services "github.com/wallstop/lit-ledger/internal/services"` + "\n" + `func f(field string) { _ = &services.ValidationError{Field: "bookInstanceId", Message: "bad"} }`},
-		{name: "lower snake query literal accepted", snippet: `import services "github.com/wallstop/lit-ledger/internal/services"` + "\n" + `func f(field string) { _ = &services.ValidationError{Field: "config_id", Message: "bad"} }`},
-		{name: "dynamic helper accepted", snippet: `import services "github.com/wallstop/lit-ledger/internal/services"` + "\n" + `func f(field string) { _ = &services.ValidationError{Field: apiValidationField(field), Message: "bad"} }`},
-		{name: "aliased services import rejected", snippet: `import svc "github.com/wallstop/lit-ledger/internal/services"` + "\n" + `func f(field string) { _ = &svc.ValidationError{Field: "BookInstanceID", Message: "bad"} }`, wantViolation: true},
-		{name: "dot imported validation error rejected", snippet: `import . "github.com/wallstop/lit-ledger/internal/services"` + "\n" + `func f(field string) { _ = &ValidationError{Field: "BookInstanceID", Message: "bad"} }`, wantViolation: true},
-		{name: "exported literal rejected", snippet: `import services "github.com/wallstop/lit-ledger/internal/services"` + "\n" + `func f(field string) { _ = &services.ValidationError{Field: "Title", Message: "bad"} }`, wantViolation: true},
-		{name: "dynamic bypass rejected", snippet: `import services "github.com/wallstop/lit-ledger/internal/services"` + "\n" + `func f(field string) { _ = &services.ValidationError{Field: field, Message: "bad"} }`, wantViolation: true},
-		{name: "invalid helper literal rejected", snippet: `import services "github.com/wallstop/lit-ledger/internal/services"` + "\n" + `func f(field string) { _ = &services.ValidationError{Field: apiValidationField("Title"), Message: "bad"} }`, wantViolation: true},
-		{name: "unkeyed validation error rejected", snippet: `import services "github.com/wallstop/lit-ledger/internal/services"` + "\n" + `func f(field string) { _ = &services.ValidationError{"Title", "bad", ""} }`, wantViolation: true},
+		{name: "lower camel literal accepted", snippet: `import services "github.com/Ambiguous-Interactive/lit-ledger/internal/services"` + "\n" + `func f(field string) { _ = &services.ValidationError{Field: "bookInstanceId", Message: "bad"} }`},
+		{name: "lower snake query literal accepted", snippet: `import services "github.com/Ambiguous-Interactive/lit-ledger/internal/services"` + "\n" + `func f(field string) { _ = &services.ValidationError{Field: "config_id", Message: "bad"} }`},
+		{name: "dynamic helper accepted", snippet: `import services "github.com/Ambiguous-Interactive/lit-ledger/internal/services"` + "\n" + `func f(field string) { _ = &services.ValidationError{Field: apiValidationField(field), Message: "bad"} }`},
+		{name: "aliased services import rejected", snippet: `import svc "github.com/Ambiguous-Interactive/lit-ledger/internal/services"` + "\n" + `func f(field string) { _ = &svc.ValidationError{Field: "BookInstanceID", Message: "bad"} }`, wantViolation: true},
+		{name: "dot imported validation error rejected", snippet: `import . "github.com/Ambiguous-Interactive/lit-ledger/internal/services"` + "\n" + `func f(field string) { _ = &ValidationError{Field: "BookInstanceID", Message: "bad"} }`, wantViolation: true},
+		{name: "exported literal rejected", snippet: `import services "github.com/Ambiguous-Interactive/lit-ledger/internal/services"` + "\n" + `func f(field string) { _ = &services.ValidationError{Field: "Title", Message: "bad"} }`, wantViolation: true},
+		{name: "dynamic bypass rejected", snippet: `import services "github.com/Ambiguous-Interactive/lit-ledger/internal/services"` + "\n" + `func f(field string) { _ = &services.ValidationError{Field: field, Message: "bad"} }`, wantViolation: true},
+		{name: "invalid helper literal rejected", snippet: `import services "github.com/Ambiguous-Interactive/lit-ledger/internal/services"` + "\n" + `func f(field string) { _ = &services.ValidationError{Field: apiValidationField("Title"), Message: "bad"} }`, wantViolation: true},
+		{name: "unkeyed validation error rejected", snippet: `import services "github.com/Ambiguous-Interactive/lit-ledger/internal/services"` + "\n" + `func f(field string) { _ = &services.ValidationError{"Title", "bad", ""} }`, wantViolation: true},
 		{name: "unrelated field literal ignored", snippet: `_ = struct{ Field string }{Field: "Title"}`},
 	}
 	for _, tc := range tests {

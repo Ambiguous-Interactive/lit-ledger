@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 // TestTitleSearchUsesQuerynormContract is a source-level contract: every
@@ -71,7 +71,7 @@ func TestTitleSearchUsesQuerynormContract(t *testing.T) {
 // titleSearchQuerynormViolations returns one violation entry per
 // SearchByTitle method declaration in path that does not reference the
 // identifier "Variants" reachable through the file's import of
-// "github.com/wallstop/lit-ledger/internal/metadata/querynorm".
+// "github.com/Ambiguous-Interactive/lit-ledger/internal/metadata/querynorm".
 //
 // A method body that consists solely of a call to another Provider's
 // SearchByTitle (the wrapper/cache pattern) is exempt: the cascade
@@ -108,7 +108,7 @@ func TestTitleSearchUsesQuerynormContract(t *testing.T) {
 // would false-positive here, but no such helper exists in the
 // metadata package.
 func titleSearchQuerynormViolations(path string, fset *token.FileSet, file *ast.File) []string {
-	const querynormImport = "github.com/wallstop/lit-ledger/internal/metadata/querynorm"
+	const querynormImport = "github.com/Ambiguous-Interactive/lit-ledger/internal/metadata/querynorm"
 
 	names, dotImported, imported := testutil.ImportLocalNames(file, querynormImport)
 	httpNames, dotImportedHTTP, _ := testutil.ImportLocalNames(file, "net/http")
@@ -549,7 +549,7 @@ func (p *FakeProvider) SearchByTitle(ctx context.Context, title, author string) 
 			src: `package metadata
 import (
     "context"
-    "github.com/wallstop/lit-ledger/internal/metadata/querynorm"
+    "github.com/Ambiguous-Interactive/lit-ledger/internal/metadata/querynorm"
 )
 type FakeProvider struct{}
 func (p *FakeProvider) SearchByTitle(ctx context.Context, title, author string) ([]Candidate, string, error) {
@@ -564,7 +564,7 @@ func (p *FakeProvider) SearchByTitle(ctx context.Context, title, author string) 
 			src: `package metadata
 import (
     "context"
-    qn "github.com/wallstop/lit-ledger/internal/metadata/querynorm"
+    qn "github.com/Ambiguous-Interactive/lit-ledger/internal/metadata/querynorm"
 )
 type FakeProvider struct{}
 func (p *FakeProvider) SearchByTitle(ctx context.Context, title, author string) ([]Candidate, string, error) {
@@ -579,7 +579,7 @@ func (p *FakeProvider) SearchByTitle(ctx context.Context, title, author string) 
 			src: `package metadata
 import (
     "context"
-    . "github.com/wallstop/lit-ledger/internal/metadata/querynorm"
+    . "github.com/Ambiguous-Interactive/lit-ledger/internal/metadata/querynorm"
 )
 type FakeProvider struct{}
 func (p *FakeProvider) SearchByTitle(ctx context.Context, title, author string) ([]Candidate, string, error) {

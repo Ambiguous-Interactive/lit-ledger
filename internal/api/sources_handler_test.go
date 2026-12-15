@@ -13,10 +13,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/sources/connector"
 	"github.com/labstack/echo/v5"
-	"github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/models"
-	"github.com/wallstop/lit-ledger/internal/sources/connector"
 )
 
 func newSourcesTestRig(t *testing.T) (*echo.Echo, *db.SourceConfigRepository, *connector.Registry, *connector.Fake) {

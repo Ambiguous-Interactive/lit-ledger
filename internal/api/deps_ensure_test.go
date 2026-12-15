@@ -9,9 +9,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/api"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/deps"
 	"github.com/labstack/echo/v5"
-	"github.com/wallstop/lit-ledger/internal/api"
-	"github.com/wallstop/lit-ledger/internal/deps"
 )
 
 // fakeTriggerer implements api.EnsureTriggerer for the Ensure / Restart

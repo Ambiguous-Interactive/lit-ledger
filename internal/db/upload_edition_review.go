@@ -5,8 +5,8 @@ import (
 	"database/sql"
 	"errors"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/wallstop/lit-ledger/internal/models"
 )
 
 // ErrInvalidUploadReview means the choice does not identify one edition action.

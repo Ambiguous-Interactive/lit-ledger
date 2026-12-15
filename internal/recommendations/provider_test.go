@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/llm"
-	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/llm"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
 // TestLLMProviderMetadata exercises the pure-metadata surface of

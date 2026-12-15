@@ -11,8 +11,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/wallstop/lit-ledger/internal/db/dialect"
-	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db/dialect"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
 // sha256HexPattern matches a canonical lowercase-hex SHA-256 digest: exactly

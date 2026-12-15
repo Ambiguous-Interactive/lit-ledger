@@ -7,9 +7,9 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services"
 	"github.com/labstack/echo/v5"
-	"github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/services"
 )
 
 // invitationGoneMessage is the canonical HTTP 410 body for invitation

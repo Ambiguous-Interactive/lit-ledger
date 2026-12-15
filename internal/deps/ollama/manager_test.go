@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/deps"
-	"github.com/wallstop/lit-ledger/internal/deps/ollama"
-	"github.com/wallstop/lit-ledger/internal/supervisor"
-	"github.com/wallstop/lit-ledger/internal/supervisor/proto"
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/deps"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/deps/ollama"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/supervisor"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/supervisor/proto"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 // fakeConfig — same shape as the calibre test's fake.

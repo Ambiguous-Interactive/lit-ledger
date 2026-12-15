@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 func TestIdentityServiceDoesNotReauthenticateInsidePrincipalAwareMethods(t *testing.T) {

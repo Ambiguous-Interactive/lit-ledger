@@ -5,7 +5,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/wallstop/lit-ledger/internal/db/dialect"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db/dialect"
 )
 
 // TestMigrationIdentifiersWithinPostgresLimit is a class-prevention guard for

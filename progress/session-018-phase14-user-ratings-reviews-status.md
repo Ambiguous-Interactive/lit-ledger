@@ -130,7 +130,7 @@ The following Phase 14 items are NOT yet implemented (deferred to future session
 ## Verification
 
 - `go build ./...` — passes
-- `go test -tags fts5 github.com/wallstop/lit-ledger/internal/db/...` — all tests pass
+- `go test -tags fts5 github.com/Ambiguous-Interactive/lit-ledger/internal/db/...` — all tests pass
 - `npx tsc --noEmit` (from web/) — passes
 - `go vet ./...` — passes
 - `gofmt -l internal/` — clean

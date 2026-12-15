@@ -16,7 +16,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/observability"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/observability"
 )
 
 // TestCalibreSync_RunSyncCtxWrappingShape pins the kind/id pair the

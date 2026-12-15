@@ -12,10 +12,10 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/httpheader"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services"
 	"github.com/labstack/echo/v5"
-	"github.com/wallstop/lit-ledger/internal/httpheader"
-	"github.com/wallstop/lit-ledger/internal/models"
-	"github.com/wallstop/lit-ledger/internal/services"
 )
 
 type webhookPayload struct {

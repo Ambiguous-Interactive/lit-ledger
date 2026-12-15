@@ -20,7 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/wallstop/lit-ledger/internal/pathutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/pathutil"
 )
 
 // FSEntry describes a single filesystem entry (file, directory, or symlink)

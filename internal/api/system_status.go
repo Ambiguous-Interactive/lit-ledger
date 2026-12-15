@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/deps"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 	"github.com/labstack/echo/v5"
-	"github.com/wallstop/lit-ledger/internal/deps"
-	"github.com/wallstop/lit-ledger/internal/models"
 )
 
 // calibreLibraryLister is the minimal read surface SystemStatusHandler uses

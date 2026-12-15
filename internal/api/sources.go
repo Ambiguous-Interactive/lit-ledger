@@ -3,8 +3,8 @@ package api
 import (
 	"net/http"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/sources"
 	"github.com/labstack/echo/v5"
-	"github.com/wallstop/lit-ledger/internal/sources"
 )
 
 // SourcesHandler exposes the registered media sources registry.

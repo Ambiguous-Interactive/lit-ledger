@@ -32,9 +32,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services"
 	"github.com/labstack/echo/v5"
-	"github.com/wallstop/lit-ledger/internal/models"
-	"github.com/wallstop/lit-ledger/internal/services"
 )
 
 // enqueueRequest is the JSON body accepted by POST /api/enrichment/jobs and

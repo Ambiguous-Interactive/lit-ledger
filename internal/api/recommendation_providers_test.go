@@ -7,12 +7,12 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/api"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/recommendations"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services"
 	"github.com/labstack/echo/v5"
-	"github.com/wallstop/lit-ledger/internal/api"
-	"github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/models"
-	"github.com/wallstop/lit-ledger/internal/recommendations"
-	"github.com/wallstop/lit-ledger/internal/services"
 )
 
 // handlerFakeProvider is a minimal Provider used only by the handler

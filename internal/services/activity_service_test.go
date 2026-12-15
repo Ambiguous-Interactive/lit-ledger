@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/deps"
-	"github.com/wallstop/lit-ledger/internal/models"
-	"github.com/wallstop/lit-ledger/internal/services/eventbus"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/deps"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services/eventbus"
 )
 
 // fakeActivityEnrichRepo is a stub for activityEnrichmentRepo used by

@@ -3,7 +3,7 @@ package httpheader_test
 import (
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/httpheader"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/httpheader"
 )
 
 func TestMediaTypeEqual(t *testing.T) {

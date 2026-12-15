@@ -5,11 +5,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/sources"
+	ltapi "github.com/Ambiguous-Interactive/lit-ledger/internal/sources/librarything/api"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/models"
-	"github.com/wallstop/lit-ledger/internal/sources"
-	ltapi "github.com/wallstop/lit-ledger/internal/sources/librarything/api"
 )
 
 func TestDedupeWorkKeyUniqueViolationRecognizesPostgresSQLState(t *testing.T) {

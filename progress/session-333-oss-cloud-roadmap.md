@@ -19,16 +19,16 @@ The decisions are recorded in [ADR 0011](../docs/adr/0011-open-source-cloud-spli
 
 ## Measurements at `a11e04c`
 
-| Area              | Command or reading                                                                                                             | Result                                                                                                         |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
-| Protocol coverage | Count `.GET(`/`.POST(`/... registrations in `internal/api/router.go` against `^  /` paths in `docs/openapi.yaml`               | About 232 routes vs 38 documented paths (56 `operationId`s).                                                   |
-| Parity test       | Read `internal/api/openapi_route_parity_contract_test.go`                                                                      | Checks only that documented routes exist.                                                                      |
-| History           | `git rev-list --all` with pattern greps for AKIA, private-key headers, `ghp_`, `github_pat_`, `sk-`, `xox*-`, and `.env` files | 522 refs, 0 secrets.                                                                                           |
-| Large files       | Same history sweep                                                                                                             | `supervisor` (11.4 MB) is still tracked. A 14.9 MB `server` binary was removed in #20.                         |
-| Internal files    | `progress/`                                                                                                                    | 331 files, 2.2 MB.                                                                                             |
-| Database          | `cmd/server/main.go:120`                                                                                                       | `db.NewDB(cfg.DBPath, ...)` only, so the server always uses SQLite.                                            |
-| Storage           | `internal/storage`                                                                                                             | The S3 provider returns "not implemented".                                                                     |
-| Mobile            | `apps/mobile`                                                                                                                  | About 1,500 lines covering connect and sign-in only. No `eas.json`. Bundle id `com.wallstopstudios.litledger`. |
+| Area              | Command or reading                                                                                                             | Result                                                                                            |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
+| Protocol coverage | Count `.GET(`/`.POST(`/... registrations in `internal/api/router.go` against `^  /` paths in `docs/openapi.yaml`               | About 232 routes vs 38 documented paths (56 `operationId`s).                                      |
+| Parity test       | Read `internal/api/openapi_route_parity_contract_test.go`                                                                      | Checks only that documented routes exist.                                                         |
+| History           | `git rev-list --all` with pattern greps for AKIA, private-key headers, `ghp_`, `github_pat_`, `sk-`, `xox*-`, and `.env` files | 522 refs, 0 secrets.                                                                              |
+| Large files       | Same history sweep                                                                                                             | `supervisor` (11.4 MB) is still tracked. A 14.9 MB `server` binary was removed in #20.            |
+| Internal files    | `progress/`                                                                                                                    | 331 files, 2.2 MB.                                                                                |
+| Database          | `cmd/server/main.go:120`                                                                                                       | `db.NewDB(cfg.DBPath, ...)` only, so the server always uses SQLite.                               |
+| Storage           | `internal/storage`                                                                                                             | The S3 provider returns "not implemented".                                                        |
+| Mobile            | `apps/mobile`                                                                                                                  | About 1,500 lines covering connect and sign-in only. No `eas.json`. Bundle id `io.litledger.app`. |
 
 ## Research that informed the choices
 

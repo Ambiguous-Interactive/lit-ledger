@@ -6,7 +6,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/wallstop/lit-ledger/internal/db/dialect"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db/dialect"
 )
 
 // DBDialectSQLite selects the embedded SQLite database at DB_PATH.

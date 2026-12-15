@@ -37,9 +37,9 @@ import (
 	"path/filepath"
 	"time"
 
-	calibrepkg "github.com/wallstop/lit-ledger/internal/calibre"
-	"github.com/wallstop/lit-ledger/internal/models"
-	"github.com/wallstop/lit-ledger/internal/sources/connector"
+	calibrepkg "github.com/Ambiguous-Interactive/lit-ledger/internal/calibre"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/sources/connector"
 )
 
 // SourceID is the connector's identifier; must be present in

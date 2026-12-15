@@ -18,7 +18,7 @@ import (
 	"github.com/google/uuid"
 	_ "golang.org/x/image/webp"
 
-	"github.com/wallstop/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
 )
 
 const (

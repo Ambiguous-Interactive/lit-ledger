@@ -309,7 +309,7 @@ func TestUserAgentContainsVersion(t *testing.T) {
 	if !strings.Contains(sawUA, Version) {
 		t.Errorf("user-agent missing Version %q: %q", Version, sawUA)
 	}
-	if !strings.Contains(sawUA, "github.com/wallstop/lit-ledger") {
+	if !strings.Contains(sawUA, "github.com/Ambiguous-Interactive/lit-ledger") {
 		t.Errorf("user-agent missing repo url: %q", sawUA)
 	}
 }

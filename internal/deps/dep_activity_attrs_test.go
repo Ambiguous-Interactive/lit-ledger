@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/observability"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/observability"
 )
 
 // activityRecordingManager captures the ctx of every EnsureRunning and

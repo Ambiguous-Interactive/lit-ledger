@@ -6,7 +6,7 @@ import (
 	"math"
 	"strings"
 
-	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
 // CosineSimilarity computes the cosine similarity between two vectors.

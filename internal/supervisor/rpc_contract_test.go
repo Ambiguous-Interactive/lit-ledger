@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 // TestSupervisorRPCContract is the forever-enforcement layer for the
@@ -121,7 +121,7 @@ func TestSupervisorRPCContract(t *testing.T) {
 			t.Fatalf("parser.ParseFile(%q): %v", serverFile, err)
 		}
 
-		protoNames, _, imported := testutil.ImportLocalNames(serverAST, "github.com/wallstop/lit-ledger/internal/supervisor/proto")
+		protoNames, _, imported := testutil.ImportLocalNames(serverAST, "github.com/Ambiguous-Interactive/lit-ledger/internal/supervisor/proto")
 		if !imported {
 			t.Fatalf("server.go does not import the proto package; cannot validate dispatch")
 		}

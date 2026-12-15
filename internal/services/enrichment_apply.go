@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/wallstop/lit-ledger/internal/metadata"
-	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/metadata"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
 // ErrBelowConfidenceFloor is returned by [EnrichmentService.ApplyMergedToBook]

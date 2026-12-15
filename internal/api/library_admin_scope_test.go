@@ -12,11 +12,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/sources/connector"
 	"github.com/labstack/echo/v5"
-	"github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/models"
-	"github.com/wallstop/lit-ledger/internal/services"
-	"github.com/wallstop/lit-ledger/internal/sources/connector"
 )
 
 // instanceAdminTestPrincipal is the default principal injected by handler test

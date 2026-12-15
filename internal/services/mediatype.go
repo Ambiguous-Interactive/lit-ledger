@@ -10,8 +10,8 @@ package services
 import (
 	"strings"
 
-	"github.com/wallstop/lit-ledger/internal/models"
-	"github.com/wallstop/lit-ledger/internal/sources"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/sources"
 )
 
 // digitalFormatSet is the canonical set of format identifiers (lowercase,

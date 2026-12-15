@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 // TestEnqueueChecksGetActiveJobFirst is the AST-level contract that locks
@@ -52,7 +52,7 @@ func TestEnqueueChecksGetActiveJobFirst(t *testing.T) {
 	// alias-honoring story locked in per CLAUDE.md rule 19, and the
 	// helper's signature changes are the kind of thing we want
 	// surfaced here loudly rather than silently.
-	dbNames, _, _ := testutil.ImportLocalNames(node, "github.com/wallstop/lit-ledger/internal/db")
+	dbNames, _, _ := testutil.ImportLocalNames(node, "github.com/Ambiguous-Interactive/lit-ledger/internal/db")
 	if len(dbNames) == 0 {
 		t.Log("note: db package import not resolved; selector-shape assertion still applies")
 	}

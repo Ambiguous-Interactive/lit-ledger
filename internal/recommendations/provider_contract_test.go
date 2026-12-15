@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/llm"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/llm"
 )
 
 // TestProviderContract_AllRegistered iterates every Provider the engine

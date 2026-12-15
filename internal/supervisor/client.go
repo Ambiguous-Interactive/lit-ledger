@@ -27,7 +27,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/supervisor/proto"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/supervisor/proto"
 )
 
 // DefaultSocketPath is the canonical filesystem location of the supervisor

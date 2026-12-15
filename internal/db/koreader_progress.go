@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
 // ErrKOReaderDocumentNotFound reports a missing or ambiguous published copy.

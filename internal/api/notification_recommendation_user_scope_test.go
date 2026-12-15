@@ -6,9 +6,9 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 	"github.com/labstack/echo/v5"
-	"github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/models"
 )
 
 // TestNotificationReadStateIsUserScoped proves the Phase 5 per-user notification

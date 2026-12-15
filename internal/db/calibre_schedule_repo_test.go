@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
 // seedScheduleTestLibrary inserts a library row for schedule repo fixtures.

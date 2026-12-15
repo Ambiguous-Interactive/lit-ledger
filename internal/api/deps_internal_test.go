@@ -3,7 +3,7 @@ package api
 import (
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/deps"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/deps"
 )
 
 // TestRemediationForHealth_FiresOnReportedAutoEvenIfDefaultExternal pins

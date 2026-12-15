@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/services/eventbus"
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services/eventbus"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 // TestEveryKnownTopicHasProductionPublisher walks every Go file under
@@ -53,7 +53,7 @@ func TestEveryKnownTopicHasProductionPublisher(t *testing.T) {
 
 	fset := token.NewFileSet()
 	const (
-		eventbusPath = "github.com/wallstop/lit-ledger/internal/services/eventbus"
+		eventbusPath = "github.com/Ambiguous-Interactive/lit-ledger/internal/services/eventbus"
 	)
 
 	// topicConstByIdent maps the package-local identifier of every

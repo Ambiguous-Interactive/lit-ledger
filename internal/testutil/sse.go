@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/httpheader"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/httpheader"
 )
 
 // OpenSSEStream issues req with client, asserts that the response is an SSE

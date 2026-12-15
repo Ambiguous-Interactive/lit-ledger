@@ -4,9 +4,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/calibre"
-	"github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/services"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/calibre"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services"
 )
 
 // These tests pin the idempotency contract that keeps migration 021 from

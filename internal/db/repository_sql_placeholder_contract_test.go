@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/db/dialect"
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db/dialect"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 // TestRepositorySQLCallPlaceholdersGoThroughDialectRewriter prevents a
@@ -189,7 +189,7 @@ func f(database *DB) string {
 		{
 			name: "do update dialect parameter target allowed",
 			src: `package db
-import "github.com/wallstop/lit-ledger/internal/db/dialect"
+import "github.com/Ambiguous-Interactive/lit-ledger/internal/db/dialect"
 func f(d dialect.Dialect) string {
 	return d.OnConflictDoUpdate(" (id)", "id = excluded.id")
 }`,
@@ -197,7 +197,7 @@ func f(d dialect.Dialect) string {
 		{
 			name: "do update aliased dialect parameter target allowed",
 			src: `package db
-import dbdialect "github.com/wallstop/lit-ledger/internal/db/dialect"
+import dbdialect "github.com/Ambiguous-Interactive/lit-ledger/internal/db/dialect"
 func f(d dbdialect.Dialect) string {
 	return d.OnConflictDoUpdate(" (id)", "id = excluded.id")
 }`,
@@ -256,7 +256,7 @@ func f(fake fakeRepository) string {
 		{
 			name: "do update shadowed d receiver rejected",
 			src: `package db
-import "github.com/wallstop/lit-ledger/internal/db/dialect"
+import "github.com/Ambiguous-Interactive/lit-ledger/internal/db/dialect"
 type fakeDialect struct{}
 func f(d dialect.Dialect) string {
 	{
@@ -269,7 +269,7 @@ func f(d dialect.Dialect) string {
 		{
 			name: "do update func literal shadowed d receiver rejected",
 			src: `package db
-import "github.com/wallstop/lit-ledger/internal/db/dialect"
+import "github.com/Ambiguous-Interactive/lit-ledger/internal/db/dialect"
 type fakeDialect struct{}
 func f(d dialect.Dialect) string {
 	return func(d fakeDialect) string {
@@ -2234,7 +2234,7 @@ func repositorySQLDialectPackageNames(fileAST *ast.File) map[string]struct{} {
 	}
 	for _, importSpec := range fileAST.Imports {
 		path, err := strconv.Unquote(importSpec.Path.Value)
-		if err != nil || path != "github.com/wallstop/lit-ledger/internal/db/dialect" {
+		if err != nil || path != "github.com/Ambiguous-Interactive/lit-ledger/internal/db/dialect" {
 			continue
 		}
 		if importSpec.Name == nil {
@@ -2719,7 +2719,7 @@ func f(database *DB) string {
 		{
 			name: "dialect parameter helper allowed",
 			src: `package db
-import "github.com/wallstop/lit-ledger/internal/db/dialect"
+import "github.com/Ambiguous-Interactive/lit-ledger/internal/db/dialect"
 func f(d dialect.Dialect) string {
 	return ` + "`" + `INSERT INTO t (id) VALUES (?)` + "`" + ` + d.OnConflictDoUpdate(" (id)", "id = excluded.id")
 }`,

@@ -2,7 +2,7 @@
 
 ## Problem
 
-Baseline CI run [26410873805](https://github.com/wallstop/lit-ledger/actions/runs/26410873805):
+Baseline CI run [26410873805](https://github.com/Ambiguous-Interactive/lit-ledger/actions/runs/26410873805):
 
 | Job leg                | Wall time |
 | ---------------------- | --------- |

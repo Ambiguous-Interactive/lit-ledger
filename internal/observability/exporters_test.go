@@ -16,7 +16,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	oteltrace "go.opentelemetry.io/otel/trace"
 
-	"github.com/wallstop/lit-ledger/internal/observability/ringbuf"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/observability/ringbuf"
 )
 
 func TestRingSpanExporter_Export(t *testing.T) {

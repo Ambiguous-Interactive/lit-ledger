@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/config"
-	"github.com/wallstop/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/config"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
 )
 
 // TestAdminReattributeSource_FlipsManualToLibraryThing exercises the

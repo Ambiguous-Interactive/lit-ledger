@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	dbpkg "github.com/wallstop/lit-ledger/internal/db"
+	dbpkg "github.com/Ambiguous-Interactive/lit-ledger/internal/db"
 )
 
 const calibreSchema = `

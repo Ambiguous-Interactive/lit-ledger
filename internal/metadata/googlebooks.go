@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/metadata/querynorm"
-	"github.com/wallstop/lit-ledger/internal/observability"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/metadata/querynorm"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/observability"
 )
 
 const googleBooksBaseURL = "https://www.googleapis.com/books/v1/volumes"

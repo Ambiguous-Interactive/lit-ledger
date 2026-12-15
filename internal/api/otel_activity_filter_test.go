@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/api"
-	"github.com/wallstop/lit-ledger/internal/observability"
-	"github.com/wallstop/lit-ledger/internal/observability/ringbuf"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/api"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/observability"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/observability/ringbuf"
 )
 
 // TestLogs_FiltersByActivity seeds the ring with three log records (one

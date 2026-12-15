@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/metadata/querynorm"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/metadata/querynorm"
 )
 
 // TestReasonValuesMirrorQuerynormLabels enforces P1-9: every label

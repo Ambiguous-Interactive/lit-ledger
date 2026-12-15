@@ -14,12 +14,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/wallstop/lit-ledger/internal/calibre"
-	"github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/models"
-	"github.com/wallstop/lit-ledger/internal/services/eventbus"
-	"github.com/wallstop/lit-ledger/internal/sources"
-	ltapi "github.com/wallstop/lit-ledger/internal/sources/librarything/api"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/calibre"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services/eventbus"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/sources"
+	ltapi "github.com/Ambiguous-Interactive/lit-ledger/internal/sources/librarything/api"
 )
 
 // calibreNormalizePubDate is an alias for calibre.NormalizePubDate so the

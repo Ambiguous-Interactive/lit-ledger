@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/wallstop/lit-ledger/internal/models"
 )
 
 // ErrUploadNotPublishable means an upload needs a clean scan and a valid choice.

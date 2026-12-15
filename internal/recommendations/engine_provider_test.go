@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/llm"
-	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/llm"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
 // fakeProvider is an in-memory Provider used by the Engine fan-out tests.

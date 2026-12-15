@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 // TestNoProductionImportsTestutil is a source-level contract: the
@@ -44,7 +44,7 @@ func TestNoProductionImportsTestutil(t *testing.T) {
 	}
 	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", ".."))
 
-	const bannedImport = "github.com/wallstop/lit-ledger/internal/testutil"
+	const bannedImport = "github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 
 	files := testutil.WalkGoSourceFiles(t, []string{repoRoot}, testutil.WalkOptions{})
 

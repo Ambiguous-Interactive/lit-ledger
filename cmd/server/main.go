@@ -22,17 +22,17 @@ import (
 	"github.com/labstack/echo/v5"
 	"github.com/labstack/echo/v5/middleware"
 
-	litledger "github.com/wallstop/lit-ledger"
-	"github.com/wallstop/lit-ledger/internal/api"
-	"github.com/wallstop/lit-ledger/internal/backup"
-	"github.com/wallstop/lit-ledger/internal/calibre"
-	"github.com/wallstop/lit-ledger/internal/config"
-	"github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/observability"
-	"github.com/wallstop/lit-ledger/internal/observability/ringbuf"
-	"github.com/wallstop/lit-ledger/internal/oidcurl"
-	"github.com/wallstop/lit-ledger/internal/services"
-	"github.com/wallstop/lit-ledger/internal/services/eventbus"
+	litledger "github.com/Ambiguous-Interactive/lit-ledger"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/api"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/backup"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/calibre"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/config"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/observability"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/observability/ringbuf"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/oidcurl"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services/eventbus"
 )
 
 const defaultBodyLimitBytes = 1 * 1024 * 1024 // 1 MiB

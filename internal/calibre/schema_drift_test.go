@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	dbpkg "github.com/wallstop/lit-ledger/internal/db"
+	dbpkg "github.com/Ambiguous-Interactive/lit-ledger/internal/db"
 )
 
 // openCanonicalDB creates a temp sqlite file, runs the canonical Calibre

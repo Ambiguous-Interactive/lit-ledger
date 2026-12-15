@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/pathutil"
-	"github.com/wallstop/lit-ledger/internal/storage"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/pathutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/storage"
 )
 
 // isolateDataEnv points DATA_DIR and DB_PATH at throwaway directories. DB_PATH

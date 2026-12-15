@@ -12,12 +12,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/metadata/querynorm"
-	"github.com/wallstop/lit-ledger/internal/observability"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/metadata/querynorm"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/observability"
 )
 
 const (
-	openLibraryUserAgent = "lit-ledger/1.0 (https://github.com/wallstop/lit-ledger)"
+	openLibraryUserAgent = "lit-ledger/1.0 (https://github.com/Ambiguous-Interactive/lit-ledger)"
 	openLibraryBaseURL   = "https://openlibrary.org"
 	openLibraryCoverURL  = "https://covers.openlibrary.org/b/isbn/%s-L.jpg"
 )

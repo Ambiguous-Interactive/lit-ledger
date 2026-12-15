@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
 // createTestBookInstanceForLoan creates a book -> edition -> instance chain for testing loans.

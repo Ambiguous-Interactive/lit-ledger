@@ -1,7 +1,7 @@
 package metadata
 
 import (
-	"github.com/wallstop/lit-ledger/internal/metadata/querynorm"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/metadata/querynorm"
 )
 
 // MaxCandidates caps the number of ranked candidates a title-search

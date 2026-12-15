@@ -14,7 +14,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 	"golang.org/x/text/width"
 
-	"github.com/wallstop/lit-ledger/internal/metadata/querynorm"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/metadata/querynorm"
 )
 
 const comicIssueFractionGlyph = `[¼½¾⅐-⅞↉]`

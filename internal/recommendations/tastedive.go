@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/observability"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/observability"
 )
 
 const tasteDiveBaseURL = "https://tastedive.com/api/similar"

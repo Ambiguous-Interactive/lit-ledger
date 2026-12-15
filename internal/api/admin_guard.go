@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/config"
 	"github.com/labstack/echo/v5"
-	"github.com/wallstop/lit-ledger/internal/config"
 )
 
 const adminTokenHeader = "X-Admin-Token"

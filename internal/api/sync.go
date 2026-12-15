@@ -9,10 +9,10 @@ import (
 	gosync "sync"
 	"time"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services"
+	ebooksync "github.com/Ambiguous-Interactive/lit-ledger/internal/sync"
 	"github.com/labstack/echo/v5"
-	"github.com/wallstop/lit-ledger/internal/models"
-	"github.com/wallstop/lit-ledger/internal/services"
-	ebooksync "github.com/wallstop/lit-ledger/internal/sync"
 )
 
 type createSyncConfigRequest struct {

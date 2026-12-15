@@ -11,13 +11,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 // eventbusImportPath is the canonical import path for the in-process
 // event bus. A service struct can only publish if it depends on this
 // package via a struct field of type *eventbus.Bus / eventbus.Bus.
-const eventbusImportPath = "github.com/wallstop/lit-ledger/internal/services/eventbus"
+const eventbusImportPath = "github.com/Ambiguous-Interactive/lit-ledger/internal/services/eventbus"
 
 // mutatingMethodPrefixes marks CRUD-ish mutating entry points. HasPrefix
 // lets `CreateConfig`, `UpdateLibrary`, `DeleteHistory`, etc. all match
@@ -745,42 +745,42 @@ func TestStructHasBusFieldDetection(t *testing.T) {
 		{
 			name: "direct named pointer field",
 			source: `package x
-import "github.com/wallstop/lit-ledger/internal/services/eventbus"
+import "github.com/Ambiguous-Interactive/lit-ledger/internal/services/eventbus"
 type S struct { bus *eventbus.Bus }`,
 			want: true,
 		},
 		{
 			name: "direct named value field",
 			source: `package x
-import "github.com/wallstop/lit-ledger/internal/services/eventbus"
+import "github.com/Ambiguous-Interactive/lit-ledger/internal/services/eventbus"
 type S struct { bus eventbus.Bus }`,
 			want: true,
 		},
 		{
 			name: "embedded pointer field",
 			source: `package x
-import "github.com/wallstop/lit-ledger/internal/services/eventbus"
+import "github.com/Ambiguous-Interactive/lit-ledger/internal/services/eventbus"
 type S struct { *eventbus.Bus }`,
 			want: true,
 		},
 		{
 			name: "aliased import field",
 			source: `package x
-import eb "github.com/wallstop/lit-ledger/internal/services/eventbus"
+import eb "github.com/Ambiguous-Interactive/lit-ledger/internal/services/eventbus"
 type S struct { bus *eb.Bus }`,
 			want: true,
 		},
 		{
 			name: "dot-imported bare Bus field",
 			source: `package x
-import . "github.com/wallstop/lit-ledger/internal/services/eventbus"
+import . "github.com/Ambiguous-Interactive/lit-ledger/internal/services/eventbus"
 type S struct { bus *Bus }`,
 			want: true,
 		},
 		{
 			name: "non-bus field",
 			source: `package x
-import "github.com/wallstop/lit-ledger/internal/services/eventbus"
+import "github.com/Ambiguous-Interactive/lit-ledger/internal/services/eventbus"
 var _ = eventbus.Bus{}
 type S struct { name string }`,
 			want: false,

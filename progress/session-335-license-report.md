@@ -22,7 +22,7 @@ Result: **pass**, 0 violations, 0 stale exceptions, 0 policy errors.
 
 ### go
 
-Targets: linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64, windows/arm64. First-party, skipped: github.com/wallstop/lit-ledger.
+Targets: linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64, windows/arm64. First-party, skipped: github.com/Ambiguous-Interactive/lit-ledger.
 
 - **Apache-2.0** (19): github.com/containerd/errdefs, github.com/containerd/errdefs/pkg, github.com/distribution/reference, github.com/docker/go-connections, github.com/docker/go-units, github.com/go-logr/logr, github.com/go-logr/stdr, github.com/jonboulle/clockwork, github.com/moby/docker-image-spec/specs-go/v1, github.com/moby/moby/api, github.com/moby/moby/client, github.com/opencontainers/go-digest, github.com/opencontainers/image-spec/specs-go, go.opentelemetry.io/auto/sdk, go.opentelemetry.io/proto/otlp, go.opentelemetry.io/proto/slim/otlp, google.golang.org/genproto/googleapis/api/httpbody, google.golang.org/genproto/googleapis/rpc/status, google.golang.org/grpc
 - **BSD-3-Clause** (17): github.com/fsnotify/fsnotify, github.com/google/uuid, github.com/grpc-ecosystem/grpc-gateway/v2, github.com/remyoudompheng/bigfft, golang.org/x/crypto/hkdf, golang.org/x/image, golang.org/x/net, golang.org/x/sync, golang.org/x/sys, golang.org/x/sys/unix, golang.org/x/text, golang.org/x/time/rate, google.golang.org/protobuf, modernc.org/libc, modernc.org/mathutil, modernc.org/memory, modernc.org/sqlite

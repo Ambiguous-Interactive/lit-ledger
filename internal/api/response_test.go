@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services"
 	"github.com/labstack/echo/v5"
-	"github.com/wallstop/lit-ledger/internal/services"
 )
 
 // TestClampSlice isolates the ListMetadata invariant helper so the

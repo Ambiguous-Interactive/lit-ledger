@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/db/dialect"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db/dialect"
 )
 
 // openSQLiteHandlesForDialectTest opens a real on-disk SQLite writer +

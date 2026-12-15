@@ -9,8 +9,8 @@ import (
 	"sort"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/db/dialect"
-	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db/dialect"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
 // SourceConfigRepository provides CRUD access to the source_configs and

@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
-const identityModelsImportPath = "github.com/wallstop/lit-ledger/internal/models"
+const identityModelsImportPath = "github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 
 // TestIdentityServiceOutputsDoNotExposeVerifierModels enforces rule 35 across
 // the ENTIRE services package, not just auth_service.go: no exported,
@@ -185,14 +185,14 @@ func TestVerifierOutputDetector(t *testing.T) {
 		{
 			name: "exported struct field typed models.Session IS flagged",
 			src: `package services
-import "github.com/wallstop/lit-ledger/internal/models"
+import "github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 type Out struct{ S models.Session }`,
 			want: 1,
 		},
 		{
 			name: "exported struct field typed *models.Invitation IS flagged",
 			src: `package services
-import "github.com/wallstop/lit-ledger/internal/models"
+import "github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 type Out struct{ I *models.Invitation }`,
 			want: 1,
 		},
@@ -205,7 +205,7 @@ type Out struct{ TokenHash string }`,
 		{
 			name: "exported method returning *models.Session on a non-IdentityService receiver IS flagged",
 			src: `package services
-import "github.com/wallstop/lit-ledger/internal/models"
+import "github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 type SessionService struct{}
 func (s *SessionService) Latest() *models.Session { return nil }`,
 			want: 1,
@@ -213,21 +213,21 @@ func (s *SessionService) Latest() *models.Session { return nil }`,
 		{
 			name: "exported free function returning []models.Invitation IS flagged",
 			src: `package services
-import "github.com/wallstop/lit-ledger/internal/models"
+import "github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 func FetchInvitations() []models.Invitation { return nil }`,
 			want: 1,
 		},
 		{
 			name: "aliased models import is still resolved",
 			src: `package services
-import m "github.com/wallstop/lit-ledger/internal/models"
+import m "github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 type Out struct{ S m.Session }`,
 			want: 1,
 		},
 		{
 			name: "unexported type with models.Session field is NOT flagged",
 			src: `package services
-import "github.com/wallstop/lit-ledger/internal/models"
+import "github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 type out struct{ S models.Session }`,
 			want: 0,
 		},
@@ -235,7 +235,7 @@ type out struct{ S models.Session }`,
 			// A verifier model passed as a parameter is outside the return-value contract.
 			name: "exported method taking *models.Session as a param is NOT flagged",
 			src: `package services
-import "github.com/wallstop/lit-ledger/internal/models"
+import "github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 type IdentityService struct{}
 func (s *IdentityService) Principal(session *models.Session) error { return nil }`,
 			want: 0,
@@ -243,7 +243,7 @@ func (s *IdentityService) Principal(session *models.Session) error { return nil 
 		{
 			name: "unexported function returning *models.Session is NOT flagged",
 			src: `package services
-import "github.com/wallstop/lit-ledger/internal/models"
+import "github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 func loadSession() *models.Session { return nil }`,
 			want: 0,
 		},

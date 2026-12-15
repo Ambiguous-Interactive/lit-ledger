@@ -3,7 +3,7 @@ package api
 import (
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/services"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services"
 )
 
 // Test-only re-exports of unexported config value validators so the external

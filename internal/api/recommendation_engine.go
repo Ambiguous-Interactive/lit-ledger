@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/recommendations"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services"
 	"github.com/labstack/echo/v5"
-	"github.com/wallstop/lit-ledger/internal/recommendations"
-	"github.com/wallstop/lit-ledger/internal/services"
 )
 
 // RecommendationEngineHandler handles HTTP requests for the multi-source recommendation engine.

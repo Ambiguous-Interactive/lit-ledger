@@ -4,7 +4,7 @@ import (
 	"io"
 	"log/slog"
 
-	"github.com/wallstop/lit-ledger/internal/services/eventbus"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services/eventbus"
 )
 
 // discardLogger returns a no-op slog.Logger used as the default for

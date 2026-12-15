@@ -1,7 +1,7 @@
 package db
 
 import (
-	"github.com/wallstop/lit-ledger/internal/db/dialect"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db/dialect"
 )
 
 func pushEnabledPreferencePredicate(d dialect.Dialect, preferenceAlias string) string {

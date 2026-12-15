@@ -3,7 +3,7 @@ package db
 import (
 	"fmt"
 
-	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
 func notificationDeliveryAudiencePredicate(userAlias string, libraryID *int64) (string, []any, error) {

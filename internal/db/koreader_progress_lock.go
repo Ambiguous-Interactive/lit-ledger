@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/db/dialect"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db/dialect"
 )
 
 // A PostgreSQL rate-count predicate spans all of a reader's assets. Acquire

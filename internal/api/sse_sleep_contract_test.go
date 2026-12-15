@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 // TestStreamTestsDoNotSleepForReadiness is a source-level contract for stream
@@ -57,7 +57,7 @@ func TestStreamTestsDoNotSleepForReadiness(t *testing.T) {
 				if !timeImported {
 					continue
 				}
-				testutilNames, testutilDotImported, testutilImported := testutil.ImportLocalNames(file, "github.com/wallstop/lit-ledger/internal/testutil")
+				testutilNames, testutilDotImported, testutilImported := testutil.ImportLocalNames(file, "github.com/Ambiguous-Interactive/lit-ledger/internal/testutil")
 				scanWholeFile := strings.Contains(strings.ToLower(filepath.Base(path)), "stream")
 				for _, decl := range file.Decls {
 					fn, ok := decl.(*ast.FuncDecl)

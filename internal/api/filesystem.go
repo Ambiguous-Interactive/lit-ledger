@@ -11,8 +11,8 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services"
 	"github.com/labstack/echo/v5"
-	"github.com/wallstop/lit-ledger/internal/services"
 )
 
 // FilesystemHandler exposes the filesystem browser service as HTTP endpoints.

@@ -73,16 +73,16 @@ linters:
         # Project wrappers around io.Closer. These types implement
         # Close() error and the same idiomatic-discard policy applies on
         # the read/cleanup side as for the underlying *sql.DB / *os.File.
-        - (*github.com/wallstop/lit-ledger/internal/db.DB).Close
-        - (*github.com/wallstop/lit-ledger/internal/calibre.Reader).Close
-        - (*github.com/wallstop/lit-ledger/internal/calibre.Writer).Close
+        - (*github.com/Ambiguous-Interactive/lit-ledger/internal/db.DB).Close
+        - (*github.com/Ambiguous-Interactive/lit-ledger/internal/calibre.Reader).Close
+        - (*github.com/Ambiguous-Interactive/lit-ledger/internal/calibre.Writer).Close
         # Internal calibreReader interface in services pkg wraps a
         # *calibre.Reader for test injection; same read-side discard.
-        - (github.com/wallstop/lit-ledger/internal/services.calibreReader).Close
+        - (github.com/Ambiguous-Interactive/lit-ledger/internal/services.calibreReader).Close
         # SourceSchedulerService.Stop() returns the scheduler shutdown
         # error which is also logged internally; defer-Stop in tests is
         # cleanup with no recovery action.
-        - (*github.com/wallstop/lit-ledger/internal/services.SourceSchedulerService).Stop
+        - (*github.com/Ambiguous-Interactive/lit-ledger/internal/services.SourceSchedulerService).Stop
   exclusions:
     rules:
       # gosec rules for filesystem permissions and file inclusion are

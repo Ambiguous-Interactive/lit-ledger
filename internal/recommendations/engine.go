@@ -9,8 +9,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
 // Source identifies a built-in recommendation source. The Source enum

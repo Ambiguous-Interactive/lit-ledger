@@ -5,7 +5,7 @@ Procedural skills are in the [skills/](./skills/) directory.
 ## Repository Overview
 
 **Project**: `lit-ledger`
-**Repository**: <https://github.com/wallstop/lit-ledger>
+**Repository**: <https://github.com/Ambiguous-Interactive/lit-ledger>
 **Languages**: Go, Python, Shell, SQL, Markdown
 **License**: MIT-0
 

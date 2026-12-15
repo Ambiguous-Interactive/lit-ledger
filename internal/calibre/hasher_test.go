@@ -15,7 +15,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 var hashFormat = regexp.MustCompile(`^[0-9a-f]{64}$`)

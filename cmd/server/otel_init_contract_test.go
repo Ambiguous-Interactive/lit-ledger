@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 // TestOTELInitOrderingContract enforces the boot-time invariants for
@@ -59,8 +59,8 @@ func TestOTELInitOrderingContract(t *testing.T) {
 	}
 
 	const (
-		observabilityPath  = "github.com/wallstop/lit-ledger/internal/observability"
-		apiPath            = "github.com/wallstop/lit-ledger/internal/api"
+		observabilityPath  = "github.com/Ambiguous-Interactive/lit-ledger/internal/observability"
+		apiPath            = "github.com/Ambiguous-Interactive/lit-ledger/internal/api"
 		echoMiddlewarePath = "github.com/labstack/echo/v5/middleware"
 		stdlibSlogPath     = "log/slog"
 	)

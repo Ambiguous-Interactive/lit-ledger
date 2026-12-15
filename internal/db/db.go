@@ -29,7 +29,7 @@ import (
 	// leave the Error type unreachable.
 	sqlite "modernc.org/sqlite"
 
-	"github.com/wallstop/lit-ledger/internal/db/dialect"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db/dialect"
 )
 
 // sqliteConstraintUniqueCode is the SQLite extended result code for a UNIQUE

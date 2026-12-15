@@ -13,10 +13,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/netutil"
-	"github.com/wallstop/lit-ledger/internal/oidcurl"
-	"github.com/wallstop/lit-ledger/internal/pathutil"
-	"github.com/wallstop/lit-ledger/internal/storage"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/netutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/oidcurl"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/pathutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/storage"
 )
 
 type writableProbe interface {

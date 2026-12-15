@@ -158,7 +158,7 @@ EOF
 seed_defaults() {
   local stub_dir="$1"
   printf '0' >"$stub_dir/repo_view_rc"
-  printf 'wallstop/lit-ledger\n' >"$stub_dir/repo_view"
+  printf 'Ambiguous-Interactive/lit-ledger\n' >"$stub_dir/repo_view"
   printf '[]' >"$stub_dir/rulesets_list"
   printf '[]' >"$stub_dir/rulesets_repo_list"
   printf '0' >"$stub_dir/protection_rc"
@@ -219,7 +219,7 @@ test_auto_detect_happy_path() {
 
   local result="fail"
   if [ "$LAST_RC" -eq 0 ] \
-    && grep -Fq "target repo:    wallstop/lit-ledger" "$out_file"; then
+    && grep -Fq "target repo:    Ambiguous-Interactive/lit-ledger" "$out_file"; then
     result="pass"
   else
     echo "DEBUG(auto-detect happy): rc=$LAST_RC out:"
@@ -913,7 +913,7 @@ test_updates_existing_ruleset_via_put() {
   local result="fail"
 	  if [ "$LAST_RC" -eq 0 ] \
 	    && grep -Fq "updating existing ruleset id=42" "$out_file" \
-	    && grep -Fxq "PUT repos/wallstop/lit-ledger/rulesets/42" "$stub_dir/calls" \
+	    && grep -Fxq "PUT repos/Ambiguous-Interactive/lit-ledger/rulesets/42" "$stub_dir/calls" \
 	    && ! grep -Eq '^POST ' "$stub_dir/calls"; then
     result="pass"
   else
@@ -971,7 +971,7 @@ test_inherited_same_name_ruleset_does_not_block_create() {
   local result="fail"
   if [ "$LAST_RC" -eq 0 ] \
     && grep -Fq "no existing ruleset named 'main-required-checks'; creating" "$out_file" \
-    && grep -Fxq "POST repos/wallstop/lit-ledger/rulesets" "$stub_dir/calls"; then
+    && grep -Fxq "POST repos/Ambiguous-Interactive/lit-ledger/rulesets" "$stub_dir/calls"; then
     result="pass"
   else
     echo "DEBUG(inherited same-name create): rc=$LAST_RC out:"
@@ -1000,7 +1000,7 @@ test_inherited_same_name_ruleset_does_not_block_repo_update() {
   local result="fail"
   if [ "$LAST_RC" -eq 0 ] \
     && grep -Fq "updating existing ruleset id=42" "$out_file" \
-    && grep -Fxq "PUT repos/wallstop/lit-ledger/rulesets/42" "$stub_dir/calls" \
+    && grep -Fxq "PUT repos/Ambiguous-Interactive/lit-ledger/rulesets/42" "$stub_dir/calls" \
     && ! grep -Fq "found 2 existing rulesets named" "$out_file"; then
     result="pass"
   else
@@ -1053,7 +1053,7 @@ JSON
   local result="fail"
   if [ "$LAST_RC" -ne 0 ] \
     && grep -Fq "ruleset 88: CI Success (duplicate; managed ruleset already requires it)" "$out_file" \
-    && grep -Fxq "POST repos/wallstop/lit-ledger/rulesets" "$stub_dir/calls"; then
+    && grep -Fxq "POST repos/Ambiguous-Interactive/lit-ledger/rulesets" "$stub_dir/calls"; then
     result="pass"
   else
     echo "DEBUG(same-name inherited required check): rc=$LAST_RC out:"

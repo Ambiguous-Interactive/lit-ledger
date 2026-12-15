@@ -14,8 +14,8 @@ import (
 	"strings"
 	"sync"
 
-	dbpkg "github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/models"
+	dbpkg "github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
 // MegaBackupResult holds the outcome of a mega library backup run.

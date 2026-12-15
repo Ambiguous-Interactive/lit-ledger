@@ -143,8 +143,8 @@ Route registration updated in `router.go` (signature now accepts `*config.Config
 ## Test Results
 
 ```
-ok  github.com/wallstop/lit-ledger/internal/backup    0.035s
-ok  github.com/wallstop/lit-ledger/internal/db         0.568s
+ok  github.com/Ambiguous-Interactive/lit-ledger/internal/backup    0.035s
+ok  github.com/Ambiguous-Interactive/lit-ledger/internal/db         0.568s
 ```
 
 All Go tests pass with `-tags fts5`. TypeScript type checking passes. Vite build passes.

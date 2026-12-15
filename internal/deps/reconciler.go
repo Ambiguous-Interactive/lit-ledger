@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/observability"
-	"github.com/wallstop/lit-ledger/internal/services/eventbus"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/observability"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/services/eventbus"
 )
 
 // activityKind is the activity-correlation `kind` value attached to

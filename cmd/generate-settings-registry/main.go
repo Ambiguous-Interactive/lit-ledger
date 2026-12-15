@@ -29,7 +29,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/wallstop/lit-ledger/internal/settings"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/settings"
 )
 
 // normalizeLineEndings collapses CRLF/CR to LF so the -check byte-equality

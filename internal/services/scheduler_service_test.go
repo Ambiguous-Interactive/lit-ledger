@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
 // fakeScheduleRepo is an in-memory scheduleRepo used by scheduler tests. It

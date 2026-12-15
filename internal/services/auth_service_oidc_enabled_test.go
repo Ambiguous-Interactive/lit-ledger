@@ -3,7 +3,7 @@ package services
 import (
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
 )
 
 func TestIdentityServiceOIDCEnabled(t *testing.T) {

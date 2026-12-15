@@ -35,7 +35,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/observability"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/observability"
 )
 
 // Version is embedded in the User-Agent on every outbound request so
@@ -129,7 +129,7 @@ func NewClient(apiKey string, opts ...ClientOption) *Client {
 		// scripts/lint-provider-tagged-clients.sh.
 		httpClient: observability.NewProviderClientWithTimeout("library_thing", nil, DefaultTimeout),
 		apiKey:     apiKey,
-		userAgent:  fmt.Sprintf("lit-ledger/%s (+https://github.com/wallstop/lit-ledger)", Version),
+		userAgent:  fmt.Sprintf("lit-ledger/%s (+https://github.com/Ambiguous-Interactive/lit-ledger)", Version),
 		restBase:   DefaultRestBase,
 		rssBase:    DefaultRssBase,
 	}

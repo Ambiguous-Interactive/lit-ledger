@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/notifications"
 	"github.com/labstack/echo/v5"
-	"github.com/wallstop/lit-ledger/internal/notifications"
 )
 
 func TestMaskDeviceToken(t *testing.T) {

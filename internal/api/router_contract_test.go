@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 func TestImportRoutesAreRegistered(t *testing.T) {
@@ -110,7 +110,7 @@ func TestRegisterRoutesCommonOptionsThreadLogger(t *testing.T) {
 	if registerRoutes == nil || registerRoutes.Body == nil {
 		t.Fatal("RegisterRoutes function must exist")
 	}
-	servicesNames, _, servicesImported := testutil.ImportLocalNames(file, "github.com/wallstop/lit-ledger/internal/services")
+	servicesNames, _, servicesImported := testutil.ImportLocalNames(file, "github.com/Ambiguous-Interactive/lit-ledger/internal/services")
 	if !servicesImported {
 		t.Fatal("router.go must import internal/services")
 	}

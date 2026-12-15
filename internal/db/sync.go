@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
 // syncEventSelectColumns is the single source of truth for the ebook_sync_events

@@ -1,4 +1,4 @@
-module github.com/wallstop/lit-ledger
+module github.com/Ambiguous-Interactive/lit-ledger
 
 go 1.27.0
 

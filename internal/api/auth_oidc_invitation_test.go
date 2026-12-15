@@ -18,10 +18,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/config"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/wallstop/lit-ledger/internal/config"
-	"github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/models"
 )
 
 const testInvitationOIDCClient = "lit-ledger-test"

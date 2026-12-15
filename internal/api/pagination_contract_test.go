@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 // TestPaginationContract enforces rule #20 in `.llm/context.md`: list
@@ -239,7 +239,7 @@ func newPaginationHelperResolver(file *ast.File) *paginationHelperResolver {
 	// sub-package and the current file dot-imports it, honor the
 	// dotImported flag. Unreachable today (no file imports that path)
 	// but the probe documents the intended resolution path.
-	if _, dotProbed, _ := testutil.ImportLocalNames(file, "github.com/wallstop/lit-ledger/internal/api/apiutil"); dotProbed {
+	if _, dotProbed, _ := testutil.ImportLocalNames(file, "github.com/Ambiguous-Interactive/lit-ledger/internal/api/apiutil"); dotProbed {
 		r.anyDotImport = true
 	}
 

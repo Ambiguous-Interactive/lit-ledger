@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
 	webpush "github.com/SherClockHolmes/webpush-go"
-	"github.com/wallstop/lit-ledger/internal/db"
 )
 
 func newTestWebPushService(t *testing.T) (*WebPushService, *db.ConfigRepository) {

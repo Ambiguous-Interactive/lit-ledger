@@ -17,9 +17,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wallstop/lit-ledger/internal/models"
-	"github.com/wallstop/lit-ledger/internal/sources"
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/sources"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 const rollingDeployCompatContractSlug = "rolling_deploy_compat"

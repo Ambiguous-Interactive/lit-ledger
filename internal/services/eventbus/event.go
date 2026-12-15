@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/observability/ringbuf"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/observability/ringbuf"
 )
 
 // EventVersion is the current envelope schema version. Consumers may use

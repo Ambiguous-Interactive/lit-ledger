@@ -9,7 +9,7 @@ import (
 	"strings"
 	"text/template"
 
-	"github.com/wallstop/lit-ledger/internal/settings"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/settings"
 )
 
 // kindNames maps each Kind constant to its TypeScript discriminator. The

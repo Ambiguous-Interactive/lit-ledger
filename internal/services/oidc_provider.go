@@ -17,7 +17,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
-	"github.com/wallstop/lit-ledger/internal/oidcurl"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/oidcurl"
 )
 
 const oidcProviderHTTPTimeout = 10 * time.Second

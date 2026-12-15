@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
 // defaultIdentityCleanupInterval is how often the sweeper purges ephemeral

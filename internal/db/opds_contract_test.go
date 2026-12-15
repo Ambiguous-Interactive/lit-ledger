@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 	"github.com/google/uuid"
-	"github.com/wallstop/lit-ledger/internal/models"
 )
 
 func TestOPDSRepositoryContract(t *testing.T) {

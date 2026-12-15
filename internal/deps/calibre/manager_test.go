@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/deps"
-	"github.com/wallstop/lit-ledger/internal/deps/calibre"
-	"github.com/wallstop/lit-ledger/internal/supervisor"
-	"github.com/wallstop/lit-ledger/internal/supervisor/proto"
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/deps"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/deps/calibre"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/supervisor"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/supervisor/proto"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 // fakeConfig is an in-memory ConfigReader for table-driven tests. It

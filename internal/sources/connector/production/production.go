@@ -19,9 +19,9 @@
 package production
 
 import (
-	sourcescalibre "github.com/wallstop/lit-ledger/internal/sources/calibre"
-	"github.com/wallstop/lit-ledger/internal/sources/connector"
-	sourceslt "github.com/wallstop/lit-ledger/internal/sources/librarything"
+	sourcescalibre "github.com/Ambiguous-Interactive/lit-ledger/internal/sources/calibre"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/sources/connector"
+	sourceslt "github.com/Ambiguous-Interactive/lit-ledger/internal/sources/librarything"
 )
 
 // Deps bundles the adapters each production connector needs. Tests pass

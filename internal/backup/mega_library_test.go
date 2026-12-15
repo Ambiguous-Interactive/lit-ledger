@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	dbpkg "github.com/wallstop/lit-ledger/internal/db"
-	"github.com/wallstop/lit-ledger/internal/testutil"
+	dbpkg "github.com/Ambiguous-Interactive/lit-ledger/internal/db"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 // createTestFiles creates a set of test files in the given directory.

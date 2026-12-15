@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wallstop/lit-ledger/internal/db/dialect"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db/dialect"
 )
 
 // migrationFS embeds the migration streams; migrationMu serializes

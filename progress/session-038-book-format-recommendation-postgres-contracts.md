@@ -247,17 +247,17 @@ Re-run after the adversarial review fixes were applied:
 - `go vet ./internal/db/...` — clean.
 - `go build ./...` — clean.
 - `go test -tags fts5 ./internal/db/ -run TestBookFormatRepositoryContract -count=1`
-  — `ok github.com/wallstop/lit-ledger/internal/db 0.035s`. SQLite path
+  — `ok github.com/Ambiguous-Interactive/lit-ledger/internal/db 0.035s`. SQLite path
   passes (Postgres path skipped locally without
   `LIT_LEDGER_TEST_POSTGRES_DSN`).
 - `go test -tags fts5 ./internal/db/ -run TestRecommendationRepositoryContract -count=1`
-  — `ok github.com/wallstop/lit-ledger/internal/db 0.035s`. SQLite path
+  — `ok github.com/Ambiguous-Interactive/lit-ledger/internal/db 0.035s`. SQLite path
   passes; Postgres path skipped locally.
 - `go test -tags fts5 ./internal/db/ -run TestNoNewSQLiteOnlyRepositorySQL -count=1`
-  — `ok github.com/wallstop/lit-ledger/internal/db 0.021s`. No new
+  — `ok github.com/Ambiguous-Interactive/lit-ledger/internal/db 0.021s`. No new
   SQLite-only allowlist entries needed.
 - `go test -tags fts5 ./internal/db/ -count=1` —
-  `ok github.com/wallstop/lit-ledger/internal/db 7.122s`. Full
+  `ok github.com/Ambiguous-Interactive/lit-ledger/internal/db 7.122s`. Full
   `internal/db` suite passes.
 - `bash scripts/workflow-contracts.test.sh` — `PASS: workflow contracts`;
   all 42 fixture occurrences of the contract-test regex match
