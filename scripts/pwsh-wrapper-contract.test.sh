@@ -116,16 +116,25 @@ if [[ -f "$MAKEFILE" ]]; then
     fi
 fi
 
-# Windows dev-script reliability lane: a dedicated Windows ARM64 job must run
+# Windows dev-script reliability lane: a dedicated Windows ARM64 lane must run
 # the dev.ps1 PowerShell tests and workspace fixture on a real Windows
-# kernel. The lane must be wired into the single-gate ci-success aggregation so
-# a red Windows lane cannot launder green.
+# kernel. platform-scope selects the lane by its inputs (see
+# DEV_WINDOWS_INPUTS in scripts/ci-platform-scope.mjs); events that change no
+# input run a placeholder leg on ubuntu-slim so the lane still reports a
+# verdict to the single-gate ci-success aggregation, where a red lane cannot
+# launder green.
 assert_fixed_string_in_file '  dev-script-reliability-windows:' \
     "ci.yml must define the dev-script-reliability-windows job" "$CI_WORKFLOW"
 assert_fixed_string_in_file 'name: Dev Script Reliability (Windows ARM64)' \
     "dev-script-reliability-windows job must publish the Windows ARM64 reliability name" "$CI_WORKFLOW"
-assert_pattern_in_file 'runs-on:[[:space:]]*windows-11-arm' \
-    "dev-script-reliability-windows must run on windows-11-arm" "$CI_WORKFLOW"
+assert_fixed_string_in_file "matrix: \${{ fromJSON(needs.platform-scope.outputs.dev-windows-matrix) }}" \
+    "dev-script-reliability-windows must select its leg from platform-scope" "$CI_WORKFLOW"
+assert_pattern_in_file 'os:[[:space:]]*"windows-11-arm"' \
+    "the selector must pin the dev-script lane to windows-11-arm" "scripts/ci-platform-scope.mjs"
+assert_pattern_in_file 'os:[[:space:]]*"ubuntu-slim"' \
+    "the selector must pin the dev-script placeholder leg to ubuntu-slim" "scripts/ci-platform-scope.mjs"
+assert_fixed_string_in_file "if: \${{ matrix.os == 'windows-11-arm' }}" \
+    "the dev-script lane steps must run only on the windows-11-arm leg" "$CI_WORKFLOW"
 # Version-agnostic on purpose: the invariant is that the lane sets Node up at
 # all, not which major it pins. A literal `@v6` here made every routine
 # Dependabot actions bump fail a contract that has nothing to say about action

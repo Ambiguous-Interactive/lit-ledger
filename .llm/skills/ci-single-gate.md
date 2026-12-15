@@ -113,6 +113,17 @@ runs. A skip would count as passing, so a matrix is never empty and no job
 is skipped. When the selector fails, both test jobs are skipped and
 `CI Success` turns red.
 
+The same selector sizes the Windows ARM64 dev-script lane
+(`dev-windows-matrix`) and the release snapshot with its Windows ARM64
+smoke (`release-matrix`). An unselected lane never loses its job: the
+matrix carries a placeholder leg on `ubuntu-slim` — a 1-core container
+runner billed at $0.002/min against $0.006–0.01 for the paid legs — that
+runs one echo step instead of the real work. Every job always starts and
+reports a verdict, which is what keeps the gate strict (no
+`allowed-skips`): a selected leg that fails still turns `CI Success` red.
+The two release jobs share one selection because the smoke job downloads
+the archive the snapshot builds in the same run.
+
 - **Pull requests** diff the test merge commit against its base parent.
 - **Pushes** diff against the last commit whose CI push run succeeded.
   When that commit is unknown, every leg runs.
@@ -120,12 +131,15 @@ is skipped. When the selector fails, both test jobs are skipped and
 - **`ci.yml`** counts for a suite unless every change is inside other
   jobs. A suite job that needs more than `platform-scope` always counts.
 
-The input sets come from strace captures of the Linux suites. When a test
-starts reading a file outside them, add the file to the selector and a
-case to `scripts/ci-platform-scope.test.mjs`. The capture command is in
+The input sets come from strace captures of the Linux suites, and from
+reading the scripts each selected job executes (the dev.ps1 tests run
+against fake go/npm, and a Go-only change cannot break packaging because
+the build job cross-compiles five targets every event). When a job starts
+reading a file outside the sets, add the file to the selector and a case
+to `scripts/ci-platform-scope.test.mjs`. The capture command is in
 `progress/session-347-ci-platform-scope.md`. The guard pins the matrix
-expressions, the selector job's steps and outputs, and the four-leg
-inventory.
+expressions, the selector job's steps and outputs, the four-leg test
+inventory, the placeholder-leg steps, and the leg conditions.
 
 ## Adding or changing a CI job
 

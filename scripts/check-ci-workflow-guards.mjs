@@ -180,6 +180,21 @@ export const TEST_FRONTEND_E2E_DIAGNOSTICS_ACTION_REF =
 export const DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID =
   "dev-script-reliability-windows";
 export const DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER = "windows-11-arm";
+// The lane's real leg runs on windows-11-arm; every unselected event runs a
+// placeholder leg on ubuntu-slim so the job always reports a verdict to the
+// gate (see DEV_WINDOWS_LEG in scripts/ci-platform-scope.mjs).
+export const DEV_WINDOWS_MATRIX_EXPRESSION =
+  "${{ fromJSON(needs.platform-scope.outputs.dev-windows-matrix) }}";
+export const DEV_WINDOWS_LANE_IF = "${{ matrix.os == 'windows-11-arm' }}";
+export const RELEASE_SNAPSHOT_JOB_ID = "release-snapshot";
+export const RELEASE_SNAPSHOT_RUNNER = "ubuntu-latest";
+export const SMOKE_WINDOWS_JOB_ID = "smoke-windows-arm64";
+export const RELEASE_MATRIX_EXPRESSION =
+  "${{ fromJSON(needs.platform-scope.outputs.release-matrix) }}";
+export const RELEASE_SNAPSHOT_IF =
+  "${{ matrix.snapshotOs == 'ubuntu-latest' }}";
+export const SMOKE_WINDOWS_IF = "${{ matrix.smokeOs == 'windows-11-arm' }}";
+export const SLIM_RUNNER = "ubuntu-slim";
 const WINDOWS_NIGHTLY_RECOVERY_JOB_ID = "windows-workspace-recovery";
 export const API_CONTRACTS_JOB_ID = "api-contracts";
 // Race/coverage cadence policy (see .llm/context.md rule 53). The PR/push/
@@ -204,10 +219,15 @@ export const PLATFORM_SCOPE_MATRIX = {
     "${{ fromJSON(needs.platform-scope.outputs.backend-matrix) }}",
   [TEST_FRONTEND_JOB_ID]:
     "${{ fromJSON(needs.platform-scope.outputs.frontend-matrix) }}",
+  [DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID]: DEV_WINDOWS_MATRIX_EXPRESSION,
+  [RELEASE_SNAPSHOT_JOB_ID]: RELEASE_MATRIX_EXPRESSION,
+  [SMOKE_WINDOWS_JOB_ID]: RELEASE_MATRIX_EXPRESSION,
 };
 export const PLATFORM_SCOPE_OUTPUTS = {
   "backend-matrix": "${{ steps.scope.outputs.backend-matrix }}",
   "frontend-matrix": "${{ steps.scope.outputs.frontend-matrix }}",
+  "dev-windows-matrix": "${{ steps.scope.outputs.dev-windows-matrix }}",
+  "release-matrix": "${{ steps.scope.outputs.release-matrix }}",
 };
 export const PLATFORM_SCOPE_STEPS = [
   {
@@ -401,8 +421,11 @@ const validatePlatformScopeJob = (jobs, errors) => {
     record(errors, `jobs.${jobId} must exist`);
     return;
   }
-  if (job["runs-on"] !== "ubuntu-latest") {
-    record(errors, `jobs.${jobId} must run on ubuntu-latest`);
+  if (job["runs-on"] !== SLIM_RUNNER) {
+    record(
+      errors,
+      `jobs.${jobId} must run on ${SLIM_RUNNER} so every event pays the slim rate for selection`,
+    );
   }
   for (const key of ["needs", "continue-on-error", "strategy"]) {
     if (hasOwn(job, key)) record(errors, `jobs.${jobId} must not set ${key}`);
@@ -899,6 +922,58 @@ const validateBlockingGateJob = (
   }
 };
 
+// Requires a step to exist with the exact name and, when `uses` is given, a
+// matching action. Returns the step index, or -1 after recording.
+const requireStep = (job, errors, { jobId, name, uses }) => {
+  const index = findStepIndex(job, (step) => {
+    if (stepName(step) !== name) return false;
+    if (uses !== undefined) return stepUses(step).startsWith(uses);
+    return true;
+  });
+  if (index === -1) {
+    record(errors, `jobs.${jobId} must include step '${name}'`);
+  }
+  return index;
+};
+
+// Requires a selected-leg step: exact run line plus exactly `condition` in its
+// if, so the ubuntu-slim placeholder leg never runs it. `if` is the ONLY
+// extra key this helper tolerates.
+const requireLegRunStep = (
+  job,
+  errors,
+  { jobId, name, line, condition, leg },
+) => {
+  const index = findStepIndex(job, (step) => stepName(step) === name);
+  const step = asArray(job.steps)[index];
+  if (index === -1) {
+    record(errors, `jobs.${jobId} must include step '${name}'`);
+    return;
+  }
+  if (hasOwn(step, "continue-on-error")) {
+    record(errors, `jobs.${jobId} ${name} step must not set continue-on-error`);
+  }
+  if (stepRun(step) !== line) {
+    record(errors, `jobs.${jobId} ${name} step must run exactly ${line}`);
+  }
+  if (normalizeExpression(step?.if) !== normalizeExpression(condition)) {
+    record(errors, legConditionError({ jobId, name, condition, leg }));
+  }
+};
+
+const legConditionError = ({ jobId, name, condition, leg }) =>
+  `jobs.${jobId} step '${name}' must run only on the ${leg} leg (if: ${condition}) so the ${SLIM_RUNNER} placeholder never pays for it`;
+
+// Requires an existing step to carry exactly `condition`.
+const requireLegCondition = (job, errors, { jobId, name, condition, leg }) => {
+  const index = findStepIndex(job, (step) => stepName(step) === name);
+  if (index === -1) return;
+  const step = asArray(job.steps)[index];
+  if (normalizeExpression(step?.if) !== normalizeExpression(condition)) {
+    record(errors, legConditionError({ jobId, name, condition, leg }));
+  }
+};
+
 const validateWindowsDevReliabilityJob = (jobs, errors) => {
   const job = jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID];
   if (!job || typeof job !== "object" || Array.isArray(job)) {
@@ -907,34 +982,69 @@ const validateWindowsDevReliabilityJob = (jobs, errors) => {
   }
 
   const jobId = DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID;
-  if (job["runs-on"] !== DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER) {
+  if (
+    normalizeExpression(job["runs-on"]) !==
+    normalizeExpression("${{ matrix.os }}")
+  ) {
     record(
       errors,
-      `jobs.${jobId} must run on ${DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER}`,
+      `jobs.${jobId} must run the ${DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER} leg via runs-on: \${{ matrix.os }}`,
     );
   }
-  for (const key of ["needs", "continue-on-error"]) {
-    if (hasOwn(job, key)) record(errors, `jobs.${jobId} must not set ${key}`);
-  }
+  const needs = asArray(job.needs);
   if (
-    findStepIndex(
-      job,
-      (step) =>
-        stepName(step) === "Setup Node.js" &&
-        stepUses(step).startsWith("actions/setup-node@"),
-    ) === -1
+    needs.length !== 1 ||
+    needs[0] !== PLATFORM_SCOPE_JOB_ID ||
+    job.strategy?.matrix !== DEV_WINDOWS_MATRIX_EXPRESSION
   ) {
-    record(errors, `jobs.${jobId} must include step 'Setup Node.js'`);
+    record(
+      errors,
+      `jobs.${jobId}.needs must be exactly ${PLATFORM_SCOPE_JOB_ID} so the lane is selected by its inputs`,
+    );
   }
+  // The placeholder leg must report a verdict without touching a checkout:
+  // this step is the only one allowed to run on ubuntu-slim.
   requireStrictRunStep(job, errors, {
+    jobId,
+    name: "Report dev-script scope",
+    line: 'echo "dev-script lane runner=${{ matrix.os }}"',
+    label: "scope report",
+  });
+  requireStep(job, errors, {
+    jobId,
+    name: "Checkout",
+    uses: "actions/checkout@",
+  });
+  requireStep(job, errors, {
+    jobId,
+    name: "Setup Node.js",
+    uses: "actions/setup-node@",
+  });
+  requireLegRunStep(job, errors, {
     jobId,
     name: "Exercise workspace recovery fixture",
     line: "./scripts/test-windows-workspace-recovery.ps1",
+    condition: DEV_WINDOWS_LANE_IF,
+    leg: DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER,
   });
-  requireStrictRunStep(job, errors, {
+  requireLegRunStep(job, errors, {
     jobId,
     name: "Run dev.ps1 PowerShell tests",
     line: "./scripts/dev.ps1.test.ps1",
+    condition: DEV_WINDOWS_LANE_IF,
+    leg: DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER,
+  });
+  requireLegCondition(job, errors, {
+    jobId,
+    name: "Checkout",
+    condition: DEV_WINDOWS_LANE_IF,
+    leg: DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER,
+  });
+  requireLegCondition(job, errors, {
+    jobId,
+    name: "Setup Node.js",
+    condition: DEV_WINDOWS_LANE_IF,
+    leg: DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER,
   });
   if (
     asArray(job.steps).some((step) =>
@@ -944,6 +1054,194 @@ const validateWindowsDevReliabilityJob = (jobs, errors) => {
     record(
       errors,
       `jobs.${jobId} must leave full workspace recovery to the nightly workflow`,
+    );
+  }
+};
+
+const validateReleaseSnapshotJob = (jobs, errors) => {
+  const job = jobs[RELEASE_SNAPSHOT_JOB_ID];
+  if (!job || typeof job !== "object" || Array.isArray(job)) {
+    record(errors, `jobs.${RELEASE_SNAPSHOT_JOB_ID} must exist`);
+    return;
+  }
+  const jobId = RELEASE_SNAPSHOT_JOB_ID;
+  if (
+    normalizeExpression(job["runs-on"]) !==
+    normalizeExpression("${{ matrix.snapshotOs }}")
+  ) {
+    record(
+      errors,
+      `jobs.${jobId} must run the ubuntu-latest leg via runs-on: \${{ matrix.snapshotOs }}`,
+    );
+  }
+  const needs = asArray(job.needs);
+  if (
+    needs.length !== 2 ||
+    needs[0] !== "frontend-assets" ||
+    needs[1] !== PLATFORM_SCOPE_JOB_ID
+  ) {
+    record(
+      errors,
+      `jobs.${jobId}.needs must be exactly [frontend-assets, ${PLATFORM_SCOPE_JOB_ID}] so the snapshot is selected by its inputs and keeps its asset dependency`,
+    );
+  }
+  // The smoke job consumes this id, and an id (unlike a run-attempt-suffixed
+  // name) survives smoke-only reruns of the same workflow run.
+  if (
+    JSON.stringify(job.outputs ?? {}) !==
+    JSON.stringify({
+      "windows-artifact-id": "${{ steps.archive.outputs.artifact-id }}",
+    })
+  ) {
+    record(
+      errors,
+      `jobs.${jobId}.outputs must be exactly {windows-artifact-id: \${{ steps.archive.outputs.artifact-id }}} so the smoke job downloads the archive the snapshot uploaded`,
+    );
+  }
+  requireStrictRunStep(job, errors, {
+    jobId,
+    name: "Report release scope",
+    line: 'echo "release snapshot runner=${{ matrix.snapshotOs }}"',
+    label: "scope report",
+  });
+  for (const name of [
+    "Checkout",
+    "Setup Go",
+    "Build release archives without publishing",
+    "Verify Windows release archives",
+    "Upload Windows ARM64 release archive",
+  ]) {
+    requireStep(job, errors, { jobId, name });
+    requireLegCondition(job, errors, {
+      jobId,
+      name,
+      condition: RELEASE_SNAPSHOT_IF,
+      leg: RELEASE_SNAPSHOT_RUNNER,
+    });
+  }
+  const buildStep = asArray(job.steps).find(
+    (step) => stepName(step) === "Build release archives without publishing",
+  );
+  if (
+    buildStep &&
+    !stepUses(buildStep).startsWith("goreleaser/goreleaser-action@")
+  ) {
+    record(
+      errors,
+      `jobs.${jobId} must build the snapshot with goreleaser-action`,
+    );
+  }
+};
+
+const validateSmokeWindowsJob = (jobs, errors) => {
+  const job = jobs[SMOKE_WINDOWS_JOB_ID];
+  if (!job || typeof job !== "object" || Array.isArray(job)) {
+    record(errors, `jobs.${SMOKE_WINDOWS_JOB_ID} must exist`);
+    return;
+  }
+  const jobId = SMOKE_WINDOWS_JOB_ID;
+  if (
+    normalizeExpression(job["runs-on"]) !==
+    normalizeExpression("${{ matrix.smokeOs }}")
+  ) {
+    record(
+      errors,
+      `jobs.${jobId} must run the ${DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER} leg via runs-on: \${{ matrix.smokeOs }}`,
+    );
+  }
+  const needs = asArray(job.needs);
+  if (
+    needs.length !== 2 ||
+    needs[0] !== PLATFORM_SCOPE_JOB_ID ||
+    needs[1] !== RELEASE_SNAPSHOT_JOB_ID
+  ) {
+    record(
+      errors,
+      `jobs.${jobId}.needs must be exactly [${PLATFORM_SCOPE_JOB_ID}, ${RELEASE_SNAPSHOT_JOB_ID}]; the snapshot orders the upload, the selector owns the choice, and a skipped snapshot must skip the smoke, not fail it`,
+    );
+  }
+  requireStrictRunStep(job, errors, {
+    jobId,
+    name: "Report smoke scope",
+    line: 'echo "Windows ARM64 smoke runner=${{ matrix.smokeOs }}"',
+    label: "scope report",
+  });
+  requireLegRunStep(job, errors, {
+    jobId,
+    name: "Test release archive smoke input handling",
+    line: "./scripts/smoke-release-binary.test.ps1",
+    condition: SMOKE_WINDOWS_IF,
+    leg: DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER,
+  });
+  requireLegRunStep(job, errors, {
+    jobId,
+    name: "Start server and check readiness",
+    line: "./scripts/smoke-release-binary.ps1 -ArchiveDirectory ./release-snapshot",
+    condition: SMOKE_WINDOWS_IF,
+    leg: DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER,
+  });
+  requireLegCondition(job, errors, {
+    jobId,
+    name: "Checkout",
+    condition: SMOKE_WINDOWS_IF,
+    leg: DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER,
+  });
+  requireLegCondition(job, errors, {
+    jobId,
+    name: "Download Windows ARM64 release archive",
+    condition: SMOKE_WINDOWS_IF,
+    leg: DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER,
+  });
+  // The id (not a run-attempt-suffixed name) survives smoke-only reruns, and
+  // require-single-artifact-id proves the snapshot handed over exactly one.
+  const checkStepIndex = findStepIndex(
+    job,
+    (step) => stepName(step) === "Check snapshot artifact ID",
+  );
+  const checkStep = asArray(job.steps)[checkStepIndex];
+  if (checkStepIndex === -1) {
+    record(
+      errors,
+      `jobs.${jobId} must include step 'Check snapshot artifact ID'`,
+    );
+  } else {
+    if (
+      stepUses(checkStep) !== "./.github/actions/require-single-artifact-id"
+    ) {
+      record(
+        errors,
+        `jobs.${jobId} 'Check snapshot artifact ID' must use ./.github/actions/require-single-artifact-id`,
+      );
+    }
+    if (
+      checkStep.with?.["artifact-id"] !==
+      "${{ needs.release-snapshot.outputs.windows-artifact-id }}"
+    ) {
+      record(
+        errors,
+        `jobs.${jobId} 'Check snapshot artifact ID' must verify needs.release-snapshot.outputs.windows-artifact-id`,
+      );
+    }
+    requireLegCondition(job, errors, {
+      jobId,
+      name: "Check snapshot artifact ID",
+      condition: SMOKE_WINDOWS_IF,
+      leg: DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER,
+    });
+  }
+  const downloadStep = asArray(job.steps).find(
+    (step) => stepName(step) === "Download Windows ARM64 release archive",
+  );
+  if (
+    !downloadStep ||
+    downloadStep.with?.["artifact-ids"] !==
+      "${{ needs.release-snapshot.outputs.windows-artifact-id }}" ||
+    downloadStep.with?.path !== "release-snapshot" ||
+    Object.hasOwn(downloadStep.with ?? {}, "name")
+  ) {
+    record(
+      errors,
+      `jobs.${jobId} must download the archive by needs.release-snapshot.outputs.windows-artifact-id; a run-attempt-suffixed name breaks smoke-only reruns`,
     );
   }
 };
@@ -1436,6 +1734,8 @@ export const checkCiWorkflowGuards = (workflow) => {
     validateBlockingGateJob(workflow, errors, gate);
   }
   validateWindowsDevReliabilityJob(jobs, errors);
+  validateReleaseSnapshotJob(jobs, errors);
+  validateSmokeWindowsJob(jobs, errors);
   validateApiContractsJob(jobs, errors);
 
   // Keep PR test and coverage jobs routed through the tested script modes.

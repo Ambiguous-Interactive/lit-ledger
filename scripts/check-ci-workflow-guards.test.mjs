@@ -103,7 +103,7 @@ const baseWorkflow = () => ({
     },
     [PLATFORM_SCOPE_JOB_ID]: {
       "timeout-minutes": 5,
-      "runs-on": "ubuntu-latest",
+      "runs-on": "ubuntu-slim",
       permissions: { contents: "read", actions: "read" },
       outputs: { ...PLATFORM_SCOPE_OUTPUTS },
       steps: [
@@ -358,16 +358,136 @@ const baseWorkflow = () => ({
     },
     [DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID]: {
       "timeout-minutes": 10,
-      "runs-on": DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER,
+      needs: PLATFORM_SCOPE_JOB_ID,
+      "runs-on": "${{ matrix.os }}",
+      strategy: {
+        "fail-fast": false,
+        matrix:
+          "${{ fromJSON(needs.platform-scope.outputs.dev-windows-matrix) }}",
+      },
       steps: [
-        { name: "Setup Node.js", uses: "actions/setup-node@v7" },
+        {
+          name: "Report dev-script scope",
+          run: 'echo "dev-script lane runner=${{ matrix.os }}"',
+        },
+        {
+          name: "Checkout",
+          if: "${{ matrix.os == 'windows-11-arm' }}",
+          uses: "actions/checkout@v7",
+        },
+        {
+          name: "Setup Node.js",
+          if: "${{ matrix.os == 'windows-11-arm' }}",
+          uses: "actions/setup-node@v7",
+        },
         {
           name: "Exercise workspace recovery fixture",
+          if: "${{ matrix.os == 'windows-11-arm' }}",
           run: "./scripts/test-windows-workspace-recovery.ps1",
         },
         {
           name: "Run dev.ps1 PowerShell tests",
+          if: "${{ matrix.os == 'windows-11-arm' }}",
           run: "./scripts/dev.ps1.test.ps1",
+        },
+      ],
+    },
+    "release-snapshot": {
+      "timeout-minutes": 15,
+      needs: ["frontend-assets", PLATFORM_SCOPE_JOB_ID],
+      "runs-on": "${{ matrix.snapshotOs }}",
+      outputs: {
+        "windows-artifact-id": "${{ steps.archive.outputs.artifact-id }}",
+      },
+      strategy: {
+        "fail-fast": false,
+        matrix: "${{ fromJSON(needs.platform-scope.outputs.release-matrix) }}",
+      },
+      steps: [
+        {
+          name: "Report release scope",
+          run: 'echo "release snapshot runner=${{ matrix.snapshotOs }}"',
+        },
+        {
+          name: "Checkout",
+          if: "${{ matrix.snapshotOs == 'ubuntu-latest' }}",
+          uses: "actions/checkout@v7",
+        },
+        {
+          name: "Setup Go",
+          if: "${{ matrix.snapshotOs == 'ubuntu-latest' }}",
+          uses: "actions/setup-go@v7",
+        },
+        {
+          name: "Build release archives without publishing",
+          if: "${{ matrix.snapshotOs == 'ubuntu-latest' }}",
+          uses: "goreleaser/goreleaser-action@v7",
+          with: {
+            version: "v2.20.4",
+            args: "release --snapshot --clean --skip=before,sbom,publish",
+          },
+        },
+        {
+          name: "Verify Windows release archives",
+          if: "${{ matrix.snapshotOs == 'ubuntu-latest' }}",
+          run: "bash scripts/verify-windows-release-archives.sh dist",
+        },
+        {
+          name: "Upload Windows ARM64 release archive",
+          if: "${{ matrix.snapshotOs == 'ubuntu-latest' }}",
+          uses: "actions/upload-artifact@v7",
+          with: {
+            name: "lit-ledger-windows-arm64-release-attempt-${{ github.run_attempt }}",
+          },
+        },
+      ],
+    },
+    "smoke-windows-arm64": {
+      "timeout-minutes": 5,
+      needs: [PLATFORM_SCOPE_JOB_ID, "release-snapshot"],
+      "runs-on": "${{ matrix.smokeOs }}",
+      strategy: {
+        "fail-fast": false,
+        matrix: "${{ fromJSON(needs.platform-scope.outputs.release-matrix) }}",
+      },
+      steps: [
+        {
+          name: "Report smoke scope",
+          run: 'echo "Windows ARM64 smoke runner=${{ matrix.smokeOs }}"',
+        },
+        {
+          name: "Checkout",
+          if: "${{ matrix.smokeOs == 'windows-11-arm' }}",
+          uses: "actions/checkout@v7",
+        },
+        {
+          name: "Test release archive smoke input handling",
+          if: "${{ matrix.smokeOs == 'windows-11-arm' }}",
+          run: "./scripts/smoke-release-binary.test.ps1",
+        },
+        {
+          name: "Check snapshot artifact ID",
+          if: "${{ matrix.smokeOs == 'windows-11-arm' }}",
+          uses: "./.github/actions/require-single-artifact-id",
+          with: {
+            "artifact-id":
+              "${{ needs.release-snapshot.outputs.windows-artifact-id }}",
+          },
+        },
+        {
+          name: "Download Windows ARM64 release archive",
+          if: "${{ matrix.smokeOs == 'windows-11-arm' }}",
+          uses: "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
+          with: {
+            "artifact-ids":
+              "${{ needs.release-snapshot.outputs.windows-artifact-id }}",
+            path: "release-snapshot",
+          },
+        },
+        {
+          name: "Start server and check readiness",
+          if: "${{ matrix.smokeOs == 'windows-11-arm' }}",
+          run: "./scripts/smoke-release-binary.ps1 -ArchiveDirectory ./release-snapshot",
         },
       ],
     },
@@ -389,6 +509,8 @@ const baseWorkflow = () => ({
         "dev-script-reliability",
         API_CONTRACTS_JOB_ID,
         DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID,
+        "release-snapshot",
+        "smoke-windows-arm64",
       ],
       "runs-on": "ubuntu-latest",
       steps: [
@@ -862,6 +984,7 @@ test("dev reliability job must prepare Node dependencies before script contracts
 });
 
 test("Windows ARM64 dev reliability checks must retain required recovery coverage", () => {
+  const windowsLaneIf = "${{ matrix.os == 'windows-11-arm' }}";
   const cases = [
     {
       name: "wrong runner",
@@ -870,7 +993,77 @@ test("Windows ARM64 dev reliability checks must retain required recovery coverag
           "windows-latest";
       },
       want: [
-        `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run on ${DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER}`,
+        `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run the windows-11-arm leg via runs-on: \${{ matrix.os }}`,
+      ],
+    },
+    {
+      name: "a fixed runner ignores the selector",
+      mutate: (workflow) => {
+        workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID]["runs-on"] =
+          "windows-11-arm";
+      },
+      want: [
+        `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run the windows-11-arm leg via runs-on: \${{ matrix.os }}`,
+      ],
+    },
+    {
+      name: "missing selector need",
+      mutate: (workflow) => {
+        delete workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID].needs;
+      },
+      want: [
+        `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID}.needs must include platform-scope`,
+        `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID}.needs must be exactly platform-scope so the lane is selected by its inputs`,
+      ],
+    },
+    {
+      name: "a need beyond the selector",
+      mutate: (workflow) => {
+        workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID].needs = [
+          "frontend-assets",
+          PLATFORM_SCOPE_JOB_ID,
+        ];
+      },
+      want: [
+        `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID}.needs must be exactly platform-scope so the lane is selected by its inputs`,
+      ],
+    },
+    {
+      name: "missing placeholder verdict step",
+      mutate: (workflow) => {
+        const job = workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID];
+        job.steps = job.steps.filter(
+          (step) => step.name !== "Report dev-script scope",
+        );
+      },
+      want: [
+        `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must include step 'Report dev-script scope'`,
+      ],
+    },
+    {
+      name: "a real step that also runs on the placeholder leg",
+      mutate: (workflow) => {
+        const job = workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID];
+        const fixture = job.steps.find(
+          (step) => step.name === "Exercise workspace recovery fixture",
+        );
+        delete fixture.if;
+      },
+      want: [
+        `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} step 'Exercise workspace recovery fixture' must run only on the windows-11-arm leg (if: ${windowsLaneIf}) so the ubuntu-slim placeholder never pays for it`,
+      ],
+    },
+    {
+      name: "a real step conditioned on the wrong leg",
+      mutate: (workflow) => {
+        const job = workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID];
+        const fixture = job.steps.find(
+          (step) => step.name === "Run dev.ps1 PowerShell tests",
+        );
+        fixture.if = "${{ matrix.os == 'ubuntu-slim' }}";
+      },
+      want: [
+        `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} step 'Run dev.ps1 PowerShell tests' must run only on the windows-11-arm leg (if: ${windowsLaneIf}) so the ubuntu-slim placeholder never pays for it`,
       ],
     },
     ...[
@@ -891,6 +1084,7 @@ test("Windows ARM64 dev reliability checks must retain required recovery coverag
       name: "full reinstall on the required path",
       mutate: (workflow) => {
         workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID].steps.push({
+          if: windowsLaneIf,
           run: "./scripts/test-windows-workspace-recovery.ps1 -Full",
         });
       },
@@ -913,6 +1107,148 @@ test("Windows ARM64 dev reliability checks must retain required recovery coverag
     },
   ];
 
+  for (const { name, mutate, want } of cases) {
+    const workflow = baseWorkflow();
+    mutate(workflow);
+    assert.deepEqual(
+      checkCiWorkflowGuards(workflow),
+      want,
+      `${name} should fail with targeted diagnostic`,
+    );
+  }
+});
+
+test("release snapshot and Windows ARM64 smoke stay selected together", () => {
+  const snapshotJobId = "release-snapshot";
+  const smokeJobId = "smoke-windows-arm64";
+  const snapshotIf = "${{ matrix.snapshotOs == 'ubuntu-latest' }}";
+  const smokeIf = "${{ matrix.smokeOs == 'windows-11-arm' }}";
+  const cases = [
+    {
+      name: "the snapshot drops the selector need",
+      mutate: (workflow) => {
+        workflow.jobs[snapshotJobId].needs = ["frontend-assets"];
+      },
+      want: [
+        `jobs.${snapshotJobId}.needs must include platform-scope`,
+        `jobs.${snapshotJobId}.needs must be exactly [frontend-assets, platform-scope] so the snapshot is selected by its inputs and keeps its asset dependency`,
+      ],
+    },
+    {
+      name: "the smoke job needs only the snapshot",
+      mutate: (workflow) => {
+        workflow.jobs[smokeJobId].needs = [snapshotJobId];
+      },
+      want: [
+        `jobs.${smokeJobId}.needs must include platform-scope`,
+        `jobs.${smokeJobId}.needs must be exactly [platform-scope, release-snapshot]; the snapshot orders the upload, the selector owns the choice, and a skipped snapshot must skip the smoke, not fail it`,
+      ],
+    },
+    {
+      name: "the smoke job drops the snapshot ordering",
+      mutate: (workflow) => {
+        workflow.jobs[smokeJobId].needs = [PLATFORM_SCOPE_JOB_ID];
+      },
+      want: [
+        `jobs.${smokeJobId}.needs must be exactly [platform-scope, release-snapshot]; the snapshot orders the upload, the selector owns the choice, and a skipped snapshot must skip the smoke, not fail it`,
+      ],
+    },
+    {
+      name: "the snapshot drops the artifact id output",
+      mutate: (workflow) => {
+        delete workflow.jobs[snapshotJobId].outputs;
+      },
+      want: [
+        `jobs.${snapshotJobId}.outputs must be exactly {windows-artifact-id: \${{ steps.archive.outputs.artifact-id }}} so the smoke job downloads the archive the snapshot uploaded`,
+      ],
+    },
+    {
+      name: "the smoke job loses the artifact id check",
+      mutate: (workflow) => {
+        const job = workflow.jobs[smokeJobId];
+        job.steps = job.steps.filter(
+          (step) => step.name !== "Check snapshot artifact ID",
+        );
+      },
+      want: [
+        `jobs.${smokeJobId} must include step 'Check snapshot artifact ID'`,
+      ],
+    },
+    {
+      name: "the smoke job downloads by name",
+      mutate: (workflow) => {
+        const job = workflow.jobs[smokeJobId];
+        const download = job.steps.find(
+          (step) => step.name === "Download Windows ARM64 release archive",
+        );
+        delete download.with["artifact-ids"];
+        download.with.name =
+          "lit-ledger-windows-arm64-release-attempt-${{ github.run_attempt }}";
+      },
+      want: [
+        `jobs.${smokeJobId} must download the archive by needs.release-snapshot.outputs.windows-artifact-id; a run-attempt-suffixed name breaks smoke-only reruns`,
+      ],
+    },
+    {
+      name: "the archive verifier loses its leg gate",
+      mutate: (workflow) => {
+        const job = workflow.jobs[snapshotJobId];
+        delete job.steps.find(
+          (step) => step.name === "Verify Windows release archives",
+        ).if;
+      },
+      want: [
+        `jobs.${snapshotJobId} step 'Verify Windows release archives' must run only on the ubuntu-latest leg (if: \${{ matrix.snapshotOs == 'ubuntu-latest' }}) so the ubuntu-slim placeholder never pays for it`,
+      ],
+    },
+    {
+      name: "a snapshot step runs on the placeholder leg",
+      mutate: (workflow) => {
+        const job = workflow.jobs[snapshotJobId];
+        delete job.steps.find((step) => step.name === "Setup Go").if;
+      },
+      want: [
+        `jobs.${snapshotJobId} step 'Setup Go' must run only on the ubuntu-latest leg (if: ${snapshotIf}) so the ubuntu-slim placeholder never pays for it`,
+      ],
+    },
+    {
+      name: "a smoke step runs on the placeholder leg",
+      mutate: (workflow) => {
+        const job = workflow.jobs[smokeJobId];
+        job.steps.find(
+          (step) => step.name === "Start server and check readiness",
+        ).if = smokeIf.replace(
+          "smokeOs == 'windows-11-arm'",
+          "smokeOs != 'ubuntu-slim'",
+        );
+      },
+      want: [
+        `jobs.${smokeJobId} step 'Start server and check readiness' must run only on the windows-11-arm leg (if: ${smokeIf}) so the ubuntu-slim placeholder never pays for it`,
+      ],
+    },
+    {
+      name: "the smoke job loses its placeholder verdict",
+      mutate: (workflow) => {
+        const job = workflow.jobs[smokeJobId];
+        job.steps = job.steps.filter(
+          (step) => step.name !== "Report smoke scope",
+        );
+      },
+      want: [`jobs.${smokeJobId} must include step 'Report smoke scope'`],
+    },
+    {
+      name: "the snapshot loses its goreleaser build",
+      mutate: (workflow) => {
+        const job = workflow.jobs[snapshotJobId];
+        job.steps = job.steps.filter(
+          (step) => step.name !== "Build release archives without publishing",
+        );
+      },
+      want: [
+        `jobs.${snapshotJobId} must include step 'Build release archives without publishing'`,
+      ],
+    },
+  ];
   for (const { name, mutate, want } of cases) {
     const workflow = baseWorkflow();
     mutate(workflow);
@@ -2996,9 +3332,22 @@ test("CI starts independent checks immediately and shares one same-run frontend 
   assert.equal(producer.with.path, "web/dist");
   assert.ok(producer.with["retention-days"] >= 30);
   assert.equal(producer.with["if-no-files-found"], "error");
-  for (const consumer of ["build", "test-frontend-e2e", "release-snapshot"]) {
+  for (const consumer of ["build", "test-frontend-e2e"]) {
     assert.equal(jobs[consumer].needs, "frontend-assets");
     const download = jobs[consumer].steps.find(
+      (step) => step.uses === "./.github/actions/download-frontend-assets",
+    );
+    assert.deepEqual(download?.with, {
+      "artifact-id": "${{ needs.frontend-assets.outputs.artifact-id }}",
+    });
+  }
+  {
+    // The release snapshot also waits for the selector that sizes it.
+    assert.deepEqual(jobs["release-snapshot"].needs, [
+      "frontend-assets",
+      PLATFORM_SCOPE_JOB_ID,
+    ]);
+    const download = jobs["release-snapshot"].steps.find(
       (step) => step.uses === "./.github/actions/download-frontend-assets",
     );
     assert.deepEqual(download?.with, {
@@ -3258,7 +3607,9 @@ test("required CI uploads keep artifacts from earlier attempts", () => {
   }
 });
 
-test("frontend and Windows downloads verify the same artifact ID they consume", () => {
+test("frontend and Windows downloads verify the artifacts they consume", () => {
+  const windowsArtifactName =
+    "lit-ledger-windows-arm64-release-attempt-${{ github.run_attempt }}";
   const frontend = parse(
     readFileSync(
       new URL(
@@ -3274,14 +3625,11 @@ test("frontend and Windows downloads verify the same artifact ID they consume", 
       "utf8",
     ),
   );
-  for (const [steps, id, path] of [
-    [frontend.runs.steps, "${{ inputs.artifact-id }}", "web/dist"],
-    [
-      jobs["smoke-windows-arm64"].steps,
-      "${{ needs.release-snapshot.outputs.windows-artifact-id }}",
-      "release-snapshot",
-    ],
-  ]) {
+  // The frontend download verifies the artifact id it consumes.
+  {
+    const steps = frontend.runs.steps;
+    const id = "${{ inputs.artifact-id }}";
+    const path = "web/dist";
     const downloadIndex = steps.findIndex((step) =>
       step.uses?.startsWith("actions/download-artifact@"),
     );
@@ -3293,6 +3641,35 @@ test("frontend and Windows downloads verify the same artifact ID they consume", 
     assert.equal(verify["continue-on-error"], undefined);
     assert.equal(steps[downloadIndex].if, undefined);
     assert.deepEqual(steps[downloadIndex].with, { "artifact-ids": id, path });
+  }
+  // The Windows smoke verifies and downloads by the snapshot's artifact id:
+  // the id (unlike a run-attempt-suffixed name) survives smoke-only reruns.
+  {
+    const steps = jobs["smoke-windows-arm64"].steps;
+    const id = "${{ needs.release-snapshot.outputs.windows-artifact-id }}";
+    const verify = steps.find(
+      (step) => step.uses === "./.github/actions/require-single-artifact-id",
+    );
+    assert.ok(verify, "smoke must verify the snapshot handed over one id");
+    assert.deepEqual(verify.with, { "artifact-id": id });
+    const download = steps.find((step) =>
+      step.uses?.startsWith("actions/download-artifact@"),
+    );
+    assert.ok(download, "smoke must download the archive");
+    assert.deepEqual(download.with, {
+      "artifact-ids": id,
+      path: "release-snapshot",
+    });
+    assert.equal(download.if, "${{ matrix.smokeOs == 'windows-11-arm' }}");
+  }
+  {
+    // The upload side keeps the per-attempt name so snapshot reruns never
+    // collide with the previous attempt's archive.
+    const upload = jobs["release-snapshot"].steps.find((step) =>
+      step.uses?.startsWith("actions/upload-artifact@"),
+    );
+    assert.equal(upload.with.name, windowsArtifactName);
+    assert.equal(upload.with["if-no-files-found"], "error");
   }
 });
 
@@ -3338,10 +3715,11 @@ test("Windows PR recovery runs its fixture and PowerShell suite independently", 
     ),
   ).jobs;
   const job = jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID];
-  assert.equal(job.needs, undefined);
+  assert.equal(job.needs, PLATFORM_SCOPE_JOB_ID);
   assert.equal(job.if, undefined);
   const commands = job.steps.filter((step) => step.run).map((step) => step.run);
   assert.deepEqual(commands, [
+    'echo "dev-script lane runner=${{ matrix.os }}"',
     "./scripts/test-windows-workspace-recovery.ps1",
     "./scripts/dev.ps1.test.ps1",
   ]);

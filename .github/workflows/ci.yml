@@ -229,7 +229,9 @@ jobs:
 
   platform-scope:
     name: Platform Test Scope
-    runs-on: ubuntu-latest
+    # The selector runs on every event, so it pays the ubuntu-slim rate: a
+    # 1-core container is enough for node, git and the GitHub API query.
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     # Reading earlier CI runs proves which main commit already passed.
     permissions:
@@ -238,6 +240,8 @@ jobs:
     outputs:
       backend-matrix: ${{ steps.scope.outputs.backend-matrix }}
       frontend-matrix: ${{ steps.scope.outputs.frontend-matrix }}
+      dev-windows-matrix: ${{ steps.scope.outputs.dev-windows-matrix }}
+      release-matrix: ${{ steps.scope.outputs.release-matrix }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -698,26 +702,44 @@ jobs:
 
   dev-script-reliability-windows:
     name: Dev Script Reliability (Windows ARM64)
-    runs-on: windows-11-arm
+    needs: platform-scope
+    # platform-scope selects the windows-11-arm leg when a change touches one
+    # of the lane's inputs (see DEV_WINDOWS_INPUTS in
+    # scripts/ci-platform-scope.mjs). Every other event runs the placeholder
+    # leg on ubuntu-slim, so the job always starts and reports a verdict to
+    # CI Success without paying for a Windows runner. The steps below run
+    # only on the windows-11-arm leg.
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.platform-scope.outputs.dev-windows-matrix) }}
     steps:
+      - name: Report dev-script scope
+        run: echo "dev-script lane runner=${{ matrix.os }}"
+
       - name: Checkout
+        if: ${{ matrix.os == 'windows-11-arm' }}
         uses: actions/checkout@v7
 
       - name: Setup Node.js
+        if: ${{ matrix.os == 'windows-11-arm' }}
         uses: actions/setup-node@v7.2.0
         with:
           node-version: "26"
           package-manager-cache: false
 
       - name: Set up project npm
+        if: ${{ matrix.os == 'windows-11-arm' }}
         uses: ./.github/actions/setup-npm
 
       - name: Exercise workspace recovery fixture
+        if: ${{ matrix.os == 'windows-11-arm' }}
         shell: pwsh
         run: ./scripts/test-windows-workspace-recovery.ps1
 
       - name: Run dev.ps1 PowerShell tests
+        if: ${{ matrix.os == 'windows-11-arm' }}
         shell: pwsh
         run: ./scripts/dev.ps1.test.ps1
 
@@ -999,22 +1021,38 @@ jobs:
 
   release-snapshot:
     name: Build Release Snapshot
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    needs: frontend-assets
+    needs: [frontend-assets, platform-scope]
     outputs:
       windows-artifact-id: ${{ steps.archive.outputs.artifact-id }}
+    # platform-scope selects the ubuntu-latest leg when a change touches a
+    # release-packaging input (see RELEASE_INPUTS in
+    # scripts/ci-platform-scope.mjs); a Go-only change is covered by the
+    # build job, which cross-compiles five targets on every event. Every
+    # other event runs the placeholder leg on ubuntu-slim, so the job always
+    # starts and reports a verdict to CI Success without building. The
+    # windows-11-arm smoke leg in smoke-windows-arm64 shares this selection.
+    runs-on: ${{ matrix.snapshotOs }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.platform-scope.outputs.release-matrix) }}
     steps:
+      - name: Report release scope
+        run: echo "release snapshot runner=${{ matrix.snapshotOs }}"
+
       - name: Checkout
+        if: ${{ matrix.snapshotOs == 'ubuntu-latest' }}
         uses: actions/checkout@v7
 
       - name: Setup Go
+        if: ${{ matrix.snapshotOs == 'ubuntu-latest' }}
         id: go
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
       - name: Cache cross-target Go builds
+        if: ${{ matrix.snapshotOs == 'ubuntu-latest' }}
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/lit-ledger-release-build
@@ -1024,11 +1062,13 @@ jobs:
             release-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
 
       - name: Download frontend assets
+        if: ${{ matrix.snapshotOs == 'ubuntu-latest' }}
         uses: ./.github/actions/download-frontend-assets
         with:
           artifact-id: ${{ needs.frontend-assets.outputs.artifact-id }}
 
       - name: Build release archives without publishing
+        if: ${{ matrix.snapshotOs == 'ubuntu-latest' }}
         uses: goreleaser/goreleaser-action@v7
         env:
           GOCACHE: ${{ runner.temp }}/lit-ledger-release-build
@@ -1038,9 +1078,11 @@ jobs:
           args: release --snapshot --clean --skip=before,sbom,publish
 
       - name: Verify Windows release archives
+        if: ${{ matrix.snapshotOs == 'ubuntu-latest' }}
         run: bash scripts/verify-windows-release-archives.sh dist
 
       - name: Upload Windows ARM64 release archive
+        if: ${{ matrix.snapshotOs == 'ubuntu-latest' }}
         id: archive
         uses: actions/upload-artifact@v7
         with:
@@ -1053,30 +1095,47 @@ jobs:
 
   smoke-windows-arm64:
     name: Smoke Test Windows ARM64 Release
-    runs-on: windows-11-arm
+    # The snapshot dependency orders the smoke leg after the upload; the
+    # selection itself comes from the shared release-matrix output, so the
+    # two legs can never disagree. The smoke steps consume the snapshot's
+    # artifact id, which survives smoke-only reruns.
+    needs: [platform-scope, release-snapshot]
+    runs-on: ${{ matrix.smokeOs }}
     timeout-minutes: 5
-    needs: release-snapshot
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.platform-scope.outputs.release-matrix) }}
     steps:
+      - name: Report smoke scope
+        run: echo "Windows ARM64 smoke runner=${{ matrix.smokeOs }}"
+
       - name: Checkout
+        if: ${{ matrix.smokeOs == 'windows-11-arm' }}
         uses: actions/checkout@v7
 
       - name: Test release archive smoke input handling
+        if: ${{ matrix.smokeOs == 'windows-11-arm' }}
         shell: pwsh
         run: ./scripts/smoke-release-binary.test.ps1
 
       - name: Check snapshot artifact ID
+        if: ${{ matrix.smokeOs == 'windows-11-arm' }}
         uses: ./.github/actions/require-single-artifact-id
         with:
           artifact-id: ${{ needs.release-snapshot.outputs.windows-artifact-id }}
 
       - name: Download Windows ARM64 release archive
-        # actions/download-artifact v8.0.2
+        if: ${{ matrix.smokeOs == 'windows-11-arm' }}
+        # actions/download-artifact v8.0.2. The artifact id (not a
+        # run-attempt-suffixed name) survives smoke-only reruns: a rerun
+        # increments the run attempt but reuses the id the snapshot uploaded.
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           artifact-ids: ${{ needs.release-snapshot.outputs.windows-artifact-id }}
           path: release-snapshot
 
       - name: Start server and check readiness
+        if: ${{ matrix.smokeOs == 'windows-11-arm' }}
         shell: pwsh
         env:
           # The script must discard deployment configuration from its parent shell.
@@ -1115,7 +1174,9 @@ jobs:
 
   ci-success:
     name: CI Success
-    runs-on: ubuntu-latest
+    # The gate runs on every event and only checks job verdicts, so it pays
+    # the ubuntu-slim rate.
+    runs-on: ubuntu-slim
     timeout-minutes: 10
     # always() so the gate still RUNS (and turns RED via alls-green) when any
     # dependency fails. It must be exactly always() — never a job-level if that

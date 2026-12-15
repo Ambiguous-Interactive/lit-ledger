@@ -35,6 +35,23 @@ const legs = (selection) => ({
   frontend: selection.frontend.matrix,
 });
 
+const DEV_WINDOWS_SELECTED = { include: [{ os: "windows-11-arm" }] };
+const DEV_WINDOWS_PLACEHOLDER = { include: [{ os: "ubuntu-slim" }] };
+const RELEASE_SELECTED = {
+  include: [{ snapshotOs: "ubuntu-latest", smokeOs: "windows-11-arm" }],
+};
+const RELEASE_PLACEHOLDER = {
+  include: [{ snapshotOs: "ubuntu-slim", smokeOs: "ubuntu-slim" }],
+};
+
+const allScopes = (selection) => ({
+  backend: selection.backend.matrix,
+  frontend: selection.frontend.matrix,
+  devWindows: selection.devWindows.matrix,
+  release: selection.release.matrix,
+  releaseSmoke: selection.releaseSmoke.matrix,
+});
+
 test("the full inventory is the four legs CI Success has always required", () => {
   assert.deepEqual(
     FULL.include.map(({ os, shard }) => `${os}:${shard}`).sort(),
@@ -218,6 +235,130 @@ test("selects platform legs only for the suites a change can affect", () => {
   }
 });
 
+test("selects the Windows ARM64 lane and release snapshot only for their own inputs", () => {
+  const cases = [
+    {
+      name: "docs-only",
+      files: ["README.md", "PLAN.md", "progress/session-348-x.md"],
+      devWindows: DEV_WINDOWS_PLACEHOLDER,
+      release: RELEASE_PLACEHOLDER,
+    },
+    {
+      name: "an empty diff",
+      files: [],
+      devWindows: DEV_WINDOWS_PLACEHOLDER,
+      release: RELEASE_PLACEHOLDER,
+    },
+    {
+      name: "frontend-only and Linux-infra changes",
+      files: [
+        "web/src/lib/api.ts",
+        "Makefile",
+        ".devcontainer/on-create.sh",
+        ".github/workflows/mobile-e2e.yml",
+      ],
+      devWindows: DEV_WINDOWS_PLACEHOLDER,
+      release: RELEASE_PLACEHOLDER,
+    },
+    {
+      // The build job cross-compiles five Go targets on every event, so a
+      // Go-only change cannot break packaging verification; #314 scopes
+      // routine snapshots to packaging inputs.
+      name: "a Go-only change runs neither lane",
+      files: ["internal/api/router.go", "go.mod"],
+      devWindows: DEV_WINDOWS_PLACEHOLDER,
+      release: RELEASE_PLACEHOLDER,
+    },
+    {
+      name: "the dev launcher script",
+      files: ["scripts/dev.ps1"],
+      devWindows: DEV_WINDOWS_SELECTED,
+      release: RELEASE_PLACEHOLDER,
+    },
+    {
+      name: "the dev.ps1 tests",
+      files: ["scripts/dev.ps1.test.ps1"],
+      devWindows: DEV_WINDOWS_SELECTED,
+      release: RELEASE_PLACEHOLDER,
+    },
+    {
+      name: "the workspace recovery fixture",
+      files: ["scripts/test-windows-workspace-recovery.ps1"],
+      devWindows: DEV_WINDOWS_SELECTED,
+      release: RELEASE_PLACEHOLDER,
+    },
+    {
+      name: "the clean-node-modules helper the recovery fixture copies",
+      files: ["scripts/clean-node-modules.ps1"],
+      devWindows: DEV_WINDOWS_SELECTED,
+      release: RELEASE_PLACEHOLDER,
+    },
+    {
+      name: "the goreleaser packaging definition",
+      files: [".goreleaser.yml"],
+      devWindows: DEV_WINDOWS_PLACEHOLDER,
+      release: RELEASE_SELECTED,
+    },
+    {
+      name: "the Windows archive verification",
+      files: ["scripts/verify-windows-release-archives.sh"],
+      devWindows: DEV_WINDOWS_PLACEHOLDER,
+      release: RELEASE_SELECTED,
+    },
+    {
+      name: "the release smoke script and its tests",
+      files: [
+        "scripts/smoke-release-binary.ps1",
+        "scripts/smoke-release-binary.test.ps1",
+      ],
+      devWindows: DEV_WINDOWS_PLACEHOLDER,
+      release: RELEASE_SELECTED,
+    },
+    {
+      name: "the frontend asset download action the release job runs",
+      files: [".github/actions/download-frontend-assets/action.yml"],
+      devWindows: DEV_WINDOWS_PLACEHOLDER,
+      release: RELEASE_SELECTED,
+    },
+    {
+      name: "line-ending policy and the selector",
+      files: [".gitattributes", "scripts/ci-platform-scope.mjs"],
+      devWindows: DEV_WINDOWS_SELECTED,
+      release: RELEASE_SELECTED,
+    },
+    {
+      name: "an unknown change list selects every lane",
+      files: null,
+      devWindows: DEV_WINDOWS_SELECTED,
+      release: RELEASE_SELECTED,
+    },
+  ];
+  for (const { name, files, devWindows, release } of cases) {
+    const selection = selectMatrices(files);
+    assert.deepEqual(selection.devWindows.matrix, devWindows, name);
+    assert.deepEqual(selection.release.matrix, release, name);
+    // The smoke job must never select without the snapshot that builds its
+    // artifact, so both release jobs share one selection.
+    assert.deepEqual(selection.releaseSmoke.matrix, release, name);
+  }
+});
+
+test("reports the input that selected the Windows ARM64 lane and the release snapshot", () => {
+  const selection = selectMatrices(["README.md", ".goreleaser.yml"]);
+  assert.deepEqual(selection.release.trigger, {
+    file: ".goreleaser.yml",
+    glob: ".goreleaser.yml",
+  });
+  assert.equal(selection.release.platform, true);
+  assert.equal(selection.devWindows.platform, false);
+  const devSelection = selectMatrices(["scripts/dev.ps1"]);
+  assert.deepEqual(devSelection.devWindows.trigger, {
+    file: "scripts/dev.ps1",
+    glob: "scripts/dev.ps1",
+  });
+  assert.equal(devSelection.release.platform, false);
+});
+
 // Every non-Go repository file that `go test` opened in the session 347
 // strace capture of the Linux suite.
 const BACKEND_OBSERVED_READS = [
@@ -290,7 +431,7 @@ jobs:
       - run: make lint-llm-instructions
 
   platform-scope:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     steps:
       - run: node scripts/ci-platform-scope.mjs
 
@@ -305,6 +446,38 @@ jobs:
     runs-on: \${{ matrix.os }}
     steps:
       - run: npm test
+
+  frontend-assets:
+    runs-on: ubuntu-latest
+    steps:
+      - run: bash scripts/build-frontend-assets.sh
+
+  dev-script-reliability-windows:
+    needs: platform-scope
+    runs-on: \${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix: \${{ fromJSON(needs.platform-scope.outputs.dev-windows-matrix) }}
+    steps:
+      - run: echo "scope=\${{ matrix.os }}"
+
+  release-snapshot:
+    needs: [frontend-assets, platform-scope]
+    runs-on: \${{ matrix.snapshotOs }}
+    strategy:
+      fail-fast: false
+      matrix: \${{ fromJSON(needs.platform-scope.outputs.release-matrix) }}
+    steps:
+      - run: echo "scope=\${{ matrix.snapshotOs }}"
+
+  smoke-windows-arm64:
+    needs: [platform-scope, release-snapshot]
+    runs-on: \${{ matrix.smokeOs }}
+    strategy:
+      fail-fast: false
+      matrix: \${{ fromJSON(needs.platform-scope.outputs.release-matrix) }}
+    steps:
+      - run: echo "scope=\${{ matrix.smokeOs }}"
 `;
 
 const ciChange = (head, base = WORKFLOW) =>
@@ -406,6 +579,133 @@ test("a workflow whose jobs cannot be told apart counts as changed", () => {
   assert.equal(workflowSlice(undefined, "test-backend"), null);
 });
 
+test("a lane change selects only its own suite", () => {
+  const cases = [
+    {
+      name: "the Windows ARM64 lane placeholder step",
+      head: WORKFLOW.replace(
+        'echo "scope=${{ matrix.os }}"',
+        'echo "lane=${{ matrix.os }}"',
+      ),
+      devWindows: DEV_WINDOWS_SELECTED,
+      release: RELEASE_PLACEHOLDER,
+    },
+    {
+      name: "the goreleaser build step",
+      head: WORKFLOW.replace(
+        'echo "scope=${{ matrix.snapshotOs }}"',
+        'echo "build=${{ matrix.snapshotOs }}"',
+      ),
+      devWindows: DEV_WINDOWS_PLACEHOLDER,
+      release: RELEASE_SELECTED,
+    },
+    {
+      name: "the smoke steps",
+      head: WORKFLOW.replace(
+        'echo "scope=${{ matrix.smokeOs }}"',
+        'echo "smoke=${{ matrix.smokeOs }}"',
+      ),
+      devWindows: DEV_WINDOWS_PLACEHOLDER,
+      release: RELEASE_SELECTED,
+    },
+    {
+      name: "the frontend assets the release job downloads",
+      head: WORKFLOW.replace(
+        "bash scripts/build-frontend-assets.sh",
+        "bash scripts/build-frontend-assets.sh --debug",
+      ),
+      devWindows: DEV_WINDOWS_PLACEHOLDER,
+      release: RELEASE_SELECTED,
+    },
+    {
+      name: "an unrelated job stays out of every new slice",
+      head: WORKFLOW.replace(
+        "make lint-llm-instructions",
+        "make lint-skill-sizes",
+      ),
+      devWindows: DEV_WINDOWS_PLACEHOLDER,
+      release: RELEASE_PLACEHOLDER,
+    },
+    {
+      name: "a deleted workflow",
+      head: null,
+      devWindows: DEV_WINDOWS_SELECTED,
+      release: RELEASE_SELECTED,
+    },
+  ];
+  for (const { name, head, devWindows, release } of cases) {
+    const selection = selectMatrices([CI_WORKFLOW_PATH], {
+      base: WORKFLOW,
+      head,
+    });
+    assert.deepEqual(selection.devWindows.matrix, devWindows, name);
+    assert.deepEqual(selection.release.matrix, release, name);
+    assert.deepEqual(selection.releaseSmoke.matrix, release, name);
+  }
+});
+
+test("every new suite job needs the selector through one exact form", () => {
+  // The exact needs forms keep every slice parseable, so selection stays
+  // input-driven on any ci.yml edit.
+  for (const jobId of [
+    "dev-script-reliability-windows",
+    "release-snapshot",
+    "smoke-windows-arm64",
+  ]) {
+    assert.notEqual(workflowSlice(WORKFLOW, jobId), null, jobId);
+  }
+
+  // A needs form the selector does not recognize makes the slice unsound, so
+  // it must count as changed (fail open) for that suite only.
+  const cases = [
+    {
+      name: "the Windows lane needs more than the selector",
+      head: WORKFLOW.replace(
+        "  dev-script-reliability-windows:\n    needs: platform-scope",
+        "  dev-script-reliability-windows:\n    needs: [platform-scope, frontend-assets]",
+      ),
+      devWindows: true,
+      release: false,
+    },
+    {
+      name: "the release job drops the selector",
+      head: WORKFLOW.replace(
+        "    needs: [frontend-assets, platform-scope]",
+        "    needs: [frontend-assets]",
+      ),
+      devWindows: false,
+      release: true,
+    },
+    {
+      name: "the smoke job drops the selector",
+      head: WORKFLOW.replace(
+        "  smoke-windows-arm64:\n    needs: [platform-scope, release-snapshot]",
+        "  smoke-windows-arm64:\n    needs: release-snapshot",
+      ),
+      devWindows: false,
+      release: true,
+    },
+    {
+      name: "the smoke job drops the snapshot it downloads from",
+      head: WORKFLOW.replace(
+        "  smoke-windows-arm64:\n    needs: [platform-scope, release-snapshot]",
+        "  smoke-windows-arm64:\n    needs: platform-scope",
+      ),
+      devWindows: false,
+      release: true,
+    },
+  ];
+  for (const { name, head, devWindows, release } of cases) {
+    const selection = selectMatrices([CI_WORKFLOW_PATH], {
+      base: WORKFLOW,
+      head,
+    });
+    assert.equal(selection.devWindows.platform, devWindows, name);
+    assert.equal(selection.release.platform, release, name);
+    assert.equal(selection.releaseSmoke.platform, release, name);
+  }
+});
+
 test("ci.yml defines the selector job and both suite jobs where the selector looks", () => {
   const text = readFileSync(join(repoRoot, CI_WORKFLOW_PATH), "utf8");
   for (const jobId of Object.values(SUITE_JOB_IDS)) {
@@ -433,6 +733,11 @@ const jobBlock = (text, jobId) => {
 test("every script and local action a suite job runs is one of its inputs", () => {
   const text = readFileSync(join(repoRoot, CI_WORKFLOW_PATH), "utf8");
   for (const [suite, jobId] of Object.entries(SUITE_JOB_IDS)) {
+    // Both release jobs verify against the shared release input set.
+    const scopeKey =
+      suite === "releaseSnapshot" || suite === "releaseSmoke"
+        ? "release"
+        : suite;
     const block = jobBlock(text, jobId);
     const references = [
       ...[...block.matchAll(/\bscripts\/[\w./-]+/g)].map(([path]) => path),
@@ -443,9 +748,9 @@ test("every script and local action a suite job runs is one of its inputs", () =
     assert.ok(references.length > 0, `${jobId} runs no repository file`);
     for (const reference of references) {
       assert.equal(
-        selectMatrices([reference])[suite].platform,
+        selectMatrices([reference])[scopeKey].platform,
         true,
-        `${jobId} runs ${reference}, which must be a ${suite} platform input`,
+        `${jobId} runs ${reference}, which must be a ${scopeKey} platform input`,
       );
     }
   }
@@ -772,6 +1077,8 @@ test("run writes both matrices as step outputs and a summary", async () => {
     assert.deepEqual(outputs, {
       "backend-matrix": LINUX_ONLY,
       "frontend-matrix": FULL,
+      "dev-windows-matrix": DEV_WINDOWS_PLACEHOLDER,
+      "release-matrix": RELEASE_PLACEHOLDER,
     });
     assert.match(
       readFileSync(summary, "utf8"),

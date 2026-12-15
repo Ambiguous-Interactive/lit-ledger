@@ -45,8 +45,10 @@ assert_fixed_string_in_file "GOCACHE: \${{ runner.temp }}/lit-ledger-release-bui
     "GoReleaser must write to the dedicated release snapshot cache" "$CI_WORKFLOW"
 assert_fixed_string_in_file "name: lit-ledger-windows-arm64-release-attempt-\${{ github.run_attempt }}" \
     "snapshot reruns must keep separately named archives" "$CI_WORKFLOW"
+assert_fixed_string_in_file "needs: [platform-scope, release-snapshot]" \
+    "native Windows smoke must start only after its snapshot uploads the archive" "$CI_WORKFLOW"
 assert_fixed_string_in_file "artifact-ids: \${{ needs.release-snapshot.outputs.windows-artifact-id }}" \
-    "native Windows smoke must use the archive ID from its snapshot dependency" "$CI_WORKFLOW"
+    "native Windows smoke must download the archive id its snapshot uploaded, which survives smoke-only reruns" "$CI_WORKFLOW"
 assert_fixed_string_in_file 'cache-dependency-path: package-lock.json' \
     "release workflow npm cache must key from root workspace lockfile" "$RELEASE_WORKFLOW"
 assert_absent_fixed_string_in_file 'cache-dependency-path: web/package-lock.json' \

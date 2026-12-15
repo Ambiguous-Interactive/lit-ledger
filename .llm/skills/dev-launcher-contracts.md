@@ -86,7 +86,10 @@ surfaces:
   Locked in by `scripts/workspace-dep-spec-contracts.test.sh`.
 - The Windows dev-script reliability lane MUST run on `windows-11-arm`, remain
   in `ci-success.needs`, and run the isolated npm recovery fixture and
-  `./scripts/dev.ps1.test.ps1`. The full-repo clean reinstall and Vite smoke
+  `./scripts/dev.ps1.test.ps1`. platform-scope selects the lane by its inputs
+  (`dev-windows-matrix`); events that change no dev-script input run a
+  placeholder leg on `ubuntu-slim` so the lane still reports a verdict to the
+  gate. The full-repo clean reinstall and Vite smoke
   run nightly and on manual dispatch. Both fixtures exercise the launcher’s production workspace probe and heal functions.
 
 ## Validation
