@@ -34,6 +34,8 @@ readonly APPLY_RULESETS_TEST_SCRIPT="$REPO_ROOT/scripts/apply-rulesets.test.sh"
 readonly EDITOR_SAFETY_CONTRACT_SCRIPT="$REPO_ROOT/scripts/editor-safety-contracts.test.sh"
 readonly EXEC_BIT_CONTRACT_SCRIPT="$REPO_ROOT/scripts/exec-bit-contracts.test.sh"
 readonly EXEC_BIT_BEHAVIOR_SCRIPT="$REPO_ROOT/scripts/exec-bit-contracts-unit.test.sh"
+readonly PUBLIC_EXPORT_CONTRACT_SCRIPT="$REPO_ROOT/scripts/public-export-contracts.test.sh"
+readonly PUBLIC_EXPORT_BEHAVIOR_SCRIPT="$REPO_ROOT/scripts/public-export-contracts-unit.test.sh"
 
 append_unique_path() {
     local candidate="$1"
@@ -585,6 +587,23 @@ is_exec_bit_contract_path() {
     esac
 }
 
+is_public_export_contract_path() {
+    local path="$1"
+    case "$path" in
+        scripts/public-export-contracts.test.sh|scripts/public-export-contracts-unit.test.sh)
+            return 0
+            ;;
+        # Ignore rules and git attributes change what the index tracks and
+        # how files are classified, so they re-run the tracked-tree gates.
+        public-export.manifest|scripts/large-file-allowlist.txt|.gitignore|.gitattributes|Makefile)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 is_esm_entrypoint_contract_path() {
     local path="$1"
     case "$path" in
@@ -750,6 +769,7 @@ main() {
     local run_ruleset_contracts=false
     local run_editor_safety_contracts=false
     local run_exec_bit_contracts=false
+    local run_public_export_contracts=false
     local run_esm_entrypoint_contracts=false
     local run_mobile_unused_exports=false
     local run_mobile_bundle=false
@@ -849,6 +869,9 @@ main() {
         if is_exec_bit_contract_path "$changed_path"; then
             run_exec_bit_contracts=true
         fi
+        if is_public_export_contract_path "$changed_path"; then
+            run_public_export_contracts=true
+        fi
         if is_esm_entrypoint_contract_path "$changed_path"; then
             run_esm_entrypoint_contracts=true
         fi
@@ -921,6 +944,8 @@ main() {
     run_contract_if_needed "$run_editor_safety_contracts" "$EDITOR_SAFETY_CONTRACT_SCRIPT" "editor safety contracts"
     run_contract_if_needed "$run_exec_bit_contracts" "$EXEC_BIT_CONTRACT_SCRIPT" "exec-bit contracts"
     run_contract_if_needed "$run_exec_bit_contracts" "$EXEC_BIT_BEHAVIOR_SCRIPT" "exec-bit contract behavior"
+    run_contract_if_needed "$run_public_export_contracts" "$PUBLIC_EXPORT_CONTRACT_SCRIPT" "public-export contracts"
+    run_contract_if_needed "$run_public_export_contracts" "$PUBLIC_EXPORT_BEHAVIOR_SCRIPT" "public-export contract behavior"
     run_make_target_if_needed "$run_esm_entrypoint_contracts" "test-esm-entrypoint-contracts" "ESM entrypoint contracts"
     run_npm_script_if_needed "$run_mobile_unused_exports" "check:mobile-unused-exports" "mobile unused export check"
     run_npm_script_if_needed "$run_mobile_unused_exports" "test:mobile-unused-exports" "mobile unused export guard tests"

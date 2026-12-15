@@ -1,0 +1,17 @@
+# Reviewed large-file allowlist (Focus item O5, #370).
+#
+# Every tracked file over 1 MiB (1048576 bytes) must be listed here with
+# a reason, or untracked. scripts/public-export-contracts.test.sh
+# enforces this gate.
+#
+# Format:
+#   <path>
+#       <reason line(s)>
+#
+# - Paths are relative to the repo root and sorted (C locale).
+# - Entries must name exact tracked files (no trailing slash, no '..').
+# - An entry whose file leaves the index or drops under the threshold is
+#   stale and fails the contract; remove it in the same PR.
+#
+# (No reviewed entries today. The 11.4 MB root `supervisor` binary that
+# motivated this allowlist was untracked by O5 rather than allowlisted.)

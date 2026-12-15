@@ -1,0 +1,29 @@
+# Public-export exclusion manifest (Focus item O5, #370; consumer O6,
+# #373; decision ADR 0011).
+#
+# The public repo is a fresh single commit of a verified export, so this
+# file lists every tracked path that must NOT appear in that export: one
+# entry per path — a single file (exact path) or a whole directory
+# (trailing slash) — followed by indented reason lines saying why the
+# path stays private.
+#
+# Format:
+#   <path>
+#       <reason line(s)>
+#
+# - Paths are relative to the repo root and sorted (C locale).
+# - scripts/public-export-contracts.test.sh enforces format, sortedness,
+#   duplicate-free entries, fresh (tracked) entries, and coverage of
+#   every tracked internal path in its policy.
+# - scripts/export-public-tree.sh (O6, #373) applies this manifest to
+#   the `git archive HEAD` tree.
+FUTURE-EVOLUTION.md
+    Internal roadmap brainstorm; never published.
+GOAL.md
+    Internal agent operating rules for the goal loop (never published).
+PLAN.md
+    Internal planning document: phase specs, the focus queue, and the
+    AWS low-cost cost detail stay private (ADR 0011).
+progress/
+    Internal agent session logs; ADR 0011 keeps them out of the public
+    repo entirely.

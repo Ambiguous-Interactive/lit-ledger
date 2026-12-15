@@ -105,6 +105,11 @@ assert_pattern_in_file 'scripts/exec-bit-contracts\.test\.sh' "preflight agent c
 assert_pattern_in_file 'scripts/exec-bit-contracts-unit\.test\.sh' "preflight agent contracts must be able to run exec-bit behavior tests" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'is_exec_bit_contract_path\(\)' "preflight agent contracts must define the exec-bit dispatcher" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/exec-bit-contracts\.test\.sh\|scripts/exec-bit-contracts-unit\.test\.sh' "preflight agent contracts must dispatch exec-bit checks for exec-bit contract changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/public-export-contracts\.test\.sh' "preflight agent contracts must be able to run public-export contracts" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/public-export-contracts-unit\.test\.sh' "preflight agent contracts must be able to run public-export behavior tests" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'is_public_export_contract_path\(\)' "preflight agent contracts must define the public-export dispatcher" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/public-export-contracts\.test\.sh\|scripts/public-export-contracts-unit\.test\.sh' "preflight agent contracts must dispatch public-export checks for public-export contract changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'public-export\.manifest\|scripts/large-file-allowlist\.txt\|\.gitignore\|\.gitattributes' "preflight agent contracts must dispatch public-export checks for manifest, allowlist, ignore-rule, and attribute changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'EXEC_BIT_CONTRACT_SCRIPT" --staged --fix' "preflight agent contracts must auto-repair staged shebang executable modes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'LIT_LEDGER_SKIP_PREFLIGHT_EXEC_BIT_FIX' "preflight agent contracts must allow stage-safe to avoid duplicate exec-bit repair" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'test-esm-entrypoint-contracts' "preflight agent contracts must be able to run ESM entrypoint contracts" "$PREFLIGHT_SCRIPT"
@@ -988,6 +993,40 @@ EOF
     assert_log_contains "$contract_log" "hook-preflight-contracts.test.sh" "preflight agent contracts must run hook preflight contracts for exec-bit hook-step changes"
 
     git reset --hard HEAD >/dev/null 2>&1
+
+    # The public-export contract script and the exclusion manifest are new
+    # in the O5 PR, so these fixtures may run while they are untracked or
+    # staged-only. Both save the exact pre-case bytes and restore them
+    # without `git reset --hard`, which would delete staged-only files.
+    public_export_contract_backup=""
+    assign_preflight_agent_temp_file public_export_contract_backup \
+        "public-export contract backup temp file must be creatable"
+    cp scripts/public-export-contracts.test.sh "$public_export_contract_backup"
+    echo "# public-export contract update" >> scripts/public-export-contracts.test.sh
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for public-export contract changes"
+    assert_log_contains "$contract_log" "public-export-contracts.test.sh" "preflight agent contracts must run public-export contracts for public-export contract changes"
+    assert_log_contains "$contract_log" "public-export-contracts-unit.test.sh" "preflight agent contracts must run public-export behavior tests for public-export contract changes"
+    git restore -- scripts/public-export-contracts.test.sh 2>/dev/null || true
+    cp "$public_export_contract_backup" scripts/public-export-contracts.test.sh
+    rm -f "$public_export_contract_backup"
+
+    public_export_manifest_backup=""
+    assign_preflight_agent_temp_file public_export_manifest_backup \
+        "public-export manifest backup temp file must be creatable"
+    cp public-export.manifest "$public_export_manifest_backup" 2>/dev/null || true
+    echo "# exclusion manifest update" >> public-export.manifest
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for exclusion-manifest changes"
+    assert_log_contains "$contract_log" "public-export-contracts.test.sh" "preflight agent contracts must run public-export contracts for manifest changes"
+    assert_log_contains "$contract_log" "public-export-contracts-unit.test.sh" "preflight agent contracts must run public-export behavior tests for manifest changes"
+    git restore -- public-export.manifest 2>/dev/null || true
+    if [[ -s "$public_export_manifest_backup" ]]; then
+        cp "$public_export_manifest_backup" public-export.manifest
+    else
+        rm -f public-export.manifest
+    fi
+    rm -f "$public_export_manifest_backup"
 
     echo "# release docker update" >> docker/Dockerfile
     : > "$contract_log"

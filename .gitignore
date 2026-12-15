@@ -54,11 +54,16 @@ bin/
 # tracked file with these names under cmd/ or anywhere else, and a blanket
 # `cmd/*`-style pattern is deliberately avoided so legitimate source under
 # cmd/ can never be hidden. Add a new line here whenever a cmd/* package is
-# added. (`/server` above and the tracked root `supervisor` binary are handled
-# separately.)
+# added. (`/server` above and the root `/supervisor` build output below are
+# the same class of stray binary.)
 /generate-postgres-contract-step
 /generate-settings-registry
 /check-tool-registry
+
+# The root `supervisor` binary was a tracked 11.4 MB ELF build artifact
+# (ADR 0011 baseline). O5 (#370) untracked it; ignore the stray build
+# output `go build ./cmd/supervisor` leaves at the repo root.
+/supervisor
 
 # Local runtime database artifacts
 /data/*.db

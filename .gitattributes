@@ -98,6 +98,5 @@ LICENSE         text eol=lf
 # Design-system thumbnail previews are extensionless WebP/RIFF blobs.
 design-system/.thumbnail binary
 
-# The tracked supervisor binary at the repo root is an ELF executable.
-# Pin it so the wildcard fallback cannot ever re-classify it as text.
-/supervisor binary
+# The root `supervisor` binary is untracked (O5, #370); the file on disk
+# is stray build output, not tracked content.

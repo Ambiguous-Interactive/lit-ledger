@@ -30,7 +30,6 @@ item's whole gate passes, delete its line here in the PR that lands it, and
 the tracker shows it checked. Split an item that cannot fit one session into
 lettered items in place. `[owner]` items wait on the list below.
 
-- [ ] **O5** Untrack binaries; public export exclusion manifest (#370).
 - [ ] **S4** S3 storage provider on the approved AWS SDK for Go v2 (#371).
 - [ ] **M2** Mobile library switcher, browse, and search (#372).
 - [ ] **O6** Build and verify the public export tree, scanning every file (#373, #396).
