@@ -31,7 +31,6 @@ the tracker shows it checked. Split an item that cannot fit one session into
 lettered items in place. `[owner]` items wait on the list below.
 
 - [ ] **CI1b** `[owner: rule 55]` Select the Windows ARM64 jobs and routine release snapshots by their inputs (#417).
-- [ ] **S3b** Extend the Postgres smoke to uploads, KOSync, and Calibre sync; fix gaps (#368).
 - [ ] **O4** Module `github.com/Ambiguous-Interactive/lit-ledger`, id `io.litledger.app` (#369).
 - [ ] **O5** Untrack binaries; public export exclusion manifest (#370).
 - [ ] **S4** S3 storage provider on the approved AWS SDK for Go v2 (#371).
