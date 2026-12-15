@@ -30,7 +30,6 @@ item's whole gate passes, delete its line here in the PR that lands it, and
 the tracker shows it checked. Split an item that cannot fit one session into
 lettered items in place. `[owner]` items wait on the list below.
 
-- [ ] **S4** S3 storage provider on the approved AWS SDK for Go v2 (#371).
 - [ ] **M2** Mobile library switcher, browse, and search (#372).
 - [ ] **O6** Build and verify the public export tree, scanning every file (#373, #396).
 - [ ] **S6** Default native redirect for the official app (#374).
@@ -196,8 +195,10 @@ S3 storage.
 - [ ] Implement the S3 provider for AWS. `internal/storage` already defines the
       `Provider` boundary, the optional `MultipartProvider` / `PresignProvider`
       capabilities, the `STORAGE_*` environment contract, and the local
-      provider; this item is the S3 backend behind them, and it needs an owner
-      decision on adding the AWS SDK as a dependency. Requirements:
+      provider; this item is the S3 backend behind them. The AWS SDK for Go v2
+      dependency was approved on 2026-12-04, and the provider itself is
+      implemented (S4, #371); the remaining requirements below are part of the
+      cloud rollout. Requirements:
   - private buckets with public access blocked.
   - least-privilege IAM for object read/write/delete/list by configured prefix.
   - server-side encryption through SSE-S3 or SSE-KMS.

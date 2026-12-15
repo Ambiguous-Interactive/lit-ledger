@@ -2,6 +2,7 @@ package storage
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -77,5 +78,26 @@ func TestLocalProviderDoesNotClaimOptionalCapabilities(t *testing.T) {
 	}
 	if _, ok := provider.(PresignProvider); ok {
 		t.Error("LocalProvider implements PresignProvider; it cannot mint signed URLs")
+	}
+}
+
+// Config is operator-facing application configuration. The S3 backend takes
+// credentials from the AWS SDK default chain — environment, shared config, or
+// the instance/task role — so a deployment hands the runtime a role instead of
+// baking long-lived keys into app config. If a credential field ever shows up
+// here, the deployment story regresses from "assume a role" to "store a
+// secret in the environment contract", so this test fails first.
+func TestConfigCarriesNoCredentials(t *testing.T) {
+	t.Parallel()
+
+	configType := reflect.TypeFor[Config]()
+	banned := []string{"accesskey", "secret", "credential", "token", "apikey"}
+	for field := range configType.Fields() {
+		name := strings.ToLower(field.Name)
+		for _, fragment := range banned {
+			if strings.Contains(name, fragment) {
+				t.Errorf("Config.%s looks like a credential field; credentials come from the AWS SDK default chain, not app config", field.Name)
+			}
+		}
 	}
 }

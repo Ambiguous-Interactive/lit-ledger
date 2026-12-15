@@ -26,7 +26,10 @@ var ErrNotFound = errors.New("storage: object not found")
 var ErrInvalidKey = errors.New("storage: invalid key")
 
 // ErrInvalidRange is returned by [Provider.ReadRange] when the requested
-// window is not satisfiable for the stored object.
+// window cannot be served at all for the stored object — a negative offset or
+// an offset past the object end. A window that merely extends past the object
+// end is not an error: it is capped at the last stored byte, matching HTTP
+// range semantics and the local provider's behavior.
 var ErrInvalidRange = errors.New("storage: invalid range")
 
 // MaxKeyLength bounds a storage key at the S3 object-key limit so a key that
@@ -66,7 +69,10 @@ type Provider interface {
 	Get(ctx context.Context, key string) (io.ReadCloser, error)
 
 	// ReadRange opens length bytes starting at offset. A negative length
-	// means "to the end of the object". The caller closes the reader.
+	// means "to the end of the object". A window that extends past the object
+	// end is capped at the last stored byte; an offset past the object end
+	// returns [ErrInvalidRange], as does a negative offset. The caller closes
+	// the reader.
 	ReadRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error)
 
 	// Stat reports the object without opening its body.

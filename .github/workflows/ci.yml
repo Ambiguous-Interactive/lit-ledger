@@ -397,6 +397,39 @@ jobs:
             postgres://lit_ledger:lit_ledger_test@localhost:${{ job.services.postgres.ports['5432'] }}/lit_ledger_test?sslmode=disable
         run: go test -tags fts5 ./cmd/server -run '^TestServerSmoke$' -count=1 -v
 
+  storage-s3:
+    name: S3 Storage Provider Contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          # Store the built S3 test packages under this job's key; the default
+          # shared key is already populated by another Go job.
+          cache-dependency-path: |
+            go.mod
+            go.sum
+
+      # The rig binaries are the expensive part (MinIO is a large build), and
+      # they change only when the rig script changes, so the script hash keys
+      # the cache. The script pins the exact MinIO release and KES revision.
+      - name: Cache the pinned MinIO and KES binaries
+        uses: actions/cache@v6
+        with:
+          path: .s3-rig/bin
+          key: s3-rig-${{ runner.os }}-${{ hashFiles('scripts/run-s3-storage-contracts.sh') }}
+
+      - name: Run S3 storage provider contracts against MinIO
+        shell: bash
+        env:
+          S3_RIG_DIR: ${{ github.workspace }}/.s3-rig
+        run: bash scripts/run-s3-storage-contracts.sh
+
   lint-frontend:
     name: Lint Frontend
     runs-on: ubuntu-latest
@@ -1195,6 +1228,7 @@ jobs:
       - test-backend
       - test-backend-coverage
       - postgres-migrations
+      - storage-s3
       - lint-frontend
       - test-frontend
       - test-frontend-e2e

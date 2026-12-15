@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -243,14 +242,30 @@ func TestNew(t *testing.T) {
 		}
 	})
 
-	t.Run("s3 is not built yet", func(t *testing.T) {
+	t.Run("s3", func(t *testing.T) {
 		t.Parallel()
 		provider, err := New(validS3Config())
-		if !errors.Is(err, ErrProviderUnavailable) {
-			t.Fatalf("New() error = %v, want ErrProviderUnavailable", err)
+		if err != nil {
+			t.Fatalf("New() error = %v", err)
 		}
-		if provider != nil {
-			t.Fatal("New() returned a provider alongside an error")
+		if _, ok := provider.(*S3Provider); !ok {
+			t.Fatalf("New() returned %T, want *S3Provider", provider)
+		}
+		// Construction resolves no credentials and touches no network; the
+		// default chain is consulted when an operation signs.
+	})
+
+	t.Run("s3 claims multipart and presign capabilities", func(t *testing.T) {
+		t.Parallel()
+		provider, err := New(validS3Config())
+		if err != nil {
+			t.Fatalf("New() error = %v", err)
+		}
+		if _, ok := provider.(MultipartProvider); !ok {
+			t.Error("S3Provider does not implement MultipartProvider; large uploads need it")
+		}
+		if _, ok := provider.(PresignProvider); !ok {
+			t.Error("S3Provider does not implement PresignProvider; large transfers bypass the server data path through it")
 		}
 	})
 

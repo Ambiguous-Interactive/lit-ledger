@@ -162,7 +162,7 @@ func New(c Config) (Provider, error) {
 	case KindLocal:
 		return NewLocalProvider(c.LocalRoot)
 	case KindS3:
-		return nil, fmt.Errorf("%w: the s3 backend is not implemented in this build", ErrProviderUnavailable)
+		return NewS3Provider(c)
 	default:
 		// Validate already rejected every other Kind; this arm exists so a
 		// future Kind cannot reach here silently returning a nil provider.
