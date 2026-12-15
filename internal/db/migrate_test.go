@@ -308,6 +308,142 @@ func TestPostgresMigrationUpWithDSN(t *testing.T) {
 	}
 }
 
+// TestPostgresMigrationsWaitForTheMigrationAdvisoryLock proves concurrent
+// migration processes serialize: while another holder owns the migration
+// advisory lock, ApplyMigrationsWithDialect must block instead of racing it,
+// and it must proceed cleanly once the lock releases. Holding the lock first
+// makes the wait observable and deterministic — without the lock in
+// ApplyMigrationsWithDialect, the apply completes immediately and fails this
+// test's blocked assertion. The database is the shared contract database, so
+// the apply after the release is a no-op; the lock is taken before any
+// schema statement runs, which is the behavior under test.
+//
+// The test holds the lock for at most ~2 seconds, so a parallel
+// TestPostgresMigrationUpWithDSN apply that waits behind it only pauses, and
+// never deadlocks: every holder here releases unconditionally.
+//
+// No t.Parallel here on purpose: Go runs serial tests before it resumes the
+// parallel ones, so no sibling can hold migrationMu or the advisory lock
+// while this test waits. As a parallel test it once passed spuriously — a
+// sibling holding migrationMu for three seconds satisfied the blocked
+// assertion while ApplyMigrationsWithDialect was missing the advisory lock
+// entirely.
+//
+//ci:postgres-contract
+func TestPostgresMigrationsWaitForTheMigrationAdvisoryLock(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("LIT_LEDGER_TEST_POSTGRES_DSN"))
+	if dsn == "" {
+		t.Skip("set LIT_LEDGER_TEST_POSTGRES_DSN to a disposable Postgres database to run migration-up coverage")
+	}
+
+	database, err := NewDBWithDialect(dialect.NewPostgres(), dsn, 1)
+	if err != nil {
+		t.Fatalf("NewDBWithDialect(postgres) returned error: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := database.Close(); err != nil {
+			t.Errorf("Close() returned error during cleanup: %v", err)
+		}
+	})
+
+	ctx := context.Background()
+	conn, err := database.Writer().Conn(ctx)
+	if err != nil {
+		t.Fatalf("reserving a writer connection: %v", err)
+	}
+	held := true
+	t.Cleanup(func() {
+		if held {
+			// Best effort: the session teardown drops the lock anyway.
+			_, _ = conn.ExecContext(ctx, "SELECT pg_advisory_unlock($1)", postgresMigrationLockKey)
+		}
+		if err := conn.Close(); err != nil {
+			t.Errorf("closing the holder connection: %v", err)
+		}
+	})
+	if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_lock($1)", postgresMigrationLockKey); err != nil {
+		t.Fatalf("acquiring the migration advisory lock: %v", err)
+	}
+	// Mirror the production lock session: exempt the holder from a
+	// server-side idle_session_timeout, so the held lock survives a server
+	// that is configured to end idle sessions early. Without this, the
+	// holder represents a pre-fix migrator and the server kills it mid-poll.
+	_, _ = conn.ExecContext(ctx, "SET idle_session_timeout = 0")
+
+	applyErr := make(chan error, 1)
+	go func() {
+		_, err := ApplyMigrationsWithDialect(ctx, database.Writer(), dialect.NewPostgres())
+		applyErr <- err
+	}()
+	select {
+	case err := <-applyErr:
+		t.Fatalf("ApplyMigrationsWithDialect finished while the migration advisory lock was held, want it to block behind the holder (err=%v)", err)
+	case <-time.After(2 * time.Second):
+	}
+	if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_unlock($1)", postgresMigrationLockKey); err != nil {
+		t.Fatalf("releasing the migration advisory lock: %v", err)
+	}
+	held = false
+	select {
+	case err := <-applyErr:
+		if err != nil {
+			t.Fatalf("ApplyMigrationsWithDialect failed after the lock released: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("ApplyMigrationsWithDialect did not finish within 30s of the lock release")
+	}
+}
+
+// TestPostgresMigrationsRunOnASingleConnectionWriterPool pins the deadlock
+// class the pinned lock connection removes: a writer pool capped to one
+// connection must still complete migrations, because the advisory-lock
+// connection is the same one every migration statement runs on. Before that
+// change, reserving the pool's only connection for the lock left the
+// migration statements waiting for a connection that could never free up.
+// The shared contract database is already migrated by the sibling tests, so
+// the assertion is simply that the call completes with a fully applied
+// schema whatever order the parallel tests run in.
+//
+//ci:postgres-contract
+func TestPostgresMigrationsRunOnASingleConnectionWriterPool(t *testing.T) {
+	t.Parallel()
+
+	dsn := strings.TrimSpace(os.Getenv("LIT_LEDGER_TEST_POSTGRES_DSN"))
+	if dsn == "" {
+		t.Skip("set LIT_LEDGER_TEST_POSTGRES_DSN to a disposable Postgres database to run migration-up coverage")
+	}
+
+	database, err := NewDBWithDialect(dialect.NewPostgres(), dsn, 1)
+	if err != nil {
+		t.Fatalf("NewDBWithDialect(postgres) returned error: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := database.Close(); err != nil {
+			t.Errorf("Close() returned error during cleanup: %v", err)
+		}
+	})
+	writer := database.Writer()
+	writer.SetMaxOpenConns(1)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if _, err := ApplyMigrationsWithDialect(ctx, writer, dialect.NewPostgres()); err != nil {
+		t.Fatalf("ApplyMigrationsWithDialect on a one-connection writer pool returned error: %v", err)
+	}
+
+	names, err := migrationNames(migrationFS, "migrations/postgres")
+	if err != nil {
+		t.Fatalf("listing Postgres migration names: %v", err)
+	}
+	var appliedCount int
+	if err := writer.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM schema_migrations").Scan(&appliedCount); err != nil {
+		t.Fatalf("counting Postgres schema_migrations: %v", err)
+	}
+	if appliedCount != len(names) {
+		t.Fatalf("Postgres schema_migrations count = %d, want %d", appliedCount, len(names))
+	}
+}
+
 func TestValidateMigrationStreamPostgresRejectsEmptySQLSet(t *testing.T) {
 	t.Parallel()
 

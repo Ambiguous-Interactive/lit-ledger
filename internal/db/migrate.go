@@ -10,16 +10,75 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/wallstop/lit-ledger/internal/db/dialect"
 )
 
-//go:embed all:migrations
-var migrationFS embed.FS
+// migrationFS embeds the migration streams; migrationMu serializes
+// migration runs within one process.
+var (
+	//go:embed all:migrations
+	migrationFS embed.FS
 
-var migrationMu sync.Mutex
+	migrationMu sync.Mutex
+)
+
+// postgresMigrationLockKey is the session-scoped advisory lock that
+// serializes concurrent migration processes on Postgres (pg_locks objid in
+// the advisory class). It is the FNV-1a 64 digest of
+// "lit-ledger/schema-migrations" reinterpreted as a signed 64-bit value (the
+// same bits; Postgres advisory keys are bigint), so any deployment of this
+// application computes the same key and an unrelated workload is never
+// blocked by it.
+const postgresMigrationLockKey int64 = -1899013518320404028
+
+// lockPostgresMigrations acquires the migration advisory lock on conn and
+// returns its release closure. Concurrent deploys run `migrate` in the old
+// and the new container at the same time; the per-process migrationMu cannot
+// serialize them, so the second process blocks here until the first has
+// committed, then reads the completed schema_migrations and applies nothing.
+// The lock dies with the session, so a crashed holder cannot block a deploy
+// for longer than its connections stay open.
+func lockPostgresMigrations(ctx context.Context, conn *sql.Conn) (func(), error) {
+	if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_lock($1)", postgresMigrationLockKey); err != nil {
+		return nil, fmt.Errorf("acquiring the Postgres migration advisory lock: %w", err)
+	}
+	// The lock connection idles while the migrations run on the pool's other
+	// connections, and a server-, role-, database-, or DSN-level
+	// idle_session_timeout would end this session mid-apply and silently
+	// release the advisory lock to the next migrator. Exempt the session:
+	// the parameter exists since Postgres 14, and older servers have no such
+	// timeout at all, so the discarded error is exactly the fallback.
+	// The lock connection idles while the migrations run on the pool's other
+	// connections, and a server-, role-, database-, or DSN-level
+	// idle_session_timeout would end this session mid-apply and silently
+	// release the advisory lock to the next migrator. Exempt the session:
+	// the parameter exists since Postgres 14, and older servers have no such
+	// timeout at all, so the discarded error is exactly the fallback.
+	_, _ = conn.ExecContext(ctx, "SET idle_session_timeout = 0")
+	return func() {
+		// Best effort and bounded: the unlock only speeds up the next
+		// waiter, and the session teardown releases the lock even if this
+		// call fails, so a hung Postgres must not block the deploy on the
+		// way out. A timed-out unlock discards the pooled connection, and
+		// the dropped session takes the lock with it.
+		unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		_, _ = conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", postgresMigrationLockKey)
+	}, nil
+}
 
 type migrationTransactionMode string
+
+// migrationExecutor is the query surface the migration stream needs. *sql.DB
+// and *sql.Conn both satisfy it, which lets the Postgres path run every
+// statement through its pinned lock connection.
+type migrationExecutor interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error)
+}
 
 const (
 	migrationTransactionDefault migrationTransactionMode = ""
@@ -54,6 +113,27 @@ func ApplyMigrationsWithDialect(ctx context.Context, db *sql.DB, d dialect.Diale
 	migrationMu.Lock()
 	defer migrationMu.Unlock()
 
+	// Postgres serializes concurrent migration processes on one advisory
+	// lock before any schema statement runs, so the second `migrate` of a
+	// deploy waits here and then observes the first one's completed work.
+	// Every statement then runs on the pinned connection: routing them back
+	// through the pool would deadlock a one-connection writer, because the
+	// only pool connection would be the one this lock holds.
+	var exec migrationExecutor = db
+	if d.Name() == dialect.NamePostgres {
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("reserving the Postgres migration connection: %w", err)
+		}
+		defer func() { _ = conn.Close() }()
+		unlock, err := lockPostgresMigrations(ctx, conn)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+		exec = conn
+	}
+
 	dir, err := migrationDirForDialect(d)
 	if err != nil {
 		return nil, err
@@ -67,11 +147,11 @@ func ApplyMigrationsWithDialect(ctx context.Context, db *sql.DB, d dialect.Diale
 		return nil, err
 	}
 
-	if err := createMigrationsTableWithDialect(ctx, db, d); err != nil {
+	if err := createMigrationsTableWithDialect(ctx, exec, d); err != nil {
 		return nil, err
 	}
 
-	applied, err := appliedMigrations(ctx, db)
+	applied, err := appliedMigrations(ctx, exec)
 	if err != nil {
 		return nil, err
 	}
@@ -81,7 +161,7 @@ func ApplyMigrationsWithDialect(ctx context.Context, db *sql.DB, d dialect.Diale
 		if applied[name] {
 			continue
 		}
-		if err := runMigrationWithDialect(ctx, db, d, dir, name); err != nil {
+		if err := runMigrationWithDialect(ctx, exec, d, dir, name); err != nil {
 			return newlyApplied, fmt.Errorf("migration %q: %w", name, err)
 		}
 		newlyApplied = append(newlyApplied, name)
@@ -124,11 +204,11 @@ func validateMigrationStream(d dialect.Dialect, dir string, names []string) erro
 	return nil
 }
 
-func createMigrationsTable(ctx context.Context, db *sql.DB) error {
+func createMigrationsTable(ctx context.Context, db migrationExecutor) error {
 	return createMigrationsTableWithDialect(ctx, db, dialect.NewSQLite())
 }
 
-func createMigrationsTableWithDialect(ctx context.Context, db *sql.DB, d dialect.Dialect) error {
+func createMigrationsTableWithDialect(ctx context.Context, db migrationExecutor, d dialect.Dialect) error {
 	query := migrationsTableSQL(d)
 	if _, err := db.ExecContext(ctx, query); err != nil {
 		return fmt.Errorf("creating schema_migrations table: %w", err)
@@ -160,7 +240,7 @@ func migrationAppliedAtType(d dialect.Dialect) string {
 	return "INTEGER"
 }
 
-func appliedMigrations(ctx context.Context, db *sql.DB) (map[string]bool, error) {
+func appliedMigrations(ctx context.Context, db migrationExecutor) (map[string]bool, error) {
 	rows, err := db.QueryContext(ctx, "SELECT name FROM schema_migrations")
 	if err != nil {
 		return nil, fmt.Errorf("querying applied migrations: %w", err)
@@ -185,13 +265,13 @@ func runMigration(ctx context.Context, db *sql.DB, name string) error {
 	return runMigrationWithDialect(ctx, db, dialect.NewSQLite(), "migrations", name)
 }
 
-func runMigrationWithDialect(ctx context.Context, db *sql.DB, d dialect.Dialect, dir, name string) error {
+func runMigrationWithDialect(ctx context.Context, db migrationExecutor, d dialect.Dialect, dir, name string) error {
 	return runMigrationFromFSWithDialect(ctx, db, migrationFS, d, dir, name)
 }
 
 func runMigrationFromFSWithDialect(
 	ctx context.Context,
-	db *sql.DB,
+	db migrationExecutor,
 	fsys fs.FS,
 	d dialect.Dialect,
 	dir string,
@@ -240,7 +320,7 @@ func migrationRecordSQL(d dialect.Dialect) string {
 
 func runMigrationWithoutTransaction(
 	ctx context.Context,
-	db *sql.DB,
+	db migrationExecutor,
 	d dialect.Dialect,
 	content []byte,
 	name string,

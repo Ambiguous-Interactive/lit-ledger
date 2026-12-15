@@ -10,6 +10,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- The Postgres CI smoke drives the private EPUB intake end to end: it reserves a session, stages the file, waits for the malware scan and validation workers, publishes the copy onto a book, and then syncs KOReader reading progress for it with the invited member's credential. Two `migrate` runs against the same fresh Postgres database at once, as overlapping deploys do, are part of the smoke.
+
 - The Android app's release build can sign in to a server at `http://localhost` or `http://127.0.0.1`, as the app's server check already allowed. Every other server still needs HTTPS. Sign-in on Android no longer completes twice when the browser hands the app its redirect, and no longer fails when Android reports the browser closed before the redirect arrives. The `Mobile E2E` workflow installs an x86_64 preview APK on an Android emulator and signs it in to the test OIDC stack with Maestro.
 
 - Contributors can test single sign-on end to end without a real identity provider. `docker compose -f docker/docker-compose.oidc-test.yml up --build --wait` starts the server image with a test OIDC issuer that signs in one fixed user after a button press, and allows the mobile app's `litledger:///auth/callback` redirect. `npm run test:e2e:compose --workspace web` then redeems an OIDC invitation in Chromium and completes the sign-in the app performs. The issuer signs anyone in, so the stack binds to loopback and is for test machines only.
@@ -441,6 +443,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   (GO-2026-6061, xDS RBAC and HTTP/2 transport server vulnerabilities).
 
 ### Fixed
+
+- Two `lit-ledger migrate` processes on Postgres, which overlapping deploys start, no longer race on a fresh database. Each run takes a session-scoped advisory lock first, so the second waits, sees the finished `schema_migrations`, and applies nothing; previously both could apply the same migration and one failed with duplicate-key errors. Every migration statement then runs on the lock's own connection, so a writer pool capped to one connection cannot deadlock behind the lock, and the lock session ignores an operator-set `idle_session_timeout`, so the server cannot end it mid-apply and silently release the lock. The lock dies with the session, so a crashed holder cannot block the next deploy, and the bounded, best-effort unlock after the apply never blocks one either.
 
 - Exporting all Expo platforms bundles the iOS and Android apps together.
 

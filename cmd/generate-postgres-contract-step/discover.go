@@ -41,6 +41,8 @@ const dbTestPackageName = "db"
 // the order stays explicit rather than implicit.
 var setBOrder = []string{
 	"TestPostgresMigrationUpWithDSN",
+	"TestPostgresMigrationsWaitForTheMigrationAdvisoryLock",
+	"TestPostgresMigrationsRunOnASingleConnectionWriterPool",
 }
 
 // discoverContractTests parses every `*_test.go` file in dir (package

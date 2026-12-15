@@ -1,9 +1,13 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/md5" //#nosec G501 -- KOReader's wire document identity is an MD5 of the EPUB bytes
+	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -25,6 +29,7 @@ import (
 	"go.yaml.in/yaml/v4"
 
 	"github.com/wallstop/lit-ledger/internal/db/dialect"
+	"github.com/wallstop/lit-ledger/internal/models"
 )
 
 // smokeChildEnv makes the test binary run main() instead of the tests, so the
@@ -64,6 +69,7 @@ func TestServerSmoke(t *testing.T) {
 		if dsn == "" {
 			t.Skip("set LIT_LEDGER_TEST_POSTGRES_DSN to a disposable Postgres server to boot the server on Postgres")
 		}
+		assertConcurrentMigrateSerializes(t, dsn)
 		smokeDSN := createSmokePostgresDatabase(t, dsn)
 		runServerSmoke(t, dialect.NamePostgres, []string{
 			"DATA_DIR=" + t.TempDir(),
@@ -77,6 +83,13 @@ func TestServerSmoke(t *testing.T) {
 func runServerSmoke(t *testing.T, dialectName string, env []string) {
 	port := freeLoopbackPort(t)
 	env = append(env, "PORT="+strconv.Itoa(port), "LIT_LEDGER_OTEL_BUNDLED=false")
+	// The EPUB intake stage needs the scan worker, and the worker needs a
+	// clamd socket: the smoke's stub answers a clean verdict for every
+	// INSTREAM scan. Unix-domain sockets do not exist on Windows, so the
+	// intake stage (only) is skipped there and the rest of the smoke runs.
+	if runtime.GOOS != "windows" {
+		env = append(env, "STORAGE_CLAMD_SOCKET="+startSmokeClamd(t))
+	}
 
 	first := runSmokeChild(t, env, "migrate")
 	if !strings.Contains(first, "migrate: "+dialectName+" schema is current; applied ") || strings.Contains(first, "applied 0 migrations") {
@@ -127,7 +140,18 @@ func runServerSmoke(t *testing.T, dialectName string, env []string) {
 	if statuses := client.list("/api/reading-status", member); len(statuses) != 1 {
 		t.Errorf("member GET /api/reading-status returned %d rows, want 1", len(statuses))
 	}
-	client.do(http.MethodPost, "/api/opds-credentials", member, map[string]any{"libraryId": library, "label": "e-reader", "progressSync": true}, http.StatusCreated)
+	// The invited member's reading-device credential doubles as the KOSync
+	// identity, so the family-member journey below can sync progress.
+	credential := client.do(http.MethodPost, "/api/opds-credentials", member, map[string]any{"libraryId": library, "label": "e-reader", "progressSync": true}, http.StatusCreated)
+
+	// The admin stages a private EPUB, the scan worker clears it, and
+	// publication attaches it to the family's book; the invited member then
+	// syncs reading progress for that copy through KOSync. This is the
+	// C-track journey: upload -> publish -> read -> sync progress. Windows
+	// has no clamd socket, so the scan worker cannot clear an upload there.
+	if runtime.GOOS != "windows" {
+		smokeEPUBIntake(t, client, admin, member, credential, library, book)
+	}
 
 	wantBackup := http.StatusCreated
 	if dialectName == dialect.NamePostgres {
@@ -137,6 +161,276 @@ func runServerSmoke(t *testing.T, dialectName string, env []string) {
 
 	sweepSmokeGetRoutes(t, client, admin)
 	client.do(http.MethodDelete, bookPath, admin, nil, http.StatusNoContent)
+}
+
+// smokeUploadID is the fixed upload session id of the intake stage. A stable
+// id keeps the stage retryable across the SQLite and Postgres subtests.
+const smokeUploadID = "5f0cd9be-7f8e-4f22-9a63-4d0f0b3d2e91"
+
+// smokeEPUB builds the minimal EPUB the intake stage uploads: a stored
+// mimetype entry, a container pointing at the OPF, and one xhtml chapter.
+func smokeEPUB(t *testing.T) []byte {
+	t.Helper()
+	var epub bytes.Buffer
+	writer := zip.NewWriter(&epub)
+	add := func(name, body string, method uint16) {
+		t.Helper()
+		entry, err := writer.CreateHeader(&zip.FileHeader{Name: name, Method: method})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(entry, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("mimetype", "application/epub+zip", zip.Store)
+	add("META-INF/container.xml", `<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles><rootfile full-path="Smoke%20Signals.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`, zip.Deflate)
+	add("Smoke Signals.opf", `<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="id" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">urn:uuid:9da5d066-24fa-4eaa-b7e3-9f2b35783b5e</dc:identifier><dc:title>Smoke Signals</dc:title><dc:creator>Smoke Author</dc:creator><dc:language>en</dc:language><meta property="dcterms:modified">2026-12-01T00:00:00Z</meta></metadata><manifest><item id="content" href="book.xhtml" media-type="application/xhtml+xml" properties="nav"/></manifest><spine><itemref idref="content"/></spine></package>`, zip.Deflate)
+	add("book.xhtml", `<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en" xml:lang="en"><head><title>Smoke Signals</title></head><body><nav epub:type="toc"><ol><li><a href="#test">Smoke</a></li></ol></nav><h1 id="test">Smoke Signals</h1></body></html>`, zip.Deflate)
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return epub.Bytes()
+}
+
+// smokeDocumentDigest returns the KOReader document alias the server derives
+// from a published copy: an MD5 over sampled 1 KiB ranges, which for a
+// fixture smaller than the first two ranges is the digest of every byte.
+func smokeDocumentDigest(content []byte) string {
+	sample := content[:min(len(content), 2048)]
+	//#nosec G401 -- KOReader's wire document identity, never an asset identity
+	return fmt.Sprintf("%x", md5.Sum(sample))
+}
+
+// startSmokeClamd serves the clamd INSTREAM protocol on a private Unix
+// socket and answers every scan with a clean verdict, so the real scan
+// worker clears staged uploads. The socket path is absolute, as the storage
+// configuration requires.
+func startSmokeClamd(t *testing.T) string {
+	t.Helper()
+	socket := filepath.Join(t.TempDir(), "smoke-clamd.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatalf("listening on the smoke clamd socket: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go serveSmokeClamdScan(conn)
+		}
+	}()
+	return socket
+}
+
+// serveSmokeClamdScan drains one zINSTREAM scan and replies with a clean
+// verdict. The client sends one scan per connection, so the reply ends it.
+func serveSmokeClamdScan(conn net.Conn) {
+	defer func() { _ = conn.Close() }()
+	if err := conn.SetDeadline(time.Now().Add(time.Minute)); err != nil {
+		return
+	}
+	header := make([]byte, len("zINSTREAM\x00"))
+	if _, err := io.ReadFull(conn, header); err != nil || string(header) != "zINSTREAM\x00" {
+		return
+	}
+	var length [4]byte
+	chunk := make([]byte, 64*1024)
+	for {
+		if _, err := io.ReadFull(conn, length[:]); err != nil {
+			return
+		}
+		size := binary.BigEndian.Uint32(length[:])
+		if size == 0 {
+			_, _ = io.WriteString(conn, "stream: OK\x00")
+			return
+		}
+		if int(size) > len(chunk) {
+			return
+		}
+		if _, err := io.ReadFull(conn, chunk[:size]); err != nil {
+			return
+		}
+	}
+}
+
+// smokeEPUBIntake drives the private EPUB intake end to end: the admin
+// reserves a session, stages the bytes, waits for the scan and validation
+// workers to clear them, attaches the copy to the family's book as a new
+// edition, and then the invited member syncs reading progress for that copy
+// through KOSync with the credential issued above.
+func smokeEPUBIntake(t *testing.T, client smokeClient, admin, member string, credential map[string]any, library, book int64) {
+	t.Helper()
+	content := smokeEPUB(t)
+	scope := fmt.Sprintf("?libraryId=%d&uploadId=%s", library, smokeUploadID)
+	sessionURL := "/api/upload-sessions" + scope
+
+	client.do(http.MethodPut, sessionURL, admin, map[string]any{
+		"fileName":  "Smoke Signals.epub",
+		"sizeBytes": len(content),
+		"sha256":    fmt.Sprintf("%x", sha256.Sum256(content)),
+	}, http.StatusOK)
+
+	contentURL := "/api/upload-session-content" + scope
+	status, payload := client.requestHeaders(http.MethodPut, contentURL, map[string]string{
+		"Authorization": "Bearer " + admin,
+		"Content-Type":  "application/octet-stream",
+	}, content)
+	if status != http.StatusOK {
+		t.Fatalf("PUT %s = %d, want 200: %s", contentURL, status, bytes.TrimSpace(payload))
+	}
+
+	// The scan and validation workers run asynchronously; wait until the
+	// staged copy is clean and its metadata is parsed before the review.
+	var session map[string]any
+	for deadline := time.Now().Add(60 * time.Second); ; {
+		session = client.do(http.MethodGet, sessionURL, admin, nil, http.StatusOK)
+		status, _ := session["status"].(string)
+		scan, _ := session["scanStatus"].(string)
+		if status == string(models.UploadUploaded) && scan == string(models.UploadScanClean) && session["epubMetadata"] != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("upload session never became clean: status=%q scan=%q validationError=%v session=%v",
+				status, scan, session["validationError"], session)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	review := map[string]any{"bookId": book, "newEdition": true}
+	client.do(http.MethodPut, "/api/upload-session-review"+scope, admin, review, http.StatusOK)
+	published := client.do(http.MethodPost, "/api/upload-session-publication"+scope, admin, review, http.StatusOK)
+	assetID := smokeString(t, published, "id")
+	if published["publishedAt"] == nil {
+		t.Fatalf("published EPUB asset %s has no publishedAt: %v", assetID, published)
+	}
+
+	// The member's reading device authorizes, saves a position on the
+	// published copy, and reads the same position back. KOSync routes answer
+	// bare JSON objects rather than the API's data envelope, so these calls
+	// read the raw body.
+	device := map[string]string{
+		"X-Auth-User": smokeString(t, credential, "username"),
+		"X-Auth-Key":  fmt.Sprintf("%x", md5.Sum([]byte(smokeString(t, credential, "token")))), //#nosec G401 -- KOReader's credential digest
+	}
+	if status, payload := client.requestHeaders(http.MethodGet, "/opds/kosync/users/auth", device, nil); status != http.StatusOK {
+		t.Fatalf("GET /opds/kosync/users/auth = %d, want 200: %s", status, bytes.TrimSpace(payload))
+	}
+	document := smokeDocumentDigest(content)
+	position := map[string]any{
+		"document":   document,
+		"progress":   "/body/DocFragment[1]/body/h1.0",
+		"percentage": 0.4,
+		"device":     "smoke-reader",
+		"device_id":  "smoke-reader",
+	}
+	positionBody, err := json.Marshal(position)
+	if err != nil {
+		t.Fatalf("encoding the KOSync position: %v", err)
+	}
+	putDevice := map[string]string{"Content-Type": "application/json"}
+	for key, value := range device {
+		putDevice[key] = value
+	}
+	if status, payload := client.requestHeaders(http.MethodPut, "/opds/kosync/syncs/progress", putDevice, positionBody); status != http.StatusOK {
+		t.Fatalf("PUT /opds/kosync/syncs/progress = %d, want 200: %s", status, bytes.TrimSpace(payload))
+	}
+	status, payload = client.requestHeaders(http.MethodGet, "/opds/kosync/syncs/progress/"+document, device, nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET /opds/kosync/syncs/progress/%s = %d, want 200: %s", document, status, bytes.TrimSpace(payload))
+	}
+	var saved map[string]any
+	if err := json.Unmarshal(payload, &saved); err != nil {
+		t.Fatalf("decoding the saved KOSync position %s: %v", payload, err)
+	}
+	if saved["progress"] != position["progress"] {
+		t.Fatalf("GET /opds/kosync/syncs/progress/%s returned progress %v, want %v", document, saved["progress"], position["progress"])
+	}
+}
+
+// assertConcurrentMigrateSerializes runs two `migrate` processes against one
+// fresh Postgres database at the same time, the way overlapping deploys do.
+// Serialization means both succeed and exactly one applies the full schema
+// while the other applies nothing: a partial apply, a split apply, or a
+// duplicate apply all fail the exact [0, full] comparison.
+func assertConcurrentMigrateSerializes(t *testing.T, adminDSN string) {
+	t.Helper()
+	migrateFresh := func() string {
+		t.Helper()
+		return createSmokePostgresDatabase(t, adminDSN)
+	}
+	runMigrate := func(dsn string) string {
+		t.Helper()
+		env := []string{
+			"DATA_DIR=" + t.TempDir(),
+			"DB_DIALECT=postgres",
+			"DATABASE_URL=" + dsn,
+		}
+		output, err := smokeChildCommand(t, env, "migrate").CombinedOutput()
+		if err != nil {
+			t.Fatalf("migrate run failed: %v\n%s", err, output)
+		}
+		return string(output)
+	}
+	appliedCount := func(output string) int {
+		t.Helper()
+		match := regexp.MustCompile(`applied (\d+) migrations`).FindStringSubmatch(output)
+		if match == nil {
+			t.Fatalf("migrate output has no applied count:\n%s", output)
+		}
+		count, err := strconv.Atoi(match[1])
+		if err != nil {
+			t.Fatalf("parsing the applied count from %q: %v", match[1], err)
+		}
+		return count
+	}
+
+	// Baseline: one clean run on a fresh database applies the whole schema.
+	expected := appliedCount(runMigrate(migrateFresh()))
+	if expected == 0 {
+		t.Fatal("a clean migrate on a fresh database applied 0 migrations")
+	}
+
+	fresh := migrateFresh()
+	children := []*exec.Cmd{
+		smokeChildCommand(t, []string{
+			"DATA_DIR=" + t.TempDir(),
+			"DB_DIALECT=postgres",
+			"DATABASE_URL=" + fresh,
+		}, "migrate"),
+		smokeChildCommand(t, []string{
+			"DATA_DIR=" + t.TempDir(),
+			"DB_DIALECT=postgres",
+			"DATABASE_URL=" + fresh,
+		}, "migrate"),
+	}
+	type migrateResult struct {
+		output string
+		err    error
+	}
+	results := make(chan migrateResult, len(children))
+	for _, cmd := range children {
+		go func() {
+			output, err := cmd.CombinedOutput()
+			results <- migrateResult{output: string(output), err: err}
+		}()
+	}
+	applied := make([]int, 0, len(children))
+	for range children {
+		result := <-results
+		if result.err != nil {
+			t.Fatalf("a concurrent migrate run failed: %v\n%s", result.err, result.output)
+		}
+		applied = append(applied, appliedCount(result.output))
+	}
+	slices.Sort(applied)
+	if want := []int{0, expected}; !slices.Equal(applied, want) {
+		t.Fatalf("concurrent migrate runs applied %v, want exactly %v", applied, want)
+	}
+	t.Logf("concurrent migrate runs serialized: applied %v, want %v", applied, []int{0, expected})
 }
 
 // sweepSmokeGetRoutes requests every GET route in docs/openapi.yaml and the
@@ -223,6 +517,31 @@ func (c smokeClient) request(method, path, token string, body any) (int, []byte)
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		c.t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	payload, err := io.ReadAll(resp.Body)
+	if err != nil {
+		c.t.Fatalf("reading %s %s response: %v", method, path, err)
+	}
+	return resp.StatusCode, payload
+}
+
+// requestHeaders sends a request with explicit headers and a raw body, for
+// the binary EPUB staging and the header-authenticated KOSync routes.
+func (c smokeClient) requestHeaders(method, path string, headers map[string]string, body []byte) (int, []byte) {
+	c.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, bytes.NewReader(body))
+	if err != nil {
+		c.t.Fatalf("building %s %s: %v", method, path, err)
+	}
+	for key, value := range headers {
+		req.Header.Set(key, value)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
