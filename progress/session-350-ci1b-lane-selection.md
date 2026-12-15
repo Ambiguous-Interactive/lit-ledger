@@ -130,3 +130,17 @@ the windows-11-arm legs and the snapshot build run and must be green on
 it. The first docs-only and first Go-only events after the merge are the
 post-rollout proof that the placeholders run instead; the issue block
 records them.
+
+## Post-merge check
+
+PR #430 merged as e5c632ed with all checks green on head 57bdbc1a. The
+review bot raised five findings on the failing first head; each got a
+fix (smoke ordering, verifier leg-gate, release inputs, artifact-id
+rerun safety) and its thread resolved with the evidence.
+
+The post-merge push run for e5c632ed changed `ci.yml` and the lane
+inputs, so it failed open onto the real legs and passed: the Windows
+ARM64 dev lane in 45s, the release snapshot in 92s, and the Windows
+ARM64 smoke — run 49493822103, `CI Success` green. The selector tests,
+the guards, and the replay cover the placeholder path; the push run
+after this docs-only note is the live placeholder proof.
