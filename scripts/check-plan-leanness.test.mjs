@@ -11,6 +11,10 @@ import {
   parseArgs,
   validatePlan,
 } from "./check-plan-leanness.mjs";
+import {
+  exportNotApplicableMessage,
+  isPublicExportRun,
+} from "./lib/public-export-context.mjs";
 
 const POINTERS = `
 Completed work is logged in progress/session-NNN-*.md and CHANGELOG.md.
@@ -242,11 +246,38 @@ test("parseArgs defaults, overrides, and rejects bad input", () => {
   assert.throws(() => parseArgs(["--nope"]), /unknown argument/);
 });
 
-test("the real PLAN.md satisfies the contract", async () => {
+test("the real PLAN.md satisfies the contract", async (t) => {
+  const { existsSync } = await import("node:fs");
   const { readFile } = await import("node:fs/promises");
   const { dirname, resolve } = await import("node:path");
   const { fileURLToPath } = await import("node:url");
   const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-  const content = await readFile(resolve(repoRoot, "PLAN.md"), "utf8");
+  const targetPath = resolve(repoRoot, "PLAN.md");
+  if (!existsSync(targetPath)) {
+    if (isPublicExportRun()) {
+      // The public export excludes PLAN.md, so the export tree runs this
+      // suite without the file; the guard itself reports not-applicable
+      // there (see main()).
+      t.skip("PLAN.md is not part of this tree");
+      return;
+    }
+    // A normal checkout must always carry PLAN.md; deleting it is a
+    // regression this test has to catch, not skip.
+    assert.fail(
+      "PLAN.md is missing from the checkout; the leanness contract has no target",
+    );
+  }
+  const content = await readFile(targetPath, "utf8");
   assert.deepEqual(validatePlan(content), []);
+});
+
+test("export context is detected only through the export variable", () => {
+  assert.equal(isPublicExportRun({}), false);
+  assert.equal(isPublicExportRun({ LIT_LEDGER_PUBLIC_EXPORT: "1" }), true);
+  assert.equal(isPublicExportRun({ LIT_LEDGER_PUBLIC_EXPORT: "0" }), false);
+  assert.equal(isPublicExportRun({ LIT_LEDGER_PUBLIC_EXPORT: "yes" }), false);
+});
+
+test("the not-applicable message names the absent file", () => {
+  assert.match(exportNotApplicableMessage("PLAN.md"), /^PLAN\.md /);
 });

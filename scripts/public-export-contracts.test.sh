@@ -24,6 +24,12 @@ set -euo pipefail
 #    guards against: an internal path silently reclassified as public,
 #    and manifest drift from the tree (stale or incomplete entries).
 #
+#    Context: the gate runs in the source repo and inside a built export.
+#    `.public-export.json` (written by scripts/export-public-tree.sh)
+#    selects the export context, where the policy inverts: a manifest
+#    entry that IS tracked means an internal path leaked into the public
+#    tree, so the gate fails.
+#
 # Sizes and tracked-ness come from the git index (`git ls-files -s` plus
 # `git cat-file --batch-check`), not the worktree, so the check measures
 # tracked bytes even when a file is modified or deleted locally. This
@@ -43,6 +49,11 @@ cd "$REPO_ROOT"
 readonly MAX_TRACKED_FILE_BYTES=1048576
 readonly MANIFEST_FILE="public-export.manifest"
 readonly ALLOWLIST_FILE="scripts/large-file-allowlist.txt"
+# scripts/export-public-tree.sh writes this file into every export it
+# builds (O6a, #373). Its presence flips the manifest gate from source
+# context (entries must be tracked) to export context (entries must NOT
+# be tracked: the manifest's whole point is that these paths stay out).
+readonly PROVENANCE_FILE=".public-export.json"
 
 # Internal-path policy (ADR 0011: the private repo holds internal plans
 # and agent session logs; GOAL.md and FUTURE-EVOLUTION.md are internal
@@ -414,22 +425,147 @@ assert_sorted_and_unique() {
 # Manifest gate
 # ---------------------------------------------------------------------------
 
+# json_escape_like_writer escapes a string exactly as the export
+# script's json_escape_string does, so the manifestEntries comparison
+# below compares the escaped domain on both sides.
+json_escape_like_writer() {
+    local value="$1" out="" i c ord
+    for ((i = 0; i < ${#value}; i++)); do
+        c="${value:i:1}"
+        case "$c" in
+            \\) out+="\\\\" ;;
+            \") out+='\"' ;;
+            $'\n') out+='\n' ;;
+            $'\r') out+='\r' ;;
+            $'\t') out+='\t' ;;
+            *)
+                printf -v ord '%d' "'$c"
+                if (( ord < 32 )); then
+                    printf -v c '\\u%04x' "$ord"
+                fi
+                out+="$c"
+                ;;
+        esac
+    done
+    printf '%s' "$out"
+}
+
+# provenance_context_status classifies .public-export.json for the
+# manifest gate:
+#   absent     no provenance file (the source repository's normal state)
+#   untracked  the file exists but is not in the index; untracked state
+#              cannot flip a CI-run gate, so this stays source context
+#   malformed  the file is not valid JSON or carries no manifestEntries
+#   drift      manifestEntries disagrees with public-export.manifest
+#   export     tracked, valid, and consistent: run the export-context rule
+PROVENANCE_CONTEXT="absent"
+
+provenance_context_status() {
+    local line actual expected entry first=true
+    PROVENANCE_CONTEXT="absent"
+    if [[ ! -f "$PROVENANCE_FILE" ]]; then
+        return 0
+    fi
+    if ! git ls-files --error-unmatch "$PROVENANCE_FILE" >/dev/null 2>&1; then
+        PROVENANCE_CONTEXT="untracked"
+        return 0
+    fi
+    # A tracked provenance file must be valid JSON with the structure
+    # the writer always emits (schema 1, 40-hex sourceCommit, positive
+    # integer fileCount) before any of its content can flip the gate: a
+    # hand-planted file that only looks like the writer's output stays
+    # source context.
+    if ! command -v node >/dev/null 2>&1; then
+        contract_record_failure \
+            "node must be available to validate $PROVENANCE_FILE" \
+            "$PROVENANCE_FILE" \
+            "missing-tool" \
+            "node not found on PATH"
+        PARSE_ERRORS=$((PARSE_ERRORS + 1))
+        PROVENANCE_CONTEXT="malformed"
+        return 0
+    fi
+    if ! node -e 'const p = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); const hex40 = /^[0-9a-f]{40}$/.test(String(p?.sourceCommit ?? "")); process.exit(p && typeof p === "object" && !Array.isArray(p) && p.schema === 1 && hex40 && Number.isInteger(p.fileCount) && p.fileCount > 0 ? 0 : 1);' \
+        "$PROVENANCE_FILE" >/dev/null 2>&1; then
+        PROVENANCE_CONTEXT="malformed"
+        return 0
+    fi
+    line="$(sed -n 's/^  "manifestEntries": \[\(.*\)\],$/\1/p' "$PROVENANCE_FILE")"
+    if [[ -z "$line" ]]; then
+        PROVENANCE_CONTEXT="malformed"
+        return 0
+    fi
+    actual="$line"
+    expected=""
+    for entry in "${PARSED_PATHS[@]+"${PARSED_PATHS[@]}"}"; do
+        if [[ "$first" == true ]]; then first=false; else expected="$expected,"; fi
+        expected="$expected\"$(json_escape_like_writer "$entry")\""
+    done
+    if [[ "$actual" != "$expected" ]]; then
+        PROVENANCE_CONTEXT="drift"
+        return 0
+    fi
+    PROVENANCE_CONTEXT="export"
+}
+
 check_manifest() {
     local entry policy covered
+    local export_context=false
     parse_block_entries "$MANIFEST_FILE" "public-export manifest"
     assert_sorted_and_unique "$MANIFEST_FILE" "public-export manifest"
     MANIFEST_ENTRY_COUNT=${#PARSED_PATHS[@]}
 
-    # Every entry must resolve to tracked content; otherwise it is stale.
-    for entry in "${PARSED_PATHS[@]+"${PARSED_PATHS[@]}"}"; do
-        if ! is_tracked "$entry"; then
+    # The provenance file alone cannot flip the gate: export context
+    # needs BOTH the trusted gate-runner signal (the export script sets
+    # LIT_LEDGER_PUBLIC_EXPORT=1 for its in-export suite; a post-cutover
+    # repo sets it for its own CI) AND a tracked, valid, self-consistent
+    # provenance file. User-controlled file content without the signal
+    # stays source context, so stale-entry validation keeps firing.
+    provenance_context_status
+    case "$PROVENANCE_CONTEXT" in
+        export)
+            if [[ "${LIT_LEDGER_PUBLIC_EXPORT:-}" == "1" ]]; then
+                export_context=true
+            fi
+            ;;
+        drift)
             contract_record_failure \
-                "manifest entry must resolve to tracked content (stale entry)" \
-                "$MANIFEST_FILE" \
-                "stale-entry" \
-                "${entry}"
-        fi
-    done
+                "provenance manifestEntries must match $MANIFEST_FILE exactly" \
+                "$PROVENANCE_FILE" \
+                "manifest-drift" \
+                "export context refused"
+            ;;
+        absent|untracked|malformed)
+            # Source context: fall through with the tracked-entries rule.
+            ;;
+    esac
+
+    if [[ "$export_context" == true ]]; then
+        # Inside an export the manifest entries must be absent from the
+        # tree: a tracked entry means an internal path leaked into the
+        # public tree after the cutover.
+        for entry in "${PARSED_PATHS[@]+"${PARSED_PATHS[@]}"}"; do
+            if is_tracked "$entry"; then
+                contract_record_failure \
+                    "internal path must not be tracked inside a public export" \
+                    "$MANIFEST_FILE" \
+                    "tracked-in-export" \
+                    "${entry}"
+            fi
+        done
+    else
+        # Every entry must resolve to tracked content; otherwise it is
+        # stale.
+        for entry in "${PARSED_PATHS[@]+"${PARSED_PATHS[@]}"}"; do
+            if ! is_tracked "$entry"; then
+                contract_record_failure \
+                    "manifest entry must resolve to tracked content (stale entry)" \
+                    "$MANIFEST_FILE" \
+                    "stale-entry" \
+                    "${entry}"
+            fi
+        done
+    fi
 
     # Every tracked policy path must be covered by an entry: either the
     # identical path or a directory entry whose prefix contains it.

@@ -101,16 +101,32 @@ add_file() {
     )
 }
 
+# stage_existing_file tracks a file whose content was already written
+# (add_file would replace that content with zero bytes).
+stage_existing_file() {
+    local repo="$1"
+    local path="$2"
+    (
+        set -euo pipefail
+        cd "$repo"
+        git add -f -- "./$path"
+    )
+}
+
 # Fixture entry blocks.
 readonly BIG_PATH="assets/big.bin"
 readonly BIG_REASON="    Reviewed fixture binary for the contract behavior test."
 
 # run_case <name> <expected: pass|fail> <expected needle> <setup function>
+#           [export-signal]: pass a non-empty fifth argument to run the
+# contract with LIT_LEDGER_PUBLIC_EXPORT=1, the signal the export gate
+# runner sets inside an export.
 run_case() {
     local name="$1"
     local expected="$2"
     local expected_needle="$3"
     local setup_fn="$4"
+    local export_signal="${5:-}"
 
     local tmpdir repo output rc=0
     assign_fixture_temp_dir tmpdir \
@@ -121,10 +137,12 @@ run_case() {
     init_fixture_repo "$repo"
     "$setup_fn" "$repo"
 
-    if output="$(cd "$repo" && bash scripts/public-export-contracts.test.sh 2>&1)"; then
-        rc=0
+    if [[ -n "$export_signal" ]]; then
+        output="$(cd "$repo" && env LIT_LEDGER_PUBLIC_EXPORT=1 bash scripts/public-export-contracts.test.sh 2>&1)" || rc=$?
     else
-        rc=$?
+        # Strip an inherited signal: when this suite runs inside an
+        # export, the no-signal cases must not pick it up.
+        output="$(cd "$repo" && env -u LIT_LEDGER_PUBLIC_EXPORT bash scripts/public-export-contracts.test.sh 2>&1)" || rc=$?
     fi
 
     case "$expected" in
@@ -256,6 +274,59 @@ setup_manifest_duplicate() {
     add_file "$repo" "GOAL.md" 32
 }
 
+# Export context (O6a, #373): the export's provenance file flips the
+# manifest gate. Entries must be absent from the tree; a tracked entry
+# is an internal path that leaked into the public tree.
+setup_export_context_clean() {
+    local repo="$1"
+    write_allowlist "$repo"
+    write_manifest "$repo" "GOAL.md" "    Internal rules." "progress/" "    Internal agent session logs."
+    printf '{\n  "schema": 1,\n  "sourceCommit": "0123456789abcdef0123456789abcdef01234567",\n  "fileCount": 2,\n  "manifestEntries": ["GOAL.md","progress/"],\n  "script": "scripts/export-public-tree.sh"\n}\n' >"$repo/.public-export.json"
+    stage_existing_file "$repo" ".public-export.json"
+    add_file "$repo" "docs/note.md" 32
+}
+
+setup_export_context_tracked_internal_path() {
+    local repo="$1"
+    write_allowlist "$repo"
+    write_manifest "$repo" "GOAL.md" "    Internal rules."
+    printf '{\n  "schema": 1,\n  "sourceCommit": "0123456789abcdef0123456789abcdef01234567",\n  "fileCount": 2,\n  "manifestEntries": ["GOAL.md"],\n  "script": "scripts/export-public-tree.sh"\n}\n' >"$repo/.public-export.json"
+    stage_existing_file "$repo" ".public-export.json"
+    add_file "$repo" "GOAL.md" 32
+}
+
+# An untracked provenance file must NOT flip the gate: CI only sees
+# tracked content, so source context applies and the stale entry fails.
+setup_export_context_untracked_provenance() {
+    local repo="$1"
+    write_allowlist "$repo"
+    write_manifest "$repo" "GOAL.md" "    Internal rules."
+    printf '{\n  "manifestEntries": ["GOAL.md"],\n}\n' >"$repo/.public-export.json"
+    add_file "$repo" "docs/note.md" 32
+}
+
+# A tracked but inconsistent provenance file refuses export context with
+# a manifest-drift failure.
+setup_export_context_drifted_provenance() {
+    local repo="$1"
+    write_allowlist "$repo"
+    write_manifest "$repo" "GOAL.md" "    Internal rules."
+    printf '{\n  "schema": 1,\n  "sourceCommit": "0123456789abcdef0123456789abcdef01234567",\n  "fileCount": 2,\n  "manifestEntries": ["something-else"],\n  "script": "scripts/export-public-tree.sh"\n}\n' >"$repo/.public-export.json"
+    stage_existing_file "$repo" ".public-export.json"
+    add_file "$repo" "docs/note.md" 32
+}
+
+# Invalid JSON must not flip the gate even when its manifestEntries line
+# matches the manifest: the tracked provenance file is validated first.
+setup_export_context_malformed_provenance() {
+    local repo="$1"
+    write_allowlist "$repo"
+    write_manifest "$repo" "GOAL.md" "    Internal rules."
+    printf '{\n  "manifestEntries": ["GOAL.md"],\n}\n' >"$repo/.public-export.json"
+    stage_existing_file "$repo" ".public-export.json"
+    add_file "$repo" "docs/note.md" 32
+}
+
 # --- Cases ------------------------------------------------------------------
 
 run_case "clean small tree passes" pass "" setup_clean_small_tree
@@ -273,6 +344,23 @@ run_case "tracked internal path without manifest coverage fails" fail "internal"
 run_case "tracked internal path with manifest coverage passes" pass "" setup_manifest_internal_covered
 run_case "unsorted manifest entries fail" fail "sorted" setup_manifest_unsorted
 run_case "duplicate manifest entries fail" fail "duplicate" setup_manifest_duplicate
+run_case "export context passes when manifest entries stay untracked" pass "" setup_export_context_clean export-signal
+run_case "export context fails when a manifest entry is tracked" fail "must not be tracked inside a public export" setup_export_context_tracked_internal_path export-signal
+run_case "a consistent provenance file without the gate-runner signal stays source context" fail "stale" setup_export_context_clean
+run_case "an untracked provenance file does not flip the gate" fail "stale" setup_export_context_untracked_provenance export-signal
+run_case "a drifted provenance file refuses export context" fail "manifestEntries must match" setup_export_context_drifted_provenance
+run_case "invalid JSON provenance cannot flip the gate" fail "stale" setup_export_context_malformed_provenance export-signal
 
-echo "PASS: public-export contract behavior fixtures (15 cases)"
+# Valid JSON with the wrong structure is not export provenance either.
+setup_export_context_mistyped_provenance() {
+    local repo="$1"
+    write_allowlist "$repo"
+    write_manifest "$repo" "GOAL.md" "    Internal rules."
+    printf '{\n  "schema": 2,\n  "sourceCommit": "0123456789abcdef0123456789abcdef01234567",\n  "fileCount": 2,\n  "manifestEntries": ["GOAL.md"],\n  "script": "scripts/export-public-tree.sh"\n}\n' >"$repo/.public-export.json"
+    stage_existing_file "$repo" ".public-export.json"
+    add_file "$repo" "docs/note.md" 32
+}
+run_case "a provenance file with the wrong schema cannot flip the gate" fail "stale" setup_export_context_mistyped_provenance export-signal
+
+echo "PASS: public-export contract behavior fixtures (22 cases)"
 contract_finish

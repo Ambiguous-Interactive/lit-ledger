@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import { cliArgs } from "./lib/cli-argv.mjs";
 import { isMainModule } from "./lib/esm-entrypoint.mjs";
+import { exportNotApplicableMessage, isPublicExportRun } from "./lib/public-export-context.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -273,6 +274,16 @@ async function main() {
   try {
     content = await readFile(targetPath, "utf8");
   } catch (err) {
+    if (isPublicExportRun() && err.code === "ENOENT" && opts.file === "PLAN.md") {
+      // The public export excludes PLAN.md entirely (public-export
+      // manifest), so the source-repo leanness contract has no target.
+      // scripts/export-public-tree.sh sets the export variable for the
+      // whole gate suite; without it the missing file still fails below.
+      // Only the manifest-excluded default target qualifies: any other
+      // --file path must keep reporting its read error.
+      console.log(exportNotApplicableMessage(opts.file));
+      return;
+    }
     console.error(`unable to read ${opts.file}: ${err.message}`);
     process.exitCode = 2;
     return;

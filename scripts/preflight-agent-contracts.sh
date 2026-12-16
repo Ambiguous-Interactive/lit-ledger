@@ -36,6 +36,7 @@ readonly EXEC_BIT_CONTRACT_SCRIPT="$REPO_ROOT/scripts/exec-bit-contracts.test.sh
 readonly EXEC_BIT_BEHAVIOR_SCRIPT="$REPO_ROOT/scripts/exec-bit-contracts-unit.test.sh"
 readonly PUBLIC_EXPORT_CONTRACT_SCRIPT="$REPO_ROOT/scripts/public-export-contracts.test.sh"
 readonly PUBLIC_EXPORT_BEHAVIOR_SCRIPT="$REPO_ROOT/scripts/public-export-contracts-unit.test.sh"
+readonly PUBLIC_EXPORT_TREE_BEHAVIOR_SCRIPT="$REPO_ROOT/scripts/export-public-tree.test.sh"
 
 append_unique_path() {
     local candidate="$1"
@@ -593,6 +594,11 @@ is_public_export_contract_path() {
         scripts/public-export-contracts.test.sh|scripts/public-export-contracts-unit.test.sh)
             return 0
             ;;
+        # The export builder and its behavior fixtures share the manifest
+        # contract's path set: a change to either re-runs the export gates.
+        scripts/export-public-tree.sh|scripts/export-public-tree.test.sh)
+            return 0
+            ;;
         # Ignore rules and git attributes change what the index tracks and
         # how files are classified, so they re-run the tracked-tree gates.
         public-export.manifest|scripts/large-file-allowlist.txt|.gitignore|.gitattributes|Makefile)
@@ -946,6 +952,7 @@ main() {
     run_contract_if_needed "$run_exec_bit_contracts" "$EXEC_BIT_BEHAVIOR_SCRIPT" "exec-bit contract behavior"
     run_contract_if_needed "$run_public_export_contracts" "$PUBLIC_EXPORT_CONTRACT_SCRIPT" "public-export contracts"
     run_contract_if_needed "$run_public_export_contracts" "$PUBLIC_EXPORT_BEHAVIOR_SCRIPT" "public-export contract behavior"
+    run_contract_if_needed "$run_public_export_contracts" "$PUBLIC_EXPORT_TREE_BEHAVIOR_SCRIPT" "public-export tree builder behavior"
     run_make_target_if_needed "$run_esm_entrypoint_contracts" "test-esm-entrypoint-contracts" "ESM entrypoint contracts"
     run_npm_script_if_needed "$run_mobile_unused_exports" "check:mobile-unused-exports" "mobile unused export check"
     run_npm_script_if_needed "$run_mobile_unused_exports" "test:mobile-unused-exports" "mobile unused export guard tests"

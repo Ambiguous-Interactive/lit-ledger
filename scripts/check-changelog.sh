@@ -7,10 +7,34 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 readonly REPO_ROOT
 CHANGELOG_FILE="$REPO_ROOT/CHANGELOG.md"
 readonly CHANGELOG_FILE
+# The export provenance file marks a fresh export repository (ADR 0011);
+# see resolve_auto_range's single-commit skip.
+EXPORT_PROVENANCE_FILE="$REPO_ROOT/.public-export.json"
+readonly EXPORT_PROVENANCE_FILE
+
+# export_provenance_is_valid reports whether the provenance file parses
+# as JSON and carries the export schema with the fields the writer
+# always emits: a 40-hex sourceCommit and a positive fileCount. An
+# ordinary single-commit repository with a stray, malformed, or
+# incomplete provenance file must not reach the single-commit skip
+# below.
+export_provenance_is_valid() {
+    if ! command -v node >/dev/null 2>&1; then
+        return 1
+    fi
+    node -e 'const p = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); const hex40 = /^[0-9a-f]{40}$/.test(String(p?.sourceCommit ?? "")); process.exit(p && typeof p === "object" && p.schema === 1 && hex40 && Number.isInteger(p.fileCount) && p.fileCount > 0 ? 0 : 1);' \
+        "$EXPORT_PROVENANCE_FILE" >/dev/null 2>&1
+}
 
 MODE="auto"
 RELEASE_TAG=""
 RANGE_OVERRIDE=""
+
+# A fresh export repository holds exactly one commit (the export itself;
+# ADR 0011). There is no history to compare, so the gate has nothing to
+# enforce; resolve_auto_range returns this sentinel and the main flow
+# exits successfully.
+readonly SINGLE_COMMIT_RANGE="SINGLE_COMMIT"
 
 emit_effective_changelog() {
     if [[ "$MODE" == "staged" ]]; then
@@ -137,6 +161,22 @@ resolve_auto_range() {
         return 0
     fi
 
+    # A fresh export repository holds exactly one commit (the export
+    # itself; ADR 0011) and carries valid export provenance, and the
+    # skip only applies while the export gate runner (or, after the
+    # O7 cutover, the public repo's own reviewed CI) announces the
+    # export context. Any other single-commit repository — or one whose
+    # provenance file is missing, malformed, incomplete, or forged
+    # without the signal — still fails below: the skip must not launder
+    # a missing range.
+    if [[ "${LIT_LEDGER_PUBLIC_EXPORT:-}" == "1" ]] &&
+        [[ "$(git rev-list --count HEAD 2>/dev/null)" == "1" ]] &&
+        [[ -f "$EXPORT_PROVENANCE_FILE" ]] &&
+        export_provenance_is_valid; then
+        printf '%s\n' "$SINGLE_COMMIT_RANGE"
+        return 0
+    fi
+
     printf '\n'
 }
 
@@ -163,8 +203,21 @@ elif [[ "$MODE" == "working-tree" ]]; then
     fi
 else
     range="$RANGE_OVERRIDE"
+    single_commit_skip=false
     if [[ -z "$range" ]]; then
         range="$(resolve_auto_range)"
+        if [[ "$range" == "$SINGLE_COMMIT_RANGE" ]]; then
+            # The sentinel only ever comes from auto resolution: an
+            # explicit --range/CHANGELOG_DIFF_RANGE value is honored
+            # literally, never treated as the skip.
+            single_commit_skip=true
+            range=""
+        fi
+    fi
+
+    if [[ "$single_commit_skip" == true ]]; then
+        echo "single-commit repository: the changelog gate has no earlier commit to compare"
+        exit 0
     fi
 
     if [[ -z "$range" ]]; then

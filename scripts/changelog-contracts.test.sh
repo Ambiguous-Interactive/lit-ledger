@@ -186,9 +186,10 @@ fi
 # Functional behavior contract: verify changelog gate modes in an isolated repo.
 tmpdir=""
 tmpdir_stage_safe=""
+tmpdir_single_commit=""
 assign_changelog_temp_dir tmpdir "changelog behavior fixture temp dir must be creatable"
 assign_changelog_temp_dir tmpdir_stage_safe "stage-safe changelog fixture temp dir must be creatable"
-trap 'rm -rf "$tmpdir" "$tmpdir_stage_safe"' EXIT
+trap 'rm -rf "${tmpdir:-}" "${tmpdir_stage_safe:-}" "${tmpdir_single_commit:-}"' EXIT
 
 mkdir -p "$tmpdir/scripts"
 cp scripts/check-changelog.sh "$tmpdir/scripts/check-changelog.sh"
@@ -313,6 +314,88 @@ EOF
     run_script_expect pass \
         "auto mode must pass when range deletes docs-only files" \
         env CHANGELOG_DIFF_RANGE="HEAD~1...HEAD" bash scripts/check-changelog.sh
+popd >/dev/null
+
+# Functional behavior contract: a fresh single-commit export repository
+# (ADR 0011) has no changelog range to compare, so auto mode reports the
+# skip and passes instead of failing the export gate suite (O6a, #373).
+# A repo with any remote-tracking ref still resolves a range above, so
+# shallow CI checkouts never reach this path.
+assign_changelog_temp_dir tmpdir_single_commit "single-commit changelog fixture temp dir must be creatable"
+mkdir -p "$tmpdir_single_commit/scripts"
+cp scripts/check-changelog.sh "$tmpdir_single_commit/scripts/check-changelog.sh"
+chmod +x "$tmpdir_single_commit/scripts/check-changelog.sh"
+
+cat >"$tmpdir_single_commit/CHANGELOG.md" <<'EOF'
+# Changelog
+
+## [Unreleased]
+
+- Fresh export baseline.
+EOF
+
+pushd "$tmpdir_single_commit" >/dev/null
+
+    git init --initial-branch=main >/dev/null 2>&1
+    git config user.email "contracts@example.com"
+    git config user.name "Contracts Test"
+
+    git add CHANGELOG.md scripts/check-changelog.sh
+    git commit -m "fresh export" >/dev/null 2>&1
+
+    # Without the export provenance file the single-commit skip must NOT
+    # fire: the range error keeps applying to ordinary repositories.
+    run_script_expect fail \
+        "auto mode must still fail in a single-commit repository without export provenance" \
+        bash scripts/check-changelog.sh
+
+    # A provenance file that does not carry the export schema must not
+    # unlock the skip either.
+    printf '{}\n' >.public-export.json
+    run_script_expect fail \
+        "auto mode must still fail when the provenance file lacks the export schema" \
+        bash scripts/check-changelog.sh
+
+    # An incomplete provenance file (schema but no export fields) is not
+    # export provenance either.
+    printf '{"schema":1}\n' >.public-export.json
+    run_script_expect fail \
+        "auto mode must still fail when the provenance file lacks the export fields" \
+        bash scripts/check-changelog.sh
+
+    printf '{\n  "schema": 1,\n  "sourceCommit": "0123456789abcdef0123456789abcdef01234567",\n  "fileCount": 1\n}\n' >.public-export.json
+
+    # Even well-formed provenance does not unlock the skip without the
+    # export gate runner's signal (the export script sets it; an
+    # ordinary repository does not carry it).
+    if ! single_output="$(env LIT_LEDGER_PUBLIC_EXPORT=1 bash scripts/check-changelog.sh 2>&1)"; then
+        echo "--- unexpected single-commit failure output ---" >&2
+        while IFS= read -r single_line; do
+            printf '    %s\n' "$single_line" >&2
+        done <<<"$single_output"
+        fail "auto mode must pass in a single-commit export repository with the gate-runner signal"
+    fi
+
+    if [[ "$single_output" != *"single-commit repository"* ]]; then
+        fail "auto mode must explain the single-commit skip"
+    fi
+
+    run_script_expect fail \
+        "auto mode must still fail with well-formed provenance but no gate-runner signal" \
+        env -u LIT_LEDGER_PUBLIC_EXPORT bash scripts/check-changelog.sh
+
+    # Two commits restore a real range: HEAD~1...HEAD now has no
+    # user-visible files (only the gate script itself changed), so auto
+    # mode resolves the range and passes through the normal path.
+    cat >> CHANGELOG.md <<'EOF'
+- Second baseline entry.
+EOF
+    git add CHANGELOG.md
+    git commit -m "second commit" >/dev/null 2>&1
+
+    run_script_expect pass \
+        "auto mode must resolve HEAD~1...HEAD once a second commit exists" \
+        bash scripts/check-changelog.sh
 popd >/dev/null
 
 # Functional behavior contract: verify stage-safe runs preflight before staging

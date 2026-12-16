@@ -275,3 +275,9 @@ test("rejects missing CPU-credit overage caveats", () => {
   assert.ok(findings.some((finding) => finding.includes("EC2 T4g CPU-credit")));
   assert.ok(findings.some((finding) => finding.includes("RDS T4g CPU-credit")));
 });
+
+test("the shared export-context helper drives the in-export skip", async () => {
+  const { isPublicExportRun } = await import("./lib/public-export-context.mjs");
+  assert.equal(isPublicExportRun({ LIT_LEDGER_PUBLIC_EXPORT: "1" }), true);
+  assert.equal(isPublicExportRun({}), false);
+});

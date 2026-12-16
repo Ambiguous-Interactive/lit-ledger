@@ -343,10 +343,20 @@ PY
                 "behavioral" \
                 "ls -la $truncate_cache_path -> $(ls -la "$truncate_cache_path" 2>&1)"
         else
-            truncate -s 0 "$truncate_cache_path"
+            # Publish the zero-byte cache file with mv instead of
+            # truncating in place: the same path may still be held busy
+            # (ETXTBSY) by the verify exec inside the warm above — the
+            # in-export gate suite warms and probes back-to-back — and
+            # truncate(1) cannot write to a executing inode, while mv
+            # replaces it atomically and lands in the same 0-byte state
+            # the case needs.
+            zero_probe="$truncate_cache_path.zero-probe"
+            : >"$zero_probe"
+            chmod +x "$zero_probe"
+            mv -f "$zero_probe" "$truncate_cache_path"
             if [[ -s "$truncate_cache_path" ]]; then
                 contract_record_failure \
-                    "truncate -s 0 did not zero $truncate_cache_path; cannot exercise truncated-cache test" \
+                    "zero-probe publish did not zero $truncate_cache_path; cannot exercise truncated-cache test" \
                     "$TD_SH" \
                     "behavioral" \
                     "size $(wc -c <"$truncate_cache_path" 2>/dev/null || echo 'unknown')"
