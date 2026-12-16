@@ -1,0 +1,93 @@
+# Reviewed gitleaks skip list (Focus item O6b, #396; consumer O6, #373).
+#
+# The secret-scan gate (scripts/scan-secrets.mjs) fails when gitleaks
+# skips a path it never read — through the default config's global
+# allowlist, because the content is binary to the scanner, because the
+# file is empty, or for a symlink or archive-depth reason — unless the
+# path is reviewed here first. A key planted in an unreviewed skipped
+# path would produce zero findings, so an uncovered skip turns the scan
+# red.
+#
+# Format (same block shape as public-export.manifest):
+#   <path>
+#       <reason line(s)>
+#
+# - Paths are relative to the scanned tree root and sorted (C locale).
+#   A whole directory entry ends with a trailing slash. A path line is
+#   one literal path, spaces included; reason lines are indented.
+# - Comments start with "# " (or are exactly "#"), so a path whose name
+#   begins with "#" stays reviewable as a path line.
+# - Every entry carries its own reason lines: one reason block under
+#   several paths would leave those paths without a recorded review.
+# - This file lives in the tracked tree, so the public export and the
+#   CI tree scan each read their own copy.
+# - The gate proves the adversarial cases on fixtures: a fake key in a
+#   SQLite-shaped file, in a %-prefixed PDF-shaped file and under
+#   node_modules/ must fail the scan (scripts/scan-secrets.test.mjs).
+.cache/
+    Created in the export gate suite when it downloads pinned tools
+    (scripts/tools/tool-dispatch.sh); never tracked content.
+.git/
+    Created in the export gate suite by the export's fresh git
+    repository (O6a); never tracked content.
+.gitleaks.toml
+    The scanner's own configuration; gitleaks' default allowlist skips
+    every path containing "gitleaks.toml".
+apps/mobile/node_modules/
+    Created in the export gate suite by npm ci for the Expo workspace;
+    never tracked content.
+design-system-old/uploads/pasted-1779834106197-0.png
+    Design-system prototype screenshot upload; a raster image the
+    scanner reads only as binary.
+design-system/uploads/pasted-1779834106197-0.png
+    Design-system prototype screenshot upload; a raster image the
+    scanner reads only as binary.
+docs/adr/.gitkeep
+    Empty placeholder; zero bytes cannot hold a credential.
+go.mod
+    Go module manifest skipped by gitleaks' default allowlist; its
+    content is reviewed by the license and vulnerability gates.
+go.sum
+    Go checksum database skipped by gitleaks' default allowlist;
+    integrity is enforced by go mod verify.
+internal/api/.gitkeep
+    Empty placeholder; zero bytes cannot hold a credential.
+internal/backup/.gitkeep
+    Empty placeholder; zero bytes cannot hold a credential.
+internal/llm/.gitkeep
+    Empty placeholder; zero bytes cannot hold a credential.
+internal/metadata/.gitkeep
+    Empty placeholder; zero bytes cannot hold a credential.
+internal/models/.gitkeep
+    Empty placeholder; zero bytes cannot hold a credential.
+internal/notifications/.gitkeep
+    Empty placeholder; zero bytes cannot hold a credential.
+internal/services/.gitkeep
+    Empty placeholder; zero bytes cannot hold a credential.
+internal/sync/.gitkeep
+    Empty placeholder; zero bytes cannot hold a credential.
+node_modules/
+    Created in the export gate suite by npm ci; never tracked content.
+package-lock.json
+    npm's generated lockfile skipped by gitleaks' default allowlist; its
+    text is not secret-scanned and npm ci checksums do not cover it, so
+    the scan rejects credential-bearing URLs in the lockfile instead
+    (scripts/scan-secrets.mjs checkLockfileCredentials).
+web/dist/.gitkeep
+    Empty placeholder; zero bytes cannot hold a credential.
+web/e2e/.gitkeep
+    Empty placeholder; zero bytes cannot hold a credential.
+web/node_modules/
+    Created in the export gate suite by npm ci for the web workspace;
+    never tracked content.
+web/public/favicon.svg
+    Icon asset skipped by gitleaks' default allowlist; the SVG markup
+    is also covered by the ui-safe-html gate.
+web/public/icons.svg
+    Icon asset skipped by gitleaks' default allowlist; the SVG markup
+    is also covered by the ui-safe-html gate.
+web/src/hooks/.gitkeep
+    Empty placeholder; zero bytes cannot hold a credential.
+web/src/themes/.gitkeep
+    Empty placeholder; zero bytes cannot hold a credential.
+

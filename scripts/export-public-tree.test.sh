@@ -22,6 +22,9 @@ source "$SCRIPT_DIR/lib/contract-assertions.sh"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 readonly EXPORT_SCRIPT="scripts/export-public-tree.sh"
+# The gate suite's size: five no-Docker gates plus the Docker image build
+# gate (O6b, #373).
+readonly TOTAL_GATES=6
 # Every command require_commands demands, minus the --gates-only four
 # (node npm go make) used to build a PATH stripped of those. mktemp
 # completes the set and is spelled at runtime below: this file must not
@@ -527,6 +530,20 @@ if [[ "$crlf_rc" -eq 0 ]]; then
 fi
 if [[ "$crlf_output" != *"rewrote the archived bytes"* ]]; then
     fail "a staging rewrite must be explained: $crlf_output"
+fi
+
+# --- Case: the Docker image build gate (O6b, #373) ---------------------------
+
+# The gate suite's Docker gate must build the image through the shared
+# builder script, so the export gates and CI's export-verification job
+# run one command. The builder's own behavior is proven by
+# scripts/build-export-docker-image.test.sh; a Docker runtime is not
+# available here, so nothing builds in this fixture file.
+if ! grep -q 'build-export-docker-image.sh' "$REPO_ROOT/$EXPORT_SCRIPT"; then
+    fail "the export gate suite must build the image through scripts/build-export-docker-image.sh"
+fi
+if ! grep -q "run_docker_gate $TOTAL_GATES $TOTAL_GATES" "$REPO_ROOT/$EXPORT_SCRIPT"; then
+    fail "the Docker image build gate must be the suite's last gate ($TOTAL_GATES/$TOTAL_GATES)"
 fi
 
 # --- Case: --gates tool preflights ------------------------------------------

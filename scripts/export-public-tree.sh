@@ -19,7 +19,10 @@ set -euo pipefail
 #
 # Gates (in order): secret scan (O2), api-client contract, dependency
 # license gate (O1), and `make agent-workflow-checks`. The Docker image
-# build gate is O6b (#373, #396) and is not part of this suite yet.
+# build gate (O6b, #373) builds the production image from the export
+# through scripts/build-export-docker-image.sh; without a Docker runtime
+# on PATH it is skipped with a note, and CI's export-verification job
+# (.github/workflows/ci.yml) owns the authoritative run.
 #
 # Determinism: the export commit's identity and dates derive only from
 # the source HEAD, so two runs against the same source HEAD produce the
@@ -58,7 +61,9 @@ usage: scripts/export-public-tree.sh <dest> [--gates]
 
 With --gates the script needs the npm version pinned in package.json
 packageManager first on PATH and the go.mod toolchain selected (see
-GOAL.md "Devcontainer setup").
+GOAL.md "Devcontainer setup"). The Docker image build gate runs only
+where docker exists on PATH; without it the gate is skipped and CI's
+export-verification job runs it.
 EOF
 }
 
@@ -622,6 +627,31 @@ run_gate() {
     echo "=== export gate $index/$total passed: $name ==="
 }
 
+DOCKER_GATE_RAN=false
+
+# run_docker_gate <index> <total>: builds the production Docker image
+# from the export directory (O6b, #373) through the shared builder
+# script. The devcontainer has no Docker daemon, so a missing docker is
+# an explicit, recorded skip: the gate exists for Docker-equipped runs,
+# and CI's export-verification job runs it on every CI event. A docker
+# that is present but broken fails the gate like any other tool failure.
+run_docker_gate() {
+    local index="$1" total="$2"
+    echo ""
+    echo "=== export gate $index/$total: Docker image build ==="
+    if ! command -v docker >/dev/null 2>&1; then
+        echo "=== export gate $index/$total SKIPPED: docker is not on PATH; CI's export-verification job runs this gate ==="
+        return 0
+    fi
+    if ! "$SCRIPT_DIR/build-export-docker-image.sh" "$DEST"; then
+        echo "" >&2
+        echo "export-public-tree: gate failed: Docker image build" >&2
+        exit 1
+    fi
+    DOCKER_GATE_RAN=true
+    echo "=== export gate $index/$total passed: Docker image build ==="
+}
+
 run_gates() {
     local dest="$1"
     cd "$dest"
@@ -633,14 +663,19 @@ run_gates() {
 
     echo "Export gates run in $dest with $EXPORT_ENV_VAR=1"
 
-    run_gate "Node workspace install" 1 5 npm ci
-    run_gate "secret scan (O2)" 2 5 node scripts/scan-secrets.mjs --dir=.
-    run_gate "api-client contract" 3 5 npm run check:api-client
-    run_gate "dependency license gate (O1)" 4 5 node scripts/check-licenses.mjs
-    run_gate "agent workflow checks" 5 5 make agent-workflow-checks
+    run_gate "Node workspace install" 1 6 npm ci
+    run_gate "secret scan (O2)" 2 6 node scripts/scan-secrets.mjs --dir=.
+    run_gate "api-client contract" 3 6 npm run check:api-client
+    run_gate "dependency license gate (O1)" 4 6 node scripts/check-licenses.mjs
+    run_gate "agent workflow checks" 5 6 make agent-workflow-checks
+    run_docker_gate 6 6
 
     echo ""
-    echo "PASS: all 5 export gates passed in $dest"
+    if [[ "$DOCKER_GATE_RAN" == true ]]; then
+        echo "PASS: all 6 export gates passed in $dest"
+    else
+        echo "PASS: 5 export gates passed in $dest; the Docker image build gate was SKIPPED (no docker on PATH) — CI's export-verification job runs it"
+    fi
 }
 
 # ---------------------------------------------------------------------------

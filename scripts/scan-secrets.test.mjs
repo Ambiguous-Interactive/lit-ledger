@@ -12,24 +12,29 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
-} from "node:fs";
-import { spawnSync } from "node:child_process";
+} from "node:fs";import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
   CONFIG_PATH,
+  SKIP_LIST_PATH,
+  checkLockfileCredentials,
   commitRangeFromEvent,
   findIgnoreFiles,
   main,
   parseArgs,
+  parseSkipLines,
+  parseSkipList,
   renderReport,
   resolveGitleaks,
   scanCommits,
   scanDirectory,
   scanTree,
+  verifySkippedPaths,
 } from "./scan-secrets.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -294,7 +299,7 @@ const scanFiles = (t, files) => {
 };
 
 test("a planted fake AWS key turns the scan red", (t) => {
-  const findings = scanFiles(t, {
+  const { findings } = scanFiles(t, {
     "internal/api/fixture_test.go": awsFixture(fakeAwsKey("planted")),
   });
   assert.deepEqual(
@@ -306,7 +311,7 @@ test("a planted fake AWS key turns the scan red", (t) => {
 test("the scan decodes base64 and ignores inline allow comments", (t) => {
   const key = fakeAwsKey("encoded");
   const allow = ["gitleaks", "allow"].join(":");
-  const findings = scanFiles(t, {
+  const { findings } = scanFiles(t, {
     "encoded.txt": `blob: ${Buffer.from(`aws_access_key_id = ${key}\n`).toString("base64")}\n`,
     "inline.go": `package fixture\n\nconst accessKeyID = "${fakeAwsKey("inline")}" // ${allow}\n`,
   });
@@ -322,7 +327,7 @@ test("the scan decodes base64 and ignores inline allow comments", (t) => {
 test("allowlists cover only their fixture value, not the whole file", (t) => {
   const paths = allowlists().map(({ path }) => path);
   assert.ok(paths.length > 0);
-  const findings = scanFiles(
+  const { findings } = scanFiles(
     t,
     Object.fromEntries(
       paths.map((path) => [
@@ -341,15 +346,14 @@ test("each allowlist is still needed and holds only at its own path", (t) => {
   for (const { path, rule } of allowlists()) {
     const content = readFileSync(join(repoRoot, path), "utf8");
     const moved = `moved/${path.replaceAll("/", "_")}`;
-    const findings = scanFiles(t, { [path]: content, [moved]: content }).filter(
-      ({ RuleID }) => RuleID === rule,
-    );
+    const { findings } = scanFiles(t, { [path]: content, [moved]: content });
+    const ruleFindings = findings.filter(({ RuleID }) => RuleID === rule);
     assert.ok(
-      findings.length > 0,
+      ruleFindings.length > 0,
       `${path}: the allowlist matches nothing; delete it`,
     );
     assert.deepEqual(
-      [...new Set(findings.map(({ File }) => File))],
+      [...new Set(ruleFindings.map(({ File }) => File))],
       [moved],
       `${path}: findings should appear only at the moved copy`,
     );
@@ -631,6 +635,613 @@ test("the commit scan reads merge commits and binary diffs", (t) => {
       name,
     );
   }
+});
+
+// --- Skip review (O6b, #396) --------------------------------------------------
+//
+// gitleaks never reads some files: the default config's global allowlist
+// skips whole paths (node_modules/, *.pdf, go.mod, the scanner's own
+// config), the type sniffer skips binary content, and empty files carry
+// nothing to scan. A key planted in such a file produces zero findings,
+// so the gate must fail closed on every skipped path that the reviewed
+// list (gitleaks-skip-list) does not cover.
+
+// A file whose leading bytes the type sniffer reads as a SQLite database;
+// gitleaks skips it as binary and never scans the key inside.
+const sqliteFixture = (key) =>
+  Buffer.from(
+    `SQLite format 3\x00 filler bytes for the first page\naws_access_key_id = "${key}"\n`,
+    "utf8",
+  );
+
+test("parseSkipLines reads the pinned gitleaks debug format", () => {
+  // Lines captured from gitleaks 8.30.1 with --log-level=debug; the ANSI
+  // coloring appears even when stderr is redirected to a file.
+  const stderr = [
+    "\x1b[90m7:07AM\x1b[0m DBG skipping binary file \x1b[36mmime_type=\x1b[0mapplication/vnd.sqlite3 \x1b[36mpath=\x1b[0mdev.db",
+    "\x1b[90m7:07AM\x1b[0m DBG skipping directory: global allowlist \x1b[36mpath=\x1b[0m.git",
+    "\x1b[90m7:07AM\x1b[0m DBG skipping directory: global allowlist \x1b[36mpath=\x1b[0mnode_modules",
+    "\x1b[90m7:07AM\x1b[0m DBG skipping empty file \x1b[36mpath=\x1b[0mdocs/adr/.gitkeep",
+    "\x1b[90m7:07AM\x1b[0m DBG skipping file: global allowlist \x1b[36mpath=\x1b[0m\"sub dir/inner.go.mod\"",
+    "\x1b[90m7:07AM\x1b[0m DBG skipping symlink: follow symlinks disabled \x1b[36mpath=\x1b[0mlink.txt",
+    "7:07AM DBG skipping file: too large max_size=1MB, size=25MB path=big.bin",
+    "7:07AM DBG skipping archive: exceeds max archive depth path=outer.zip!inner.zip!deep.zip",
+    "7:07AM DBG using github.com/wasilibs/go-re2 regex engine",
+    "7:07AM TRC scanning path path=real.go",
+  ].join("\n");
+  const { skips, unattributable } = parseSkipLines(stderr);
+  assert.deepEqual(
+    skips.map(({ path }) => path),
+    [
+      "dev.db",
+      ".git",
+      "node_modules",
+      "docs/adr/.gitkeep",
+      "sub dir/inner.go.mod",
+      "link.txt",
+      "big.bin",
+      "outer.zip!inner.zip!deep.zip",
+    ],
+  );
+  assert.ok(skips.every(({ detail }) => detail.includes("skipping")));
+  assert.deepEqual(unattributable, []);
+});
+
+test("a skipping line without a parseable path is unattributable", () => {
+  const { skips, unattributable } = parseSkipLines(
+    "7:07AM WRN skipping file: permission denied",
+  );
+  assert.deepEqual(skips, []);
+  assert.equal(unattributable.length, 1);
+  assert.match(unattributable[0], /permission denied/);
+});
+
+test("parseSkipList reads the reviewed block format", () => {
+  const { entries, errors } = parseSkipList(
+    [
+      "# comment",
+      "node_modules/",
+      "    gate-suite artifact; never tracked content.",
+      "go.mod",
+      "    default allowlist skip.",
+      "    A second reason line belongs to the same entry.",
+    ].join("\n"),
+  );
+  assert.deepEqual(errors, []);
+  assert.deepEqual(entries, [
+    { path: "node_modules/", isDir: true, reasons: ["gate-suite artifact; never tracked content."] },
+    {
+      path: "go.mod",
+      isDir: false,
+      reasons: ["default allowlist skip.", "A second reason line belongs to the same entry."],
+    },
+  ]);
+});
+
+test("a skipped path with spaces stays reviewable", () => {
+  const { entries, errors } = parseSkipList(
+    "sub dir/inner.go.mod\n    default allowlist skip.\n",
+  );
+  assert.deepEqual(errors, []);
+  assert.deepEqual(entries, [
+    { path: "sub dir/inner.go.mod", isDir: false, reasons: ["default allowlist skip."] },
+  ]);
+});
+
+test("a path whose .. is inside a name stays reviewable", () => {
+  const { entries, errors } = parseSkipList(
+    "reports/version..bak\n    default allowlist skip.\n",
+  );
+  assert.deepEqual(errors, []);
+  assert.deepEqual(entries, [
+    { path: "reports/version..bak", isDir: false, reasons: ["default allowlist skip."] },
+  ]);
+});
+
+test("a quoted skip line decodes strconv.Quote escapes back to bytes", () => {
+  // Captured from gitleaks 8.30.1 for a file named tab<TAB>here.go.mod:
+  // the quoted value carries the escaped form and must decode before
+  // matching a reviewed entry.
+  const { skips } = parseSkipLines(
+    '8:27AM DBG skipping file: global allowlist path="tab\\there.go.mod"',
+  );
+  assert.deepEqual(skips.map(({ path }) => path), ["tab\there.go.mod"]);
+});
+
+test("an escaped skip line is covered by an entry holding the real bytes", (t) => {
+  const root = tempDir(t, "scan-secrets-skip-list-");
+  writeTree(root, {
+    [SKIP_LIST_PATH]: "tab\there.go.mod\n    default allowlist skip.\n",
+  });
+  const skipped = verifySkippedPaths(
+    root,
+    '8:27AM DBG skipping file: global allowlist path="tab\\there.go.mod"',
+  );
+  assert.deepEqual(skipped.map(({ path }) => path), ["tab\there.go.mod"]);
+});
+
+test("a non-BMP escape decodes to its code point", () => {
+  const { skips } = parseSkipLines(
+    '8:27AM DBG skipping file: global allowlist path="emoji\\U0001F600.go.mod"',
+  );
+  assert.deepEqual(skips.map(({ path }) => path), [
+    `emoji${String.fromCodePoint(0x1f600)}.go.mod`,
+  ]);
+});
+
+test("Windows separators normalize to the reviewed entry form", () => {
+  const { skips } = parseSkipLines(
+    "8:27AM DBG skipping empty file path=docs\\adr\\.gitkeep",
+    "win32",
+  );
+  assert.deepEqual(skips.map(({ path }) => path), ["docs/adr/.gitkeep"]);
+});
+
+test("a POSIX path keeps a literal backslash", () => {
+  const { skips } = parseSkipLines(
+    "8:27AM DBG skipping file: global allowlist path=docs/adr\\.gitkeep",
+    "linux",
+  );
+  assert.deepEqual(skips.map(({ path }) => path), ["docs/adr\\.gitkeep"]);
+});
+
+test("a credential-bearing lockfile URL fails the scan", (t) => {
+  const root = tempDir(t, "scan-secrets-lockfile-");
+  writeTree(root, {
+    "package-lock.json": JSON.stringify({
+      name: "fixture",
+      lockfileVersion: 3,
+      packages: {
+        "node_modules/secret-pkg": {
+          resolved: `https://user:${fakeAwsKey("lock")}@registry.example/secret-pkg.tgz`,
+        },
+      },
+    }),
+  });
+  assert.throws(
+    () => checkLockfileCredentials(root),
+    /credential-bearing URLs in package-lock\.json[\s\S]*"resolved" holds a URL with a password component/,
+  );
+});
+
+test("a token as the bare URL username fails the scan", (t) => {
+  for (const [name, url] of [
+    ["a GitHub token username", "https://ghp_secretvalue@registry.example/pkg.tgz"],
+    ["an AWS key username", "https://AKIAIOSFODNN7EXAMPLE@s3.example/pkg.tgz"],
+  ]) {
+    const root = tempDir(t, "scan-secrets-lockfile-");
+    writeTree(root, {
+      "package-lock.json": JSON.stringify({
+        packages: { "node_modules/pkg": { resolved: url } },
+      }),
+    });
+    assert.throws(
+      () => checkLockfileCredentials(root),
+      /"resolved" holds a credential-bearing URL username/,
+      name,
+    );
+  }
+});
+
+test("a credential-bearing query parameter fails the scan", (t) => {
+  for (const [name, url] of [
+    ["a token parameter", "https://registry.example/pkg.tgz?token=example-secret"],
+    ["an Azure SAS signature", "https://account.blob.core.windows.net/c/pkg.tgz?sig=example-secret&exp=2027"],
+    ["an X-Amz signature", "https://s3.example/pkg.tgz?X-Amz-Signature=example-secret"],
+    ["a Google Cloud signature", "https://storage.googleapis.com/pkg.tgz?X-Goog-Signature=example-secret"],
+    ["an OAuth client secret", "https://auth.example/token?client_secret=example-secret"],
+  ]) {
+    const root = tempDir(t, "scan-secrets-lockfile-");
+    writeTree(root, {
+      "package-lock.json": JSON.stringify({
+        packages: { "node_modules/pkg": { resolved: url } },
+      }),
+    });
+    assert.throws(
+      () => checkLockfileCredentials(root),
+      /credential-bearing query parameter/,
+      name,
+    );
+  }
+});
+
+test("a clean lockfile, a scoped URL and a git user pass", (t) => {
+  const root = tempDir(t, "scan-secrets-lockfile-");
+  writeTree(root, {
+    "package-lock.json": JSON.stringify({
+      packages: {
+        "node_modules/pkg": {
+          resolved: "https://registry.example/pkg/-/pkg-1.0.0.tgz",
+        },
+        "node_modules/scoped": {
+          resolved: "https://registry.example/@scope/pkg/-/pkg-2.0.0.tgz",
+        },
+        "node_modules/cached": {
+          resolved: "https://registry.example/pkg/-/pkg-3.0.0.tgz?cache=60",
+        },
+        "node_modules/git-dep": {
+          resolved: "git+ssh://git@github.com/example/repo.git#abc123",
+        },
+      },
+    }),
+    "web/package-lock.json": JSON.stringify({ packages: {} }),
+  });
+  assert.doesNotThrow(() => checkLockfileCredentials(root));
+});
+
+test("a malformed lockfile fails closed", (t) => {
+  const root = tempDir(t, "scan-secrets-lockfile-");
+  writeTree(root, { "package-lock.json": "{not json" });
+  assert.throws(
+    () => checkLockfileCredentials(root),
+    /cannot parse the lockfile/,
+  );
+});
+
+// The lockfile's bytes are copied under a name the allowlist does not
+// skip and scanned with the same rules, so a credential in any field —
+// not only resolved URLs — is found and reported at the original path.
+test("a secret in any lockfile field is scanned at the original path", (t) => {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const digest = createHash("sha256").update("lockfile-pat").digest();
+  const pat = `ghp_${Array.from({ length: 36 }, (_, i) => alphabet[digest[i % 32] % 32]).join("")}`;
+  const root = tempDir(t, "scan-secrets-lockfile-scan-");
+  writeTree(root, {
+    "package-lock.json": JSON.stringify({
+      name: "fixture",
+      packages: { "node_modules/pkg": { resolved: "https://registry.example/pkg.tgz" } },
+      note: pat,
+    }),
+    [SKIP_LIST_PATH]:
+      "package-lock.json\n    reviewed: the content scan gives the skipped bytes equivalent coverage.\n",
+  });
+  const { findings, skipError } = scanDirectory({
+    gitleaks: gitleaks(),
+    dir: root,
+    config: configPath,
+  });
+  assert.equal(skipError, undefined);
+  assert.ok(
+    findings.some(
+      ({ File, RuleID }) =>
+        File === "package-lock.json" && RuleID === "github-pat",
+    ),
+    JSON.stringify(findings.map(({ File, RuleID }) => `${File} ${RuleID}`)),
+  );
+});
+
+test("a #-prefixed path stays reviewable next to comments", (t) => {
+  const root = tempDir(t, "scan-secrets-skip-list-");
+  writeTree(root, {
+    [SKIP_LIST_PATH]: [
+      "# a real comment",
+      "#",
+      "#credentials",
+      "    the scanner's default allowlist skips paths containing gitleaks.toml and this fixture path is shaped like one.",
+    ].join("\n"),
+  });
+  const skipped = verifySkippedPaths(
+    root,
+    "8:27AM DBG skipping file: global allowlist path=#credentials",
+  );
+  assert.deepEqual(skipped.map(({ path }) => path), ["#credentials"]);
+});
+
+test("a directory entry with a trailing slash covers the reported path", (t) => {
+  const root = tempDir(t, "scan-secrets-skip-list-");
+  writeTree(root, {
+    [SKIP_LIST_PATH]:
+      "apps/mobile/node_modules/\n    gate-suite artifact; never tracked content.\n",
+  });
+  const skipped = verifySkippedPaths(
+    root,
+    '7:07AM DBG skipping directory: global allowlist path=apps/mobile/node_modules',
+  );
+  assert.deepEqual(skipped.map(({ path }) => path), ["apps/mobile/node_modules"]);
+});
+
+test("a quoted skip line with spaces is covered by a spaced entry", (t) => {
+  const root = tempDir(t, "scan-secrets-skip-list-");
+  writeTree(root, {
+    [SKIP_LIST_PATH]:
+      "sub dir/inner.go.mod\n    default allowlist skip.\n",
+  });
+  const skipped = verifySkippedPaths(
+    root,
+    '7:07AM DBG skipping file: global allowlist path="sub dir/inner.go.mod"',
+  );
+  assert.deepEqual(skipped.map(({ path }) => path), ["sub dir/inner.go.mod"]);
+});
+
+test("parseSkipList fails closed on malformed entries", () => {
+  for (const [text, message] of [
+    ["go.mod", /gitleaks-skip-list: entry 'go\.mod' has no indented reason line/],
+    ["    orphan reason\n", /reason line before any path line/],
+    ["/absolute\n    reason\n", /without '\.\.'/],
+    ["a/../b\n    reason\n", /without '\.\.'/],
+    ["go.mod\n    reason\ngo.mod\n    reason\n", /duplicate entry/],
+    ["go.mod\n   \n", /entry 'go\.mod' has no indented reason line/],
+  ]) {
+    const { errors } = parseSkipList(text);
+    assert.ok(
+      errors.some((error) => message.test(error)),
+      `${JSON.stringify(text)}: expected ${message}, got ${JSON.stringify(errors)}`,
+    );
+  }
+});
+
+test("verifySkippedPaths passes when every skip is reviewed", (t) => {
+  const root = tempDir(t, "scan-secrets-skip-list-");
+  writeTree(root, {
+    [SKIP_LIST_PATH]: "node_modules/\n    gate-suite artifact; never tracked content.\n",
+  });
+  const skipped = verifySkippedPaths(root, "7:07AM DBG skipping directory: global allowlist path=node_modules");
+  assert.deepEqual(skipped.map(({ path }) => path), ["node_modules"]);
+});
+
+test("verifySkippedPaths fails on a path missing from the reviewed list", (t) => {
+  const root = tempDir(t, "scan-secrets-skip-list-");
+  writeTree(root, {
+    [SKIP_LIST_PATH]: "go.mod\n    default allowlist skip.\n",
+  });
+  assert.throws(
+    () =>
+      verifySkippedPaths(
+        root,
+        "7:07AM DBG skipping binary file mime_type=application/vnd.sqlite3 path=dev.db",
+      ),
+    /gitleaks skipped path\(s\) missing from gitleaks-skip-list[\s\S]*dev\.db/,
+  );
+});
+
+test("verifySkippedPaths fails when the reviewed list is missing", (t) => {
+  const root = tempDir(t, "scan-secrets-skip-list-");
+  assert.throws(
+    () =>
+      verifySkippedPaths(
+        root,
+        "7:07AM DBG skipping file: global allowlist path=go.mod",
+      ),
+    /gitleaks skipped 1 path\(s\) and gitleaks-skip-list does not exist/,
+  );
+});
+
+test("verifySkippedPaths fails closed on an unattributable skip", (t) => {
+  const root = tempDir(t, "scan-secrets-skip-list-");
+  writeTree(root, { [SKIP_LIST_PATH]: "go.mod\n    reason.\n" });
+  assert.throws(
+    () => verifySkippedPaths(root, "7:07AM WRN skipping file: permission denied"),
+    /unattributable skip/,
+  );
+});
+
+test("a symlinked skip list is rejected even when its content would pass", (t) => {
+  const root = tempDir(t, "scan-secrets-symlink-list-");
+  const outside = join(tempDir(t, "scan-secrets-outside-"), "external-list");
+  writeFileSync(outside, "node_modules\n    fabricated external review.\n");
+  writeTree(root, {});
+  symlinkSync(outside, join(root, SKIP_LIST_PATH));
+  assert.throws(
+    () =>
+      verifySkippedPaths(
+        root,
+        "7:07AM DBG skipping directory: global allowlist path=node_modules",
+      ),
+    /must be a regular file in the scanned tree.*symlink/,
+  );
+});
+
+test("a key gitleaks cannot read turns the scan red", (t) => {
+  const cases = [
+    {
+      name: "a SQLite file",
+      files: { "dev.db": sqliteFixture(fakeAwsKey("sqlite")) },
+      skipped: "dev.db",
+    },
+    {
+      name: "a %-prefixed PDF text file",
+      files: { "docs/report.pdf": `%PDF-1.4\naws_access_key_id = ${fakeAwsKey("pdf")}\n` },
+      skipped: "docs/report.pdf",
+    },
+    {
+      name: "node_modules",
+      files: {
+        "node_modules/pkg/index.js": `module.exports = "${fakeAwsKey("node")}"\n`,
+      },
+      skipped: "node_modules",
+    },
+  ];
+  for (const { name, files, skipped: path } of cases) {
+    const root = tempDir(t, "scan-secrets-skip-");
+    writeTree(root, files);
+    const { findings, skipError } = scanDirectory({
+      gitleaks: gitleaks(),
+      dir: root,
+      config: configPath,
+    });
+    assert.ok(
+      skipError !== undefined &&
+        new RegExp(`gitleaks skipped[\\s\\S]*${path.replaceAll(".", "\\.")}`).test(
+          skipError.message,
+        ),
+      `${name}: expected the scan to fail naming ${path}`,
+    );
+    assert.deepEqual(findings, [], `${name}: a skipped key is not a finding`);
+  }
+});
+
+test("findings survive a failed skip verification", (t) => {
+  const root = tempDir(t, "scan-secrets-both-");
+  const key = fakeAwsKey("both");
+  writeTree(root, {
+    "internal/api/fixture_test.go": awsFixture(key),
+    "docs/adr/.gitkeep": "",
+  });
+  const { findings, skipped, skipError } = scanDirectory({
+    gitleaks: gitleaks(),
+    dir: root,
+    config: configPath,
+  });
+  assert.deepEqual(
+    findings.map(({ File }) => File),
+    ["internal/api/fixture_test.go"],
+  );
+  assert.equal(skipped, undefined);
+  assert.match(skipError.message, /docs\/adr\/\.gitkeep/);
+});
+
+test("a reviewed skip keeps the scan green and reports the count", (t) => {
+  const root = tempDir(t, "scan-secrets-skip-reviewed-");
+  writeTree(root, {
+    [SKIP_LIST_PATH]:
+      "node_modules/\n    gate-suite artifact; never tracked content.\n",
+    "node_modules/pkg/index.js": `module.exports = "${fakeAwsKey("reviewed")}"\n`,
+  });
+  const { findings, skipped } = scanDirectory({
+    gitleaks: gitleaks(),
+    dir: root,
+    config: configPath,
+  });
+  assert.deepEqual(findings, []);
+  assert.deepEqual(skipped.map(({ path }) => path), ["node_modules"]);
+});
+
+test("renderReport reports reviewed skip counts", () => {
+  const report = renderReport([
+    {
+      label: "Tree `HEAD` export (2 files)",
+      findings: [],
+      skipped: [{ path: "go.mod", detail: "skipping file: global allowlist" }],
+    },
+    { label: "Commits `aaaaaaa..bbbbbbb`", findings: [] },
+  ]);
+  assert.match(report, /\| Scan \| Findings \| Skipped \|/);
+  assert.match(report, /\| Tree `HEAD` export \(2 files\) \| 0 \| 1 \|/);
+  assert.match(report, /\| Commits `aaaaaaa\.\.bbbbbbb` \| 0 \| - \|/);
+});
+
+test("main fails on an unreviewed skip and passes once it is reviewed", async (t) => {
+  const repo = initRepo(t);
+  writeTree(repo, { "README.md": "clean\n", "docs/adr/.gitkeep": "" });
+  commitAll(repo, "empty placeholder");
+  copyFileSync(configPath, join(repo, CONFIG_PATH));
+
+  const lines = [];
+  const code = await main([`--gitleaks=${gitleaks()}`], {
+    repoRoot: repo,
+    log: (line) => lines.push(line),
+  });
+  assert.equal(code, 1);
+  assert.ok(
+    lines.some((line) => /docs\/adr\/\.gitkeep/.test(line) && /gitleaks skipped/.test(line)),
+    lines.join("\n"),
+  );
+
+  writeTree(repo, {
+    [SKIP_LIST_PATH]: [
+      ".gitleaks.toml",
+      "    The scanner's own config; gitleaks' default allowlist skips its path.",
+      "docs/adr/.gitkeep",
+      "    empty placeholder; zero bytes hold nothing.",
+    ].join("\n"),
+  });
+  commitAll(repo, "review the gitkeep");
+  const reviewedLines = [];
+  const reviewedCode = await main([`--gitleaks=${gitleaks()}`], {
+    repoRoot: repo,
+    log: (line) => reviewedLines.push(line),
+  });
+  assert.equal(reviewedCode, 0);
+  assert.ok(
+    reviewedLines.some((line) =>
+      /gitleaks skipped 2 path\(s\); all reviewed in gitleaks-skip-list/.test(line),
+    ),
+    reviewedLines.join("\n"),
+  );
+});
+
+test("main --dir scans a directory and reports reviewed skips", async (t) => {
+  const root = tempDir(t, "scan-secrets-main-dir-");
+  writeTree(root, {
+    "README.md": "clean\n",
+    "docs/adr/.gitkeep": "",
+    [SKIP_LIST_PATH]:
+      "docs/adr/.gitkeep\n    empty placeholder; zero bytes hold nothing.\n",
+  });
+  const lines = [];
+  const code = await main([`--dir=${root}`, `--gitleaks=${gitleaks()}`], {
+    repoRoot,
+    log: (line) => lines.push(line),
+  });
+  assert.equal(code, 0);
+  assert.ok(
+    lines.some((line) =>
+      /^scan-secrets: Directory `.+`: 0 finding\(s\)$/.test(line),
+    ),
+    lines.join("\n"),
+  );
+  assert.ok(
+    lines.some((line) =>
+      /gitleaks skipped 1 path\(s\); all reviewed in gitleaks-skip-list/.test(line),
+    ),
+    lines.join("\n"),
+  );
+});
+
+test("a lockfile credential added and removed again is caught in commit history", (t) => {
+  const repo = initRepo(t);
+  writeTree(repo, { "README.md": "fixture\n" });
+  commitAll(repo, "base");
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const digest = createHash("sha256").update("commit-pat").digest();
+  const pat = `ghp_${Array.from({ length: 36 }, (_, i) => alphabet[digest[i % 32] % 32]).join("")}`;
+  writeTree(repo, {
+    "package-lock.json": JSON.stringify({
+      name: "fixture",
+      packages: { "node_modules/pkg": { resolved: "https://registry.example/pkg.tgz" } },
+      note: pat,
+    }),
+    "nested dir/package-lock.json": JSON.stringify({ note: pat }),
+    "we\tird/package-lock.json": JSON.stringify({ note: pat }),
+  });
+  commitAll(repo, "add a lockfile with a credential");
+  rmSync(join(repo, "package-lock.json"));
+  rmSync(join(repo, "nested dir/package-lock.json"), { force: true });
+  rmSync(join(repo, "we\tird/package-lock.json"), { force: true });
+  const head = commitAll(repo, "remove the lockfile");
+  copyFileSync(configPath, join(repo, CONFIG_PATH));
+
+  // The HEAD tree holds no lockfile, so only the commit scan can see it.
+  const tree = scanTree({
+    gitleaks: gitleaks(),
+    repoRoot: repo,
+    rev: "HEAD",
+    config: configPath,
+  });
+  assert.deepEqual(tree.findings, []);
+
+  const commits = scanCommits({
+    gitleaks: gitleaks(),
+    repoRoot: repo,
+    logOpts: `${git(repo, "rev-list", "--max-parents=0", "HEAD")}..${head}`,
+    label: "fixture range",
+    config: configPath,
+  });
+  const blobFindings = commits.findings.filter(
+    ({ RuleID }) => RuleID === "github-pat",
+  );
+  assert.equal(blobFindings.length, 2, JSON.stringify(blobFindings.map(({ File }) => File)));
+  const rootFinding = blobFindings.find(({ File }) =>
+    File.startsWith("package-lock.json (blob "),
+  );
+  assert.ok(rootFinding, JSON.stringify(blobFindings.map(({ File }) => File)));
+  const sharedFinding = blobFindings.find(({ File }) =>
+    File.startsWith("nested dir/package-lock.json"),
+  );
+  assert.match(
+    sharedFinding.File,
+    /^nested dir\/package-lock\.json, we\tird\/package-lock\.json \(blob [0-9a-f]{12}\)$/,
+  );
 });
 
 test("Windows resolves gitleaks through the PowerShell dispatcher", (t) => {

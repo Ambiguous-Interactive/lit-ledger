@@ -942,6 +942,39 @@ jobs:
             cat secret-scan-report.md >> "$GITHUB_STEP_SUMMARY"
           fi
 
+  export-verification:
+    name: Export Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # O6b (#373): builds the export's Docker image through CI's Docker
+    # runtime — the devcontainer has none, so this job owns the
+    # authoritative run of the export gate suite's Docker image build
+    # gate. The tree is exported fresh from HEAD and the image builds
+    # with the export directory as its context, proving the fresh-commit
+    # cutover (O7, #376) would ship a buildable tree. The other export
+    # gates (npm ci, secret scan, api-client, licenses, agent workflow
+    # checks) run in their own jobs against the same tracked content.
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Export the public tree
+        run: scripts/export-public-tree.sh "$RUNNER_TEMP/export"
+
+      - name: Build the export's Docker image
+        run: scripts/build-export-docker-image.sh "$RUNNER_TEMP/export"
+
+      - name: Record export provenance
+        run: |
+          {
+            echo '## Public export provenance'
+            echo '```json'
+            cat "$RUNNER_TEMP/export/.public-export.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   supervisor-integration:
     name: Supervisor Compose Integration
     runs-on: ubuntu-latest
@@ -1238,6 +1271,7 @@ jobs:
       - vulncheck-backend
       - license-check
       - secret-scan
+      - export-verification
       - supervisor-integration
       - frontend-assets
       - build
