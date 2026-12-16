@@ -23,6 +23,7 @@ import type {
   LibraryEPUBAssetsResponse,
   LibraryResponse,
   ListAuditEventsResponse,
+  ListBooksResponse,
   ListCollectionBooksResponse,
   ListCollectionsResponse,
   ListInvitationsResponse,
@@ -92,6 +93,7 @@ export const apiPaths = [
   "/api/auth/status",
   "/api/book-epub-asset-download",
   "/api/book-epub-assets",
+  "/api/books",
   "/api/calibre/copy-repair",
   "/api/collection-books",
   "/api/collections",
@@ -106,6 +108,7 @@ export const apiPaths = [
   "/api/profile/delete",
   "/api/profile/export",
   "/api/profile/export/storygraph",
+  "/api/search",
   "/api/server-info",
   "/api/system/status",
   "/api/upload-session-content",
@@ -325,6 +328,39 @@ export function listBookEPUBAssets(
   return requestJson<LibraryEPUBAssetsResponse>(
     "GET",
     withQuery("/api/book-epub-assets", { bookId: query.bookId }),
+    options,
+  );
+}
+
+export function listBooks(
+  query: {
+    libraryId?: number;
+    category?: number;
+    tag?: number;
+    language?: string;
+    readingStatus?: string;
+    source?: string;
+    mediaType?: string;
+    sort?: string;
+    limit?: number;
+    offset?: number;
+  } = {},
+  options: ApiClientOptions = {},
+): Promise<ListBooksResponse> {
+  return requestJson<ListBooksResponse>(
+    "GET",
+    withQuery("/api/books", {
+      libraryId: query.libraryId,
+      category: query.category,
+      tag: query.tag,
+      language: query.language,
+      readingStatus: query.readingStatus,
+      source: query.source,
+      mediaType: query.mediaType,
+      sort: query.sort,
+      limit: query.limit,
+      offset: query.offset,
+    }),
     options,
   );
 }
@@ -609,6 +645,22 @@ export function exportStoryGraphReadingHistory(
   options: ApiClientOptions = {},
 ): Promise<Response> {
   return requestResponse("GET", "/api/profile/export/storygraph", options);
+}
+
+export function searchBooks(
+  query: { q: string; libraryId?: number; limit?: number; offset?: number },
+  options: ApiClientOptions = {},
+): Promise<ListBooksResponse> {
+  return requestJson<ListBooksResponse>(
+    "GET",
+    withQuery("/api/search", {
+      q: query.q,
+      libraryId: query.libraryId,
+      limit: query.limit,
+      offset: query.offset,
+    }),
+    options,
+  );
 }
 
 export function getServerInfo(

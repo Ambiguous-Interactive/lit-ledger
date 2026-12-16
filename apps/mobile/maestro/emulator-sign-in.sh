@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Installs the preview APK on a booted emulator and runs sign-in.yaml against
-# the stack in docker/docker-compose.oidc-test.yml, which listens on the
-# host's loopback ports 8080 (server) and 9000 (test issuer).
+# Installs the preview APK on a booted emulator and runs the sign-in and
+# catalog flows against the stack in docker/docker-compose.oidc-test.yml,
+# which listens on the host's loopback ports 8080 (server) and 9000 (test
+# issuer).
 #
 #   emulator-sign-in.sh <apk> <output dir>
 #
@@ -10,7 +11,7 @@ set -euo pipefail
 
 apk=${1:?usage: emulator-sign-in.sh <apk> <output dir>}
 out=${2:?usage: emulator-sign-in.sh <apk> <output dir>}
-flow="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/sign-in.yaml"
+maestro_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 apk="$(cd "$(dirname "$apk")" && pwd)/$(basename "$apk")"
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
@@ -62,8 +63,11 @@ adb reverse tcp:9000 tcp:9000
 started=$(date +%s)
 (
   cd "$out"
-  maestro test --format junit --output "$out/maestro-report.xml" \
+  maestro test --format junit --output "$out/maestro-report-sign-in.xml" \
     --test-output-dir "$out/maestro" --debug-output "$out/maestro-debug" \
-    "$flow"
+    "$maestro_dir/sign-in.yaml"
+  maestro test --format junit --output "$out/maestro-report-catalog.xml" \
+    --test-output-dir "$out/maestro" --debug-output "$out/maestro-debug" \
+    "$maestro_dir/catalog.yaml"
 )
-summary "Maestro sign-in flow: $(($(date +%s) - started))s"
+summary "Maestro sign-in and catalog flows: $(($(date +%s) - started))s"

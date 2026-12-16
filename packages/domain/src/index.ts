@@ -410,6 +410,38 @@ export interface ListLibrariesResponse {
 
 export type LibraryResponse = ItemResponse<LibraryPayload>;
 
+/**
+ * Wire shape of one book on the catalog list and search surfaces
+ * (`GET /api/books`, `GET /api/search`). Mirrors the server's
+ * `bookListDTO`, which deliberately omits filesystem paths.
+ */
+export interface BookPayload {
+  id: number;
+  title: string;
+  subtitle?: string;
+  description?: string;
+  pageCount?: number;
+  language?: string;
+  publicationDate?: string;
+  summary?: string;
+  rating?: number;
+  publisherId?: number;
+  seriesId?: number;
+  seriesPosition?: number;
+  source: string;
+  mediaType: "unknown" | "digital" | "physical" | "both";
+  createdAt: string;
+  updatedAt: string;
+  hasCover: boolean;
+  coverImageUrl?: string;
+  coverGeneration: number;
+}
+
+export interface ListBooksResponse {
+  data: BookPayload[];
+  meta: ListMeta;
+}
+
 export interface ReserveUploadSessionRequest {
   fileName: string;
   sizeBytes: number;

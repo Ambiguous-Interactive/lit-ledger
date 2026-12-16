@@ -1,5 +1,6 @@
 import * as React from "react";
 import * as WebBrowser from "expo-web-browser";
+import { Redirect } from "expo-router";
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -13,7 +14,6 @@ import {
 } from "react-native";
 
 import { useMobileAuth } from "../src/auth/AuthProvider";
-import { useCurrentPrincipal } from "../src/data/principal";
 import { useTheme } from "../src/theme/ThemeProvider";
 import type { Theme } from "../src/theme/tokens";
 
@@ -22,12 +22,10 @@ export default function Home(): React.JSX.Element {
   const styles = React.useMemo(() => createStyles(theme), [theme]);
   const {
     status,
-    principal,
     serverBaseUrl,
     error: authError,
     beginOidcSignIn,
     completeOidcSignIn,
-    logout,
     clearError,
   } = useMobileAuth();
   const [serverUrl, setServerUrl] = React.useState(serverBaseUrl ?? "");
@@ -72,19 +70,6 @@ export default function Home(): React.JSX.Element {
     }
   };
 
-  const onLogout = async () => {
-    setSubmitting(true);
-    setFormError(null);
-    clearError();
-    try {
-      await logout();
-    } catch (caught) {
-      setFormError(errorMessage(caught));
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
   if (status === "loading") {
     return (
       <View style={styles.centered}>
@@ -94,37 +79,8 @@ export default function Home(): React.JSX.Element {
     );
   }
 
-  if (status === "authenticated" && principal) {
-    return (
-      <ScrollView
-        contentContainerStyle={styles.container}
-        keyboardShouldPersistTaps="handled"
-      >
-        <View style={styles.header}>
-          <Text style={styles.eyebrow}>lit-ledger</Text>
-          <Text style={styles.title}>Library access</Text>
-        </View>
-
-        <PrincipalPanel styles={styles} serverBaseUrl={serverBaseUrl} />
-
-        <StatusMessage styles={styles} message={authError ?? formError} />
-
-        <Pressable
-          accessibilityRole="button"
-          onPress={onLogout}
-          disabled={submitting}
-          style={({ pressed }) => [
-            styles.secondaryButton,
-            pressed && !submitting ? styles.pressedButton : null,
-            submitting ? styles.disabledButton : null,
-          ]}
-        >
-          <Text style={styles.secondaryButtonText}>
-            {submitting ? "Signing out..." : "Sign out"}
-          </Text>
-        </Pressable>
-      </ScrollView>
-    );
+  if (status === "authenticated") {
+    return <Redirect href="/catalog" />;
   }
 
   return (
@@ -182,29 +138,6 @@ export default function Home(): React.JSX.Element {
   );
 }
 
-function PrincipalPanel({
-  serverBaseUrl,
-  styles,
-}: {
-  serverBaseUrl: string | null;
-  styles: ReturnType<typeof createStyles>;
-}): React.JSX.Element | null {
-  const { data: principal } = useCurrentPrincipal();
-  if (!principal) {
-    return null;
-  }
-  return (
-    <View style={styles.panel}>
-      <Text style={styles.label}>Signed in as</Text>
-      <Text style={styles.primaryText}>{principal.user.displayName}</Text>
-      {principal.user.email ? (
-        <Text style={styles.secondaryText}>{principal.user.email}</Text>
-      ) : null}
-      <Text style={styles.metaText}>{serverBaseUrl}</Text>
-    </View>
-  );
-}
-
 function StatusMessage({
   message,
   styles,
@@ -230,7 +163,7 @@ function errorMessage(error: unknown): string {
 }
 
 function createStyles(theme: Theme) {
-  const { colors, radii, spacing, typography } = theme;
+  const { colors, radii, typography } = theme;
   return StyleSheet.create({
     flex: {
       flex: 1,
@@ -289,28 +222,6 @@ function createStyles(theme: Theme) {
       fontSize: typography.body.fontSize,
       fontFamily: theme.fonts.sans,
     },
-    panel: {
-      borderWidth: 1,
-      borderColor: colors.border,
-      borderRadius: radii.md,
-      padding: spacing.cardPadding,
-      gap: 4,
-      backgroundColor: colors.bgCard,
-      ...theme.elevation.sm,
-    },
-    primaryText: {
-      ...typography.heading,
-      color: colors.fg1,
-    },
-    secondaryText: {
-      ...typography.body,
-      color: colors.fg3,
-    },
-    metaText: {
-      ...typography.mono,
-      color: colors.fg3,
-      marginTop: 8,
-    },
     errorText: {
       ...typography.caption,
       color: colors.error500,
@@ -328,21 +239,6 @@ function createStyles(theme: Theme) {
       ...typography.label,
       fontSize: 16,
       color: colors.fgOnAccent,
-    },
-    secondaryButton: {
-      alignItems: "center",
-      justifyContent: "center",
-      minHeight: 52,
-      borderWidth: 1,
-      borderColor: colors.borderStrong,
-      borderRadius: radii.md,
-      marginTop: 20,
-      backgroundColor: colors.bgElev,
-    },
-    secondaryButtonText: {
-      ...typography.label,
-      fontSize: 16,
-      color: colors.fg1,
     },
     pressedButton: {
       opacity: 0.82,

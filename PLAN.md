@@ -30,7 +30,6 @@ item's whole gate passes, delete its line here in the PR that lands it, and
 the tracker shows it checked. Split an item that cannot fit one session into
 lettered items in place. `[owner]` items wait on the list below.
 
-- [ ] **M2** Mobile library switcher, browse, and search (#372).
 - [ ] **O6** Build and verify the public export tree, scanning every file (#373, #396).
 - [ ] **S6** Default native redirect for the official app (#374).
 - [ ] **M3** Mobile book detail; open in an external reader (#375).

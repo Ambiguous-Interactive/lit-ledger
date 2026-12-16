@@ -1801,6 +1801,156 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SystemStatusResponse"
+  /api/books:
+    get:
+      operationId: listBooks
+      summary: List books visible to the authenticated principal.
+      description: >
+        Instance admins receive every book. Other authenticated principals
+        receive only books whose library grants them an active membership.
+        With the optional libraryId parameter the list narrows to one named
+        library, and a revoked or missing membership in that library answers
+        403 instead of an empty list. Filtering is performed at the SQL layer.
+      tags:
+        - books
+      parameters:
+        - name: libraryId
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: category
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: tag
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: language
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: readingStatus
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - want_to_read
+              - reading
+              - read
+              - abandoned
+        - name: source
+          in: query
+          required: false
+          description: >
+            One registered source id. Comma-separated values and repeated
+            parameters expand to a source list.
+          schema:
+            type: string
+        - name: mediaType
+          in: query
+          required: false
+          description: >
+            One of unknown, digital, physical, both, or a comma-separated
+            list of those values (for example `digital,physical`); repeated
+            parameters expand to a media type list.
+          schema:
+            type: string
+        - name: sort
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - title
+              - "-title"
+              - created
+              - "-created"
+              - updated
+              - "-updated"
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Visible book list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListBooksResponse"
+        "400":
+          description: Invalid query parameter.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: The named library has no active membership for the caller.
+        "500":
+          description: Internal server error while listing books.
+  /api/search:
+    get:
+      operationId: searchBooks
+      summary: Full-text search over books visible to the authenticated principal.
+      description: >
+        Instance admins search every book. Other authenticated principals
+        search only books whose library grants them an active membership.
+        With the optional libraryId parameter the search narrows to one named
+        library, and a revoked or missing membership in that library answers
+        403 instead of an empty list.
+      tags:
+        - books
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+        - name: libraryId
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Matching visible books.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListBooksResponse"
+        "400":
+          description: Missing or invalid query parameter.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: The named library has no active membership for the caller.
+        "500":
+          description: Internal server error while searching books.
   /api/calibre/copy-repair:
     get:
       operationId: inspectCalibreCopyRepair
@@ -2918,6 +3068,81 @@ components:
       properties:
         data:
           $ref: "#/components/schemas/LibraryPayload"
+    BookPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - title
+        - source
+        - mediaType
+        - createdAt
+        - updatedAt
+        - hasCover
+        - coverGeneration
+      properties:
+        id:
+          type: integer
+          format: int64
+        title:
+          type: string
+        subtitle:
+          type: string
+        description:
+          type: string
+        pageCount:
+          type: integer
+        language:
+          type: string
+        publicationDate:
+          type: string
+        summary:
+          type: string
+        rating:
+          type: number
+        publisherId:
+          type: integer
+          format: int64
+        seriesId:
+          type: integer
+          format: int64
+        seriesPosition:
+          type: number
+        source:
+          type: string
+        mediaType:
+          type: string
+          enum:
+            - unknown
+            - digital
+            - physical
+            - both
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        hasCover:
+          type: boolean
+        coverImageUrl:
+          type: string
+        coverGeneration:
+          type: integer
+          format: int64
+    ListBooksResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/BookPayload"
+        meta:
+          $ref: "#/components/schemas/ListMeta"
     CreateLibraryRequest:
       type: object
       additionalProperties: false

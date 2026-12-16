@@ -336,6 +336,13 @@ func (h *BookHandler) List(c *echo.Context) error {
 	}
 
 	var filter db.BookFilter
+	if v := c.QueryParam("libraryId"); v != "" {
+		id, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || id <= 0 {
+			return handleError(c, &services.ValidationError{Field: "libraryId", Message: "must be a positive integer"})
+		}
+		filter.LibraryID = &id
+	}
 	if v := c.QueryParam("category"); v != "" {
 		id, err := strconv.ParseInt(v, 10, 64)
 		if err != nil || id <= 0 {
@@ -1171,7 +1178,16 @@ func (h *BookHandler) Search(c *echo.Context) error {
 		return handleError(c, err)
 	}
 
-	books, err := h.svc.SearchForPrincipal(c.Request().Context(), principal, q, limit, offset)
+	var libraryID *int64
+	if v := c.QueryParam("libraryId"); v != "" {
+		id, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || id <= 0 {
+			return handleError(c, &services.ValidationError{Field: "libraryId", Message: "must be a positive integer"})
+		}
+		libraryID = &id
+	}
+
+	books, err := h.svc.SearchForPrincipal(c.Request().Context(), principal, q, limit, offset, libraryID)
 	if err != nil {
 		return handleError(c, err)
 	}

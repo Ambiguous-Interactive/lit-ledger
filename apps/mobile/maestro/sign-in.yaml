@@ -49,7 +49,7 @@ name: Sign in through the test issuer
 - takeScreenshot: 02-issuer
 - tapOn: "Sign in"
 - extendedWaitUntil:
-    visible: "Signed in as"
+    visible: ".*Signed in as.*"
     timeout: 60000
 - assertVisible: "reader@example.test"
 - assertNotVisible: "Sign-in failed"

@@ -99,6 +99,24 @@ test("an invited reader signs in through the test issuer on the web and the way 
     201,
   );
 
+  // Seed the catalog the mobile catalog screens browse and the Maestro
+  // captures photograph (M2). The admin session owns the default library,
+  // so the seeded rows are visible to the invited reader.
+  for (const title of ["Dune", "Hyperion", "Ilium"]) {
+    await readData<{ id: number }>(
+      await request.post("/api/books", {
+        headers: bearer(admin.sessionToken),
+        data: {
+          title,
+          source: "manual",
+          mediaType: "digital",
+          libraryId,
+        },
+      }),
+      201,
+    );
+  }
+
   // Web: the reader accepts the invitation with single sign-on. Redeeming it
   // links the issuer's subject to the new account.
   await page.goto(`/invite#token=${invitation.invitationToken}`);

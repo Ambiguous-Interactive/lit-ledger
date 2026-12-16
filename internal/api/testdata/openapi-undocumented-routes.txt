@@ -9,7 +9,7 @@
 # internal/api/openapi_route_parity_contract_test.go. Entries are
 # "METHOD /api/path", sorted by path, then method.
 #
-# Count: 193
+# Count: 191
 GET /api/activity
 GET /api/activity/stream
 POST /api/admin/reattribute-source
@@ -33,7 +33,6 @@ DELETE /api/backups/:id
 GET /api/backups/:id
 GET /api/backups/:id/download
 POST /api/backups/:id/verify
-GET /api/books
 POST /api/books
 DELETE /api/books/:id
 GET /api/books/:id
@@ -173,7 +172,6 @@ GET /api/recommendations
 POST /api/recommendations/:id/dismiss
 GET /api/recommendations/providers
 GET /api/reviews
-GET /api/search
 GET /api/source-configs
 POST /api/source-configs
 DELETE /api/source-configs/:id

@@ -134,12 +134,36 @@ func (s *BookService) List(ctx context.Context, limit, offset int, filter db.Boo
 	return s.repo.List(ctx, limit, offset, filter)
 }
 
+// catalogScopeForLibrary authorizes a request that names one library's
+// catalog: instance admins may browse every shared library, and any other
+// principal must hold an active membership there. A revoked or missing
+// membership answers ErrForbidden, which the wire contract renders as 403,
+// so a client holding a stale library selection learns its access ended
+// instead of silently seeing an empty shelf.
+func catalogScopeForLibrary(principal *AuthPrincipal, libraryID int64) error {
+	if principal == nil || principal.User.ID <= 0 {
+		return ErrUnauthenticated
+	}
+	if principal.InstanceAdmin {
+		return nil
+	}
+	if _, ok := principal.LibraryRole(libraryID); !ok {
+		return ErrForbidden
+	}
+	return nil
+}
+
 // ListForPrincipal retrieves books visible to the authenticated principal with
 // SQL-level membership filtering for non-admin users.
 func (s *BookService) ListForPrincipal(ctx context.Context, principal *AuthPrincipal, limit, offset int, filter db.BookFilter) ([]models.Book, int, error) {
 	userID, unrestricted, err := catalogScopeForPrincipal(principal)
 	if err != nil {
 		return nil, 0, err
+	}
+	if filter.LibraryID != nil {
+		if err := catalogScopeForLibrary(principal, *filter.LibraryID); err != nil {
+			return nil, 0, err
+		}
 	}
 	if filter.ReadingStatus != "" {
 		filter.UserID = userID
@@ -253,13 +277,22 @@ func (s *BookService) Search(ctx context.Context, query string, limit, offset in
 // SearchForPrincipal performs full-text search over the principal's visible
 // catalog. Instance admins search globally; other users search only active
 // membership libraries.
-func (s *BookService) SearchForPrincipal(ctx context.Context, principal *AuthPrincipal, query string, limit, offset int) ([]models.Book, error) {
+func (s *BookService) SearchForPrincipal(ctx context.Context, principal *AuthPrincipal, query string, limit, offset int, libraryID *int64) ([]models.Book, error) {
 	userID, unrestricted, err := catalogScopeForPrincipal(principal)
 	if err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(query) == "" {
 		return nil, &ValidationError{Field: "query", Message: "must not be empty"}
+	}
+	if libraryID != nil {
+		if err := catalogScopeForLibrary(principal, *libraryID); err != nil {
+			return nil, err
+		}
+		// The membership check above already bounds the scope, so both
+		// admins and members search the named library through the same
+		// repository path.
+		return s.repo.SearchInLibrary(ctx, *libraryID, query, limit, offset)
 	}
 	if unrestricted {
 		return s.repo.Search(ctx, query, limit, offset)

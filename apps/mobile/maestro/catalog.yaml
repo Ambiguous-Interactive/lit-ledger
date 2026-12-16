@@ -1,0 +1,40 @@
+# Drives the signed-in catalog screens for the M2 captures. emulator-sign-in.sh
+# runs it right after sign-in.yaml, so the preview APK is already signed in to
+# the stack and resting on the catalog screen.
+appId: io.litledger.app
+name: Browse and search the catalog
+---
+- extendedWaitUntil:
+    visible: "Your catalog"
+    timeout: 60000
+- assertVisible: "Default Library"
+- assertVisible: "Dune"
+- takeScreenshot: 04-catalog
+- tapOn:
+    id: "catalog-search"
+- inputText: "Dune"
+- tapOn:
+    id: "catalog-search-submit"
+- extendedWaitUntil:
+    visible: "Dune"
+    timeout: 30000
+- takeScreenshot: 05-search-results
+- tapOn: "Clear"
+- tapOn:
+    id: "catalog-search"
+- inputText: "zzznothingmatches"
+- tapOn:
+    id: "catalog-search-submit"
+- extendedWaitUntil:
+    visible: "No books match your search."
+    timeout: 30000
+- takeScreenshot: 06-search-empty
+- tapOn: "Clear"
+- extendedWaitUntil:
+    visible: "Dune"
+    timeout: 30000
+- tapOn: "Default Library"
+- extendedWaitUntil:
+    visible: "Dune"
+    timeout: 30000
+- takeScreenshot: 07-library-scoped

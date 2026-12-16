@@ -21,6 +21,11 @@ type BookFilter struct {
 	TagID         *int64
 	Language      string
 	ReadingStatus string
+	// LibraryID restricts rows to one shared library's catalog. The service
+	// layer authorizes the scope (active membership or instance admin) before
+	// the filter reaches this repository; here it is a plain equality filter.
+	// Nil means no library restriction beyond visibility.
+	LibraryID *int64
 	// UserID scopes the ReadingStatus filter join to a single user. It applies
 	// ONLY when ReadingStatus != "": Phase 5 made reading_status per-user, so
 	// the readingStatus filter must restrict the join to the requesting user's
@@ -315,6 +320,15 @@ func (r *BookRepository) List(ctx context.Context, limit, offset int, filter Boo
 			args = append(args, mt)
 		}
 		conditions = append(conditions, "b.media_type IN ("+strings.Join(placeholders, ",")+")")
+	}
+	if filter.LibraryID != nil {
+		// Default-library scope includes legacy rows stored with library_id 0,
+		// matching libraryFilterSQL and the visibility condition's
+		// normalization, so a scoped list cannot omit books the unscoped
+		// default-library view includes.
+		librarySQL, libraryArgs := libraryFilterSQL("b.library_id", *filter.LibraryID)
+		conditions = append(conditions, strings.TrimPrefix(librarySQL, " AND "))
+		args = append(args, libraryArgs...)
 	}
 	if filter.VisibleToUserID != 0 {
 		conditions = append(conditions, bookVisibleToUserCondition("b.library_id"))
