@@ -42,6 +42,15 @@ const AppConfigKeyCalibreEnabled = "calibre_enabled"
 // next application startup. See ApplyDataDirOverride for the full semantics.
 const AppConfigKeyDataDirectoryOverride = "data_directory_override"
 
+// DefaultOIDCNativeRedirectURL is the official mobile app's custom-scheme
+// callback. Load allows it for native OIDC sign-in when
+// OIDC_NATIVE_REDIRECT_URLS is unset, so a stock server accepts the official
+// app's sign-in with no extra setup. Setting that variable replaces the
+// default, and an explicit empty value disables native sign-in. The default
+// never enables OIDC by itself: native sign-in also requires a configured
+// provider, and GET /api/server-info reports nativeRedirect=false until one is.
+const DefaultOIDCNativeRedirectURL = "litledger:///auth/callback"
+
 // Config holds application-wide configuration values.
 type Config struct {
 	Port      int
@@ -205,7 +214,12 @@ func Load() (*Config, error) {
 	if v := os.Getenv("OIDC_REDIRECT_URL"); v != "" {
 		cfg.OIDCRedirectURL = strings.TrimSpace(v)
 	}
-	if v := os.Getenv("OIDC_NATIVE_REDIRECT_URLS"); v != "" {
+	nativeRedirectsSet := false
+	if v, ok := os.LookupEnv("OIDC_NATIVE_REDIRECT_URLS"); ok {
+		nativeRedirectsSet = true
+		// An explicit value replaces the default; an explicit empty or
+		// whitespace-only value keeps the list empty and disables native
+		// sign-in.
 		cfg.OIDCNativeRedirectURLs = splitOIDCNativeRedirectURLs(v)
 	}
 	if v := os.Getenv("OIDC_SCOPES"); v != "" {
@@ -213,6 +227,12 @@ func Load() (*Config, error) {
 	}
 	if err := validateOIDCConfig(cfg); err != nil {
 		return nil, err
+	}
+	if !nativeRedirectsSet {
+		// Applied after validation so the default stays dormant: it must not
+		// count as "OIDC configured" and demand issuer settings on a server
+		// that never opted into OIDC.
+		cfg.OIDCNativeRedirectURLs = []string{DefaultOIDCNativeRedirectURL}
 	}
 
 	opdsOrigin, err := loadOPDSPublicOrigin(os.Getenv("OPDS_PUBLIC_ORIGIN"))

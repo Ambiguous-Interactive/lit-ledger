@@ -136,6 +136,31 @@ copies a SQLite file. Use your database provider's backups instead. The
 `data_directory_override` setting moves only a SQLite file, so Postgres
 ignores it.
 
+### Single sign-on and the official mobile app
+
+Web and mobile sign-in use the same OIDC provider, configured with
+`OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, and
+`OIDC_REDIRECT_URL`. The official mobile apps complete sign-in through a
+custom-scheme callback:
+
+| Variable                    | Default                      | Description                                                                                                                                                                                                                |
+| --------------------------- | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OIDC_NATIVE_REDIRECT_URLS` | `litledger:///auth/callback` | Comma- or space-separated native callback URLs apps may use to finish sign-in. Unset keeps the official app's callback; an explicit empty value disables native app sign-in. Listing your own values replaces the default. |
+
+Entries must be `https` URLs or private-use custom schemes, without userinfo,
+query strings, or fragments. Plain `http` is only accepted for loopback hosts
+during local development. Native sign-in stays unavailable until OIDC sign-in
+is configured; `GET /api/server-info` reports `nativeRedirect: false` until
+then, and the official app reports that the server does not yet allow mobile
+sign-in.
+
+Security note: on mobile platforms any installed app can claim a custom
+scheme, so a hostile app could receive the authorization response meant for
+the official app. The server binds the exchange to the one-use native handoff
+verifier only the starting app holds, together with PKCE, so an intercepted
+response cannot produce a session; the worst case is a visible failed
+sign-in. Add third-party schemes only for apps you trust.
+
 ### Media storage
 
 Uploaded library files are stored through a provider chosen at startup.

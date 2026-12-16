@@ -613,6 +613,72 @@ func TestAuthNativeOIDCStartRejectsUnallowlistedRedirect(t *testing.T) {
 	}
 }
 
+func TestAuthNativeOIDCStartAcceptsDefaultOfficialRedirect(t *testing.T) {
+	// A stock self-hosted server: OIDC configured through the web variables,
+	// OIDC_NATIVE_REDIRECT_URLS never set. Load must default the allowlist to
+	// the official app callback so the app can sign in with no extra setup.
+	t.Setenv("DATA_DIR", t.TempDir())
+	t.Setenv("OIDC_ISSUER_URL", "https://issuer.example.test")
+	t.Setenv("OIDC_CLIENT_ID", "lit-ledger")
+	t.Setenv("OIDC_CLIENT_SECRET", "secret")
+	t.Setenv("OIDC_REDIRECT_URL", "https://app.example.test/auth/callback")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	if len(cfg.OIDCNativeRedirectURLs) != 1 || cfg.OIDCNativeRedirectURLs[0] != config.DefaultOIDCNativeRedirectURL {
+		t.Fatalf("stock config OIDCNativeRedirectURLs = %q, want [%q]", cfg.OIDCNativeRedirectURLs, config.DefaultOIDCNativeRedirectURL)
+	}
+
+	database := newTestIdentityAPIURLDB(t)
+	svc := services.NewIdentityService(
+		db.NewIdentityBootstrapRepository(database),
+		db.NewUserRepository(database),
+		db.NewSessionRepository(database),
+		db.NewInstanceAdminRepository(database),
+		db.NewInvitationRepository(database),
+	).WithOIDC(
+		db.NewExternalIdentityRepository(database),
+		db.NewOIDCAuthStateRepository(database),
+		&apiFakeOIDCProvider{},
+	)
+	e := echo.New()
+	e.HTTPErrorHandler = api.ErrorHandler
+	auth := api.NewAuthHandler(svc, cfg)
+	e.POST("/api/auth/oidc/start", auth.StartNativeOIDCLogin)
+
+	start := doRequestRaw(t, e, http.MethodPost, "/api/auth/oidc/start",
+		fmt.Sprintf(`{"redirectUri":%q}`, config.DefaultOIDCNativeRedirectURL),
+		"198.51.100.30:4321",
+		map[string]string{"User-Agent": "oidc-api-native-default-start"},
+	)
+	if start.Code != http.StatusOK {
+		t.Fatalf("native oidc start with the default official redirect status = %d, want 200. body=%s", start.Code, start.Body.String())
+	}
+	var startResp struct {
+		Data struct {
+			AuthorizationURL      string `json:"authorizationUrl"`
+			NativeHandoffVerifier string `json:"nativeHandoffVerifier"`
+		} `json:"data"`
+	}
+	parseJSON(t, start.Body, &startResp)
+	if !strings.Contains(startResp.Data.AuthorizationURL, "redirect_uri="+config.DefaultOIDCNativeRedirectURL) {
+		t.Fatalf("authorizationUrl = %s, missing the default official redirect", startResp.Data.AuthorizationURL)
+	}
+	if startResp.Data.NativeHandoffVerifier == "" {
+		t.Fatal("nativeHandoffVerifier is empty")
+	}
+
+	rejected := doRequestRaw(t, e, http.MethodPost, "/api/auth/oidc/start",
+		`{"redirectUri":"evil:///auth/callback"}`,
+		"198.51.100.31:4321",
+		map[string]string{"User-Agent": "oidc-api-native-default-reject"},
+	)
+	if rejected.Code != http.StatusBadRequest {
+		t.Fatalf("native oidc start with a non-official redirect status = %d, want 400. body=%s", rejected.Code, rejected.Body.String())
+	}
+}
+
 func TestAuthNativeOIDCStartDisabledWhenNativeRedirectsUnconfigured(t *testing.T) {
 	t.Parallel()
 
@@ -653,6 +719,26 @@ func TestAuthNativeOIDCStartDisabledWhenNativeRedirectsUnconfigured(t *testing.T
 				)
 			},
 			cfg: &config.Config{OIDCRedirectURL: "https://app.example.test/auth/callback"},
+		},
+		{
+			name: "native redirects explicitly empty",
+			svc: func(database *db.DB) *services.IdentityService {
+				return services.NewIdentityService(
+					db.NewIdentityBootstrapRepository(database),
+					db.NewUserRepository(database),
+					db.NewSessionRepository(database),
+					db.NewInstanceAdminRepository(database),
+					db.NewInvitationRepository(database),
+				).WithOIDC(
+					db.NewExternalIdentityRepository(database),
+					db.NewOIDCAuthStateRepository(database),
+					&apiFakeOIDCProvider{},
+				)
+			},
+			cfg: &config.Config{
+				OIDCRedirectURL:        "https://app.example.test/auth/callback",
+				OIDCNativeRedirectURLs: []string{},
+			},
 		},
 	} {
 		tc := tc

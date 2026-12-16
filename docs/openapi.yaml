@@ -2379,7 +2379,11 @@ components:
         redirectUri:
           type: string
           format: uri
-          description: Native/mobile redirect URI allowlisted in OIDC_NATIVE_REDIRECT_URLS.
+          description: >
+            Native/mobile redirect URI allowlisted in OIDC_NATIVE_REDIRECT_URLS.
+            When that variable is unset, the server allows the official app's
+            `litledger:///auth/callback`; an explicit empty value disables
+            native sign-in.
     OidcCallbackRequest:
       type: object
       additionalProperties: false
@@ -3502,6 +3506,8 @@ components:
           description: >
             Native apps can start OIDC sign-in through `POST
             /api/auth/oidc/start` with an allowlisted custom-scheme redirect.
+            The official app's `litledger:///auth/callback` is allowed by
+            default whenever OIDC sign-in is configured.
         invitations:
           type: boolean
           description: The server redeems library invitations.

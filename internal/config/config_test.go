@@ -608,6 +608,59 @@ func TestLoadOIDCConfig(t *testing.T) {
 		}
 	})
 
+	t.Run("native redirects default to the official app when unset", func(t *testing.T) {
+		t.Setenv("DATA_DIR", t.TempDir())
+		t.Setenv("OIDC_ISSUER_URL", "https://issuer.example.test")
+		t.Setenv("OIDC_CLIENT_ID", "lit-ledger")
+		t.Setenv("OIDC_CLIENT_SECRET", "secret")
+		t.Setenv("OIDC_REDIRECT_URL", "https://app.example.test/auth/callback")
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() returned error: %v", err)
+		}
+		if len(cfg.OIDCNativeRedirectURLs) != 1 || cfg.OIDCNativeRedirectURLs[0] != DefaultOIDCNativeRedirectURL {
+			t.Fatalf("OIDCNativeRedirectURLs = %q, want [%q]", cfg.OIDCNativeRedirectURLs, DefaultOIDCNativeRedirectURL)
+		}
+	})
+
+	t.Run("native redirect default does not enable OIDC by itself", func(t *testing.T) {
+		t.Setenv("DATA_DIR", t.TempDir())
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() returned error: %v", err)
+		}
+		if cfg.OIDCIssuerURL != "" || cfg.OIDCClientID != "" || cfg.OIDCRedirectURL != "" {
+			t.Fatalf("OIDC fields = issuer %q client %q redirect %q, want empty", cfg.OIDCIssuerURL, cfg.OIDCClientID, cfg.OIDCRedirectURL)
+		}
+		if len(cfg.OIDCNativeRedirectURLs) != 1 || cfg.OIDCNativeRedirectURLs[0] != DefaultOIDCNativeRedirectURL {
+			t.Fatalf("OIDCNativeRedirectURLs = %q, want the dormant default [%q]", cfg.OIDCNativeRedirectURLs, DefaultOIDCNativeRedirectURL)
+		}
+	})
+
+	t.Run("explicit empty native redirects opt out", func(t *testing.T) {
+		t.Setenv("DATA_DIR", t.TempDir())
+		t.Setenv("OIDC_ISSUER_URL", "https://issuer.example.test")
+		t.Setenv("OIDC_CLIENT_ID", "lit-ledger")
+		t.Setenv("OIDC_REDIRECT_URL", "https://app.example.test/auth/callback")
+		t.Setenv("OIDC_NATIVE_REDIRECT_URLS", "")
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() returned error: %v", err)
+		}
+		if len(cfg.OIDCNativeRedirectURLs) != 0 {
+			t.Fatalf("OIDCNativeRedirectURLs = %q, want empty", cfg.OIDCNativeRedirectURLs)
+		}
+	})
+
+	t.Run("native redirect default satisfies the validator", func(t *testing.T) {
+		if err := validateOIDCNativeRedirectURL(DefaultOIDCNativeRedirectURL); err != nil {
+			t.Fatalf("validateOIDCNativeRedirectURL(%q) = %v, want nil", DefaultOIDCNativeRedirectURL, err)
+		}
+	})
+
 	for _, tc := range []struct {
 		name string
 		env  map[string]string
