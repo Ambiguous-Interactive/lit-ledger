@@ -407,10 +407,23 @@ test("Unknown argument exits 2 with a clear stderr message", async () => {
 });
 
 test("Missing input file exits 2 with a clear error", async () => {
-  const out = runLinter("/nonexistent-plan-checkbox-fixture-path");
+  const out = runLinter("/nonexistent-plan-checkbox-fixture-path", [], {
+    // The export signal (set in the public repo's CI lanes) turns a
+    // missing guarded file into not-applicable; the strict exit is the
+    // source-context behavior, so pin it without the signal.
+    LIT_LEDGER_PUBLIC_EXPORT: "",
+  });
   assert.equal(out.status, 2);
   assert.match(out.stderr, /cannot read input file/);
   assert.match(out.stderr, /ENOENT/);
+});
+
+test("Missing input file under the export signal is not applicable", async () => {
+  const out = runLinter("/nonexistent-plan-checkbox-fixture-path", [], {
+    LIT_LEDGER_PUBLIC_EXPORT: "1",
+  });
+  assert.equal(out.status, 0);
+  assert.match(out.stderr, /not part of a public export tree/);
 });
 
 test("Unwritable report directory exits 2", async () => {
