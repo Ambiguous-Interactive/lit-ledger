@@ -196,7 +196,7 @@ services:
     # lit-ledger-otel`, scale it to 0, or set LIT_LEDGER_OTEL_BUNDLED=false
     # on the lit-ledger service and point OTEL_EXPORTER_OTLP_ENDPOINT at an
     # external collector.
-    image: grafana/otel-lgtm:0.42.0
+    image: grafana/otel-lgtm:0.43.0
     container_name: lit-ledger-otel
     # SECURITY: All published ports default-bind to 0.0.0.0. For typical
     # self-hosted deployments, prefer binding to 127.0.0.1 (e.g.
@@ -268,7 +268,7 @@ services:
     # under the `llm` profile for backward compat with operators who pull
     # the model up manually; the auto-host path through the supervisor
     # uses container_name lit-ledger-ollama from docker/docker-compose.dependencies.yml.
-    image: ollama/ollama:0.40.21
+    image: ollama/ollama:0.40.22
     container_name: lit-ledger-ollama-standalone
     labels:
       managed-by: operator
