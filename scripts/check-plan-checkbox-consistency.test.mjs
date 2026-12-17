@@ -418,12 +418,48 @@ test("Missing input file exits 2 with a clear error", async () => {
   assert.match(out.stderr, /ENOENT/);
 });
 
-test("Missing input file under the export signal is not applicable", async () => {
-  const out = runLinter("/nonexistent-plan-checkbox-fixture-path", [], {
+test("Missing PLAN.md under the export signal is not applicable", async () => {
+  // The guarded file itself: a missing PLAN.md in the export tree is the
+  // expected shape, so it must stay not-applicable (exit 0).
+  const missingPlan = join(
+    tmpdir(),
+    "plan-checkbox-export-missing",
+    "PLAN.md",
+  );
+  const out = runLinter(missingPlan, [], {
     LIT_LEDGER_PUBLIC_EXPORT: "1",
   });
   assert.equal(out.status, 0);
-  assert.match(out.stderr, /not part of a public export tree/);
+  assert.match(out.stderr, /PLAN\.md is not part of a public export tree/);
+});
+
+test("Missing custom --file input under the export signal stays an error", async () => {
+  // The exemption concerns the excluded PLAN.md only: a misspelled or
+  // otherwise custom input must keep failing, exported tree or not.
+  const out = runLinter("/nonexistent-plan-checkbox-fixture-path", [], {
+    LIT_LEDGER_PUBLIC_EXPORT: "1",
+  });
+  assert.equal(out.status, 2);
+  assert.match(out.stderr, /cannot read input file/);
+  assert.match(out.stderr, /ENOENT/);
+});
+
+test("Missing PLAN.md under the export signal writes the requested zero-finding report", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "plan-checkbox-export-report-"));
+  const missingPlan = join(dir, "PLAN.md");
+  const report = join(dir, "report.json");
+  try {
+    const out = runLinter(missingPlan, [`--report=${report}`], {
+      LIT_LEDGER_PUBLIC_EXPORT: "1",
+    });
+    assert.equal(out.status, 0);
+    const parsed = JSON.parse(await readFile(report, "utf8"));
+    assert.deepEqual(parsed.counts, { A: 0, B: 0, C: 0, D: 0 });
+    assert.deepEqual(parsed.findings, []);
+    assert.equal(parsed.exitCode, 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("Unwritable report directory exits 2", async () => {
