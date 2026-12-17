@@ -407,7 +407,15 @@ test("Unknown argument exits 2 with a clear stderr message", async () => {
 });
 
 test("Missing input file exits 2 with a clear error", async () => {
-  const out = runLinter("/nonexistent-plan-checkbox-fixture-path", [], {
+  // A missing temp path named PLAN.md pins the guard itself: without the
+  // export signal even the guarded file must error, so removing
+  // isPublicExportRun() from the exemption cannot pass silently.
+  const missingPlan = join(
+    tmpdir(),
+    "plan-checkbox-source-context",
+    "PLAN.md",
+  );
+  const out = runLinter(missingPlan, [], {
     // The export signal (set in the public repo's CI lanes) turns a
     // missing guarded file into not-applicable; the strict exit is the
     // source-context behavior, so pin it without the signal.
@@ -419,14 +427,10 @@ test("Missing input file exits 2 with a clear error", async () => {
 });
 
 test("Missing PLAN.md under the export signal is not applicable", async () => {
-  // The guarded file itself: a missing PLAN.md in the export tree is the
-  // expected shape, so it must stay not-applicable (exit 0).
-  const missingPlan = join(
-    tmpdir(),
-    "plan-checkbox-export-missing",
-    "PLAN.md",
-  );
-  const out = runLinter(missingPlan, [], {
+  // The guarded file itself: the default target is the repo-root
+  // PLAN.md the export manifest excludes, so its absence in the export
+  // tree is the expected shape (exit 0).
+  const out = runLinter(null, [], {
     LIT_LEDGER_PUBLIC_EXPORT: "1",
   });
   assert.equal(out.status, 0);
@@ -434,22 +438,28 @@ test("Missing PLAN.md under the export signal is not applicable", async () => {
 });
 
 test("Missing custom --file input under the export signal stays an error", async () => {
-  // The exemption concerns the excluded PLAN.md only: a misspelled or
-  // otherwise custom input must keep failing, exported tree or not.
-  const out = runLinter("/nonexistent-plan-checkbox-fixture-path", [], {
-    LIT_LEDGER_PUBLIC_EXPORT: "1",
-  });
-  assert.equal(out.status, 2);
-  assert.match(out.stderr, /cannot read input file/);
-  assert.match(out.stderr, /ENOENT/);
+  // The exemption concerns the excluded repo-root PLAN.md only: a
+  // misspelled input and a different file that merely shares the name
+  // must keep failing, exported tree or not.
+  for (const custom of [
+    "/nonexistent-plan-checkbox-fixture-path",
+    join(tmpdir(), "plan-checkbox-custom-plan", "PLAN.md"),
+  ]) {
+    const out = runLinter(custom, [], {
+      LIT_LEDGER_PUBLIC_EXPORT: "1",
+    });
+    assert.equal(out.status, 2, `custom input ${custom} must stay an error`);
+    assert.match(out.stderr, /cannot read input file/);
+    assert.match(out.stderr, /ENOENT/);
+  }
 });
 
 test("Missing PLAN.md under the export signal writes the requested zero-finding report", async () => {
   const dir = await mkdtemp(join(tmpdir(), "plan-checkbox-export-report-"));
-  const missingPlan = join(dir, "PLAN.md");
   const report = join(dir, "report.json");
   try {
-    const out = runLinter(missingPlan, [`--report=${report}`], {
+    // Default target = the repo-root PLAN.md, absent in the export tree.
+    const out = runLinter(null, [`--report=${report}`], {
       LIT_LEDGER_PUBLIC_EXPORT: "1",
     });
     assert.equal(out.status, 0);

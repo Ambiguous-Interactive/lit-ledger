@@ -174,12 +174,13 @@ async function main(argv = cliArgs()) {
     if (
       code === "ENOENT" &&
       isPublicExportRun() &&
-      basename(targetPath) === "PLAN.md"
+      targetPath === resolve(repoRoot, "PLAN.md")
     ) {
       // The public export tree excludes the guarded file (O6a, #373); a
-      // missing PLAN.md there is the expected shape, not a broken input.
-      // The exemption covers the guarded file only: a missing custom
-      // --file input stays an error, exported tree or not.
+      // missing repo-root PLAN.md there is the expected shape, not a
+      // broken input. The exemption covers that canonical target only:
+      // a missing custom --file input stays an error even when its
+      // basename is PLAN.md.
       process.stderr.write(
         `${exportNotApplicableMessage(basename(targetPath))}\n`,
       );
