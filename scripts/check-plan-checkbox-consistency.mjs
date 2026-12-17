@@ -2,11 +2,12 @@
 // PLAN.md checkbox-consistency linter. See HELP below for full docs.
 // Style mirrors scripts/check-permission-matrix.mjs.
 import { appendFile, readFile, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { cliArgs } from "./lib/cli-argv.mjs";
 import { isMainModule } from "./lib/esm-entrypoint.mjs";
+import { exportNotApplicableMessage, isPublicExportRun } from "./lib/public-export-context.mjs";
 
 const HELP = `Usage: check-plan-checkbox-consistency.mjs [--strict] [--report=PATH] [--file=PATH]
 
@@ -170,6 +171,14 @@ async function main(argv = cliArgs()) {
     raw = await readFile(targetPath, "utf8");
   } catch (err) {
     const code = err && err.code ? err.code : "EIO";
+    if (code === "ENOENT" && isPublicExportRun()) {
+      // The public export tree excludes the guarded file (O6a, #373); a
+      // missing PLAN.md there is the expected shape, not a broken input.
+      process.stderr.write(
+        `${exportNotApplicableMessage(basename(targetPath))}\n`,
+      );
+      process.exit(0);
+    }
     process.stderr.write(
       `error: cannot read input file '${targetPath}': ${code}\n`,
     );

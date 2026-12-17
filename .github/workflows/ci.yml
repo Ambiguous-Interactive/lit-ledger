@@ -980,13 +980,28 @@ jobs:
         with:
           persist-credentials: false
 
+      # O7 (#376): in the public repo the tracked .public-export.json marks
+      # this checkout AS the export tree — there is no source left to
+      # export, so the job skips instead of failing on the manifest's
+      # intentionally absent entries. The provenance file can only exist
+      # in the export tree, so a plain presence check cannot disable the
+      # verification in the source repository.
+      - name: Detect the public export tree
+        run: |
+          if [ -f .public-export.json ]; then
+            echo "EXPORT_TREE_CHECKOUT=1" >> "$GITHUB_ENV"
+          fi
+
       - name: Export the public tree
+        if: ${{ env.EXPORT_TREE_CHECKOUT != '1' }}
         run: scripts/export-public-tree.sh "$RUNNER_TEMP/export"
 
       - name: Build the export's Docker image
+        if: ${{ env.EXPORT_TREE_CHECKOUT != '1' }}
         run: scripts/build-export-docker-image.sh "$RUNNER_TEMP/export"
 
       - name: Record export provenance
+        if: ${{ env.EXPORT_TREE_CHECKOUT != '1' }}
         run: |
           {
             echo '## Public export provenance'

@@ -27,11 +27,11 @@ messages. The short condition is enough. The pattern is adapted from
   rule, so the checker accepts the `GOAL.md stop:` reply instead of sending
   the session back.
 - **Handoff between sessions:** a goal doesn't carry over to a new session,
-  so every session must leave the Focus queue, tracker #360 and the item's
+  so every session must leave the Focus queue, tracker Ambiguous-Interactive/lit-ledger#17 and the item's
   issue block current. That state is what the next session reads.
 - **GitHub, git and npm in the devcontainer:** see
   [Devcontainer setup](../../GOAL.md#devcontainer-setup) and
   [github-access-order](../skills/github-access-order.md).
-- **After the cutover (#376):** the prompt moves with the public repo, and
+- **After the cutover (Ambiguous-Interactive/lit-ledger-archive#376):** the prompt moves with the public repo, and
   the tracker number changes after `gh issue transfer`. Update the
   references in GOAL.md and here in the same PR.
