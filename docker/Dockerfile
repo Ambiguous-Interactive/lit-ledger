@@ -1,0 +1,84 @@
+# Stage 1: Build frontend assets
+FROM node:26-alpine AS frontend-builder
+
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY web/package.json ./web/package.json
+COPY packages/domain/package.json ./packages/domain/package.json
+COPY packages/api-client/package.json ./packages/api-client/package.json
+COPY apps/mobile/package.json ./apps/mobile/package.json
+RUN npm_package="$(node -p 'require("./package.json").packageManager')" \
+    && npm install --global --no-audit --no-fund "$npm_package" \
+    && test "$(npm --version)" = "${npm_package#npm@}"
+RUN npm ci --include-workspace-root --workspace web --workspace @lit-ledger/domain --workspace @lit-ledger/api-client
+COPY scripts/tsc.mjs ./scripts/tsc.mjs
+COPY packages/ ./packages/
+RUN npm run build:packages
+COPY web/ ./web/
+RUN npm run build --workspace web
+
+# Stage 2: Build Go backend with embedded frontend
+# Pinned to 1.27.5 (matches `toolchain go1.27.5` in go.mod) so the runtime
+# image is built with the patched stdlib. Bump in lockstep with go.mod's
+# toolchain directive, docker/Dockerfile.supervisor and
+# docker/Dockerfile.oidc-test-issuer.
+FROM golang:1.27.5-alpine AS backend-builder
+
+WORKDIR /app
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+COPY --from=frontend-builder /app/web/dist ./web/dist
+
+ENV CGO_ENABLED=0
+RUN go build -tags fts5 -ldflags="-s -w" -o /app/bin/lit-ledger ./cmd/server
+
+# Stage 3: Minimal runtime image
+FROM alpine:3.25
+
+# RUNTIME_GID is the explicit gid of the shared 'runtime' group used by both
+# this image and lit-ledger-supervisor. The supervisor sidecar chowns the
+# socket directory /run/lit-ledger to supervisor:runtime mode 0o770; the main
+# image's appuser must be a member of the SAME numeric gid to enter the
+# directory and dial the socket. Build both images with the same value:
+#   docker build --build-arg RUNTIME_GID=1100 ...
+# Default 1100 sits well above typical system gids (<1000) and below the 60000
+# cap, and stays clear of the docker convention (999). Enforced by
+# scripts/lint-runtime-gid-shared.sh.
+ARG RUNTIME_GID=1100
+
+# curl is required at runtime for two operator-facing flows:
+#   - the supervisor connect probe in scripts/supervisor-doctor.sh, which
+#     dials /run/lit-ledger/supervisor.sock with `curl --unix-socket` to
+#     prove reachability (stat alone does not, see the doctor's header
+#     comment), and
+#   - the docker-compose integration test
+#     (internal/supervisor/compose_socket_integration_test.go) which uses
+#     the same curl binary to exercise the supervisor /health endpoint.
+# The alpine package is ~1MB; the cost is small relative to the operator
+# debugging value.
+RUN apk add --no-cache ca-certificates curl
+
+# Order matters: create appgroup/appuser first (legacy primary group), THEN
+# create the explicit-gid 'runtime' group, THEN add appuser to it as a
+# supplementary membership. This keeps appuser's primary gid stable while
+# granting access to the shared supervisor socket directory.
+RUN addgroup -S appgroup \
+    && adduser -S appuser -G appgroup \
+    && addgroup -g "${RUNTIME_GID}" runtime \
+    && addgroup appuser runtime
+
+COPY --from=backend-builder /app/bin/lit-ledger /usr/local/bin/lit-ledger
+
+WORKDIR /app
+# This ownership applies to image-local paths; bind mounts can override these
+# permissions at runtime, so startup performs writable-path diagnostics.
+RUN mkdir -p /app/data && chown appuser:appgroup /app/data
+
+ENV DATA_DIR=/app/data DB_PATH=/app/data/lit-ledger.db
+
+USER appuser
+
+EXPOSE 8080
+
+ENTRYPOINT ["lit-ledger"]

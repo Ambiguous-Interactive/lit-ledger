@@ -1,0 +1,9 @@
+name: Require one artifact ID
+description: Reject missing or malformed input before an artifact download.
+inputs:
+  artifact-id:
+    description: One positive artifact ID from the upload step.
+    required: true
+runs:
+  using: node24
+  main: check.mjs

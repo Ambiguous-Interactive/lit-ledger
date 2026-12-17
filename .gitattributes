@@ -1,0 +1,102 @@
+# Auto-detect text and force LF line endings on checkout/commit. This is the
+# repo-wide invariant byte-exact generators / contract tests rely on (the
+# postgres-contract-step locator hard-rejects CR/CRLF; ditto for the
+# settings-registry golden diff). Without it, Git for Windows defaults
+# (core.autocrlf=true) silently rewrite LF on checkout, breaking those
+# checks on Windows runners while ubuntu/macos stay green.
+* text=auto eol=lf
+
+# Explicit text classifications pin LF for files git's text heuristics
+# might misclassify or where we want to be absolutely sure.
+*.go            text eol=lf
+*.mod           text eol=lf
+*.sum           text eol=lf
+*.sh            text eol=lf
+*.bash          text eol=lf
+*.ps1           text eol=lf
+*.psm1          text eol=lf
+*.mjs           text eol=lf
+*.cjs           text eol=lf
+*.js            text eol=lf
+*.jsx           text eol=lf
+*.ts            text eol=lf
+*.tsx           text eol=lf
+*.json          text eol=lf
+*.jsonc         text eol=lf
+*.yml           text eol=lf
+*.yaml          text eol=lf
+*.toml          text eol=lf
+*.md            text eol=lf
+*.sql           text eol=lf
+*.html          text eol=lf
+*.htm           text eol=lf
+*.css           text eol=lf
+*.scss          text eol=lf
+*.svg           text eol=lf
+*.txt           text eol=lf
+*.tsv           text eol=lf
+*.csv           text eol=lf
+*.xml           text eol=lf
+*.proto         text eol=lf
+*.env           text eol=lf
+*.env.*         text eol=lf
+Makefile        text eol=lf
+Dockerfile*     text eol=lf
+.dockerignore   text eol=lf
+.editorconfig   text eol=lf
+.gitignore      text eol=lf
+.gitattributes  text eol=lf
+.npmrc          text eol=lf
+.prettierrc*    text eol=lf
+.prettierignore text eol=lf
+.cursorrules    text eol=lf
+.yamllint       text eol=lf
+.errcheck-excludes text eol=lf
+.golangci.yml   text eol=lf
+.goreleaser.yml text eol=lf
+LICENSE         text eol=lf
+
+# Binary files MUST be marked so EOL normalization and CRLF/diff are
+# disabled. `binary` is shorthand for `-text -diff -merge`.
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.webp  binary
+*.ico   binary
+*.bmp   binary
+*.woff  binary
+*.woff2 binary
+*.ttf   binary
+*.eot   binary
+*.otf   binary
+*.pdf   binary
+*.zip   binary
+*.tar   binary
+*.gz    binary
+*.tgz   binary
+*.bz2   binary
+*.xz    binary
+*.7z    binary
+*.exe   binary
+*.dll   binary
+*.so    binary
+*.dylib binary
+*.a     binary
+*.o     binary
+*.class binary
+*.jar   binary
+*.mp3   binary
+*.mp4   binary
+*.wav   binary
+*.ogg   binary
+*.webm  binary
+*.db    binary
+*.sqlite binary
+*.sqlite3 binary
+
+# Design-system thumbnail previews are extensionless WebP/RIFF blobs.
+design-system/.thumbnail binary
+
+# The root `supervisor` binary is untracked (O5, #370); the file on disk
+# is stray build output, not tracked content.

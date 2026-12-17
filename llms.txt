@@ -1,0 +1,262 @@
+# lit-ledger
+
+> Library Management Software
+
+## Overview
+
+lit-ledger is a library management system for managing books, digital media,
+and physical collections.
+
+- **Repository**: <https://github.com/Ambiguous-Interactive/lit-ledger>
+- **License**: MIT-0
+- **Languages**: Go, Python, Shell
+
+## Documentation
+
+- [README](./README.md)
+- [License](./LICENSE)
+
+## For AI Agents
+
+Full agent instructions, skills, and coding guidelines are in
+[.llm/context.md](./.llm/context.md).
+
+### Durable Guardrails
+
+- Build outputs must create artifact directories before `go build -o` writes
+	files (enforced by [scripts/build-artifacts.test.sh](./scripts/build-artifacts.test.sh)).
+- CI workflow lint steps must not clobber system `PATH` with undefined
+	`${{ env.PATH }}` expansions; workflow lint must invoke
+	`/usr/bin/bash scripts/check-workflows.sh`, and build artifacts must be wired
+	from explicit matrix axes (`goos`/`goarch`) using
+	`steps.build-backend.outputs.artifact_path` (enforced by
+	[scripts/workflow-contracts.test.sh](./scripts/workflow-contracts.test.sh),
+	`make test-scripts`, and `make test-workflow-contracts`).
+- `go.mod` must use `go 1.N` or canonical `go 1.N.0` (non-zero patch versions
+	like `go 1.24.5` are rejected);
+	format is enforced by [scripts/go-mod-version.test.sh](./scripts/go-mod-version.test.sh),
+	`make test-scripts`, and `.githooks/pre-commit` when `go.mod` is staged.
+- Docker path/config consistency and Dockerfile `go.sum` expectations are
+	validated by [scripts/docker-compose.test.sh](./scripts/docker-compose.test.sh).
+- Docker Compose `image:` references must be pinned (explicit version tag or
+	immutable digest), and `:latest` tags are rejected by
+	[scripts/docker-compose.test.sh](./scripts/docker-compose.test.sh),
+	`make test-scripts`, and `.githooks/pre-commit`.
+- Go format/import checks must enumerate tracked Go files with null-delimited
+	`git ls-files` pipelines (no root-wide `gofmt -l .`/`goimports -l .`
+	scans); enforced by [scripts/check-go-format.sh](./scripts/check-go-format.sh),
+	[scripts/check-go-imports.sh](./scripts/check-go-imports.sh),
+	[scripts/go-format-scope.test.sh](./scripts/go-format-scope.test.sh),
+	`make test-scripts`, `.githooks/pre-commit`, and CI.
+- Makefile migration guidance must use the same server run flags as runtime
+	and CI (`go run -tags fts5 ./cmd/server`); enforced by
+	[scripts/makefile.test.sh](./scripts/makefile.test.sh) via
+	`make test-scripts`.
+- Changelog gate release-tag validation must not treat tags as regex patterns:
+	[scripts/check-changelog.sh](./scripts/check-changelog.sh) uses
+	`changelog_has_release_section` (awk fixed-prefix matching), supports
+	`CHANGELOG_DIFF_RANGE`/`--range` overrides, and resolves auto-mode diffs via
+	`GITHUB_BASE_REF` then `@{u}` then `origin/HEAD` before last-commit fallback.
+	Contract-enforced by
+	[scripts/changelog-contracts.test.sh](./scripts/changelog-contracts.test.sh).
+- Changelog user-visible classification must include operator-visible
+	release/deployment artifacts (`.goreleaser.yml`, `docker/*`,
+	`.github/workflows/release.yml`) in addition to runtime API/UI/backend files;
+	guarded in [scripts/check-changelog.sh](./scripts/check-changelog.sh) and
+	[scripts/changelog-contracts.test.sh](./scripts/changelog-contracts.test.sh).
+- Runtime Go SQLite DSNs must use modernc pragma parameters (`_pragma=...`)
+	instead of mattn-style query params (`_query_only=...`, `_busy_timeout=...`,
+	`_foreign_keys=...`); enforced by
+	[scripts/sqlite-dsn-contracts.test.sh](./scripts/sqlite-dsn-contracts.test.sh),
+	`make test-scripts`, and affected runtime call sites.
+- SQLite driver registration is centralized in
+	[internal/db/db.go](./internal/db/db.go); runtime/tests must not blank-import
+	`modernc.org/sqlite` outside that file. Enforced by
+	[scripts/sqlite-driver-registration-contract.test.sh](./scripts/sqlite-driver-registration-contract.test.sh),
+	`make test-scripts`, and `.githooks/pre-commit`.
+- Runtime Go code under `internal/` and `cmd/` must not use `%p` inside
+	`fmt.Sprintf`/`fmt.Errorf` format strings (non-pointer interface values render `%!p(...)`,
+	which is unsafe for identity/de-dup keys); enforced by
+	[scripts/error-format-pointer-contract.test.sh](./scripts/error-format-pointer-contract.test.sh),
+	`make test-scripts`, and `.githooks/pre-commit` via script-gate runs.
+- Actionlint install flows must avoid remote script execution (`curl | bash`) and
+	use pinned `go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12`
+	guidance/commands. Enforced by
+	[scripts/actionlint-install-contracts.test.sh](./scripts/actionlint-install-contracts.test.sh),
+	[scripts/workflow-contracts.test.sh](./scripts/workflow-contracts.test.sh),
+	`make test-scripts`, and `.githooks/pre-commit`.
+- Shell/grep contract regexes must use POSIX `[[:space:]]` classes (not `\s`)
+	for BSD/GNU portability in script gates such as
+	[scripts/workflow-contracts.test.sh](./scripts/workflow-contracts.test.sh)
+	and [scripts/release-contracts.test.sh](./scripts/release-contracts.test.sh).
+- Shared shell lint helper must remain compatible with Bash 3.2 by avoiding
+	`mapfile` and using read-loop glob expansion; guarded by
+	[scripts/shell-lint-contracts.test.sh](./scripts/shell-lint-contracts.test.sh).
+- Shared shell lint helper directory inputs must enumerate tracked scripts via
+	`git ls-files` (not working-tree `find` scans), normalize repo-local
+	cwd-relative inputs, and fail fast for directory inputs outside repo root;
+	guarded by [scripts/shell-lint-contracts.test.sh](./scripts/shell-lint-contracts.test.sh)
+	and `make test-scripts`.
+- Hook installation must configure `git stage-safe` with repo-root discovery so
+	the alias works from subdirectories, and must tolerate empty `.githooks/`
+	directories during executable-bit setup; guarded by
+	[scripts/install-hooks-contracts.test.sh](./scripts/install-hooks-contracts.test.sh)
+	and `make test-scripts`.
+- Wizard completion persistence writes `wizard_state` and `wizard_completed`
+	atomically via `ConfigService.SetMany`/`ConfigRepository.SetMany`.
+- Wizard completion invariants are self-healed from persisted drift:
+	`wizard_completed=true` or `wizard_state.completed=true` forces
+	`wizard_state.currentStep=complete`, and post-completion updates are rejected
+	except idempotent updates to the `complete` step.
+- Wizard API state writes defensively enforce a non-nil `stepData` map before
+	merging request payloads; malformed persisted state without `stepData` is
+	repaired during load/update paths.
+- Dev CORS origin policy is parsed (not prefix-based): only loopback hosts
+	(`localhost`, `127.0.0.1`, `::1`) are allowed, over `http` or `https`,
+	with any port.
+- Calibre watcher constructors reject non-positive debounce durations to avoid
+	immediate timer firing and callback storms.
+- Recommendation cache-by-book reads are paginated in SQL (`LIMIT/OFFSET` +
+	`COUNT(*)`) and must not use in-memory `paginateSlice` in the API handler.
+- API sqlite constraint mapping prefers typed `sqlite3.Error` codes:
+	`FOREIGN KEY` => 400, `UNIQUE` => 409, and other constraints
+	(including `CHECK`/`NOT NULL`) => 400, with string fallback for non-typed
+	errors.
+- Atom feed links are emitted as absolute URLs from request scheme/host;
+	forwarded headers are only honored when `TRUST_PROXY_HEADERS=true`, with
+	invalid forwarded values logged as warnings and ignored forwarded values
+	logged at debug level for diagnostics.
+- Feed `X-Forwarded-Host` validation is strict: percent-encoding is rejected,
+	hostname labels must be conservative DNS labels (or valid IP literals), and
+	ports must be numeric in the range `1-65535`.
+- SPA static serving uses a filesystem-level fallback that serves
+	`/index.html` only for frontend route-like not-found paths (no file
+	extension, not `/api/*`), avoiding masked asset/API 404s and pre-check
+	double I/O in request handlers.
+- Folder watcher callbacks are dispatched asynchronously and panic-protected via
+	`invokeCallbackSafely`; an AST guard test prevents direct callback invocation
+	outside the safety wrapper.
+- Backup tar extraction sanitizes entry names with cross-platform traversal and
+	absolute-path rejection before comparing against `lit-ledger.db`.
+- Runtime directory creation defaults to owner-only permissions (`0o700`) in
+	production Go code, enforced by [scripts/private-dir-permissions.test.sh](./scripts/private-dir-permissions.test.sh),
+	`make test-scripts`, and `.githooks/pre-commit` when Go files are staged.
+- Runtime Go code must use unambiguous binary-size units (`MiB`) instead of
+	`MB` labels for binary limits, and Echo `BodyLimit` values must be explicit
+	byte counts (not `"...M"` suffixes); enforced by
+	[scripts/byte-size-units.test.sh](./scripts/byte-size-units.test.sh),
+	`make test-scripts`, and `.githooks/pre-commit`.
+- Upload/body-limit sizing is centralized in `internal/api/upload_limits.go`:
+	`MaxImportFileSizeBytes` (100 MiB) and `ImportUploadBodyLimitBytes`
+	(110 MiB with multipart headroom). Server middleware applies path-specific
+	limits: upload paths (`/api/import/csv`, `/api/import/librarything`,
+	`/api/import/json`) use `ImportUploadBodyLimitBytes`, while non-upload
+	endpoints use a 1 MiB default (`defaultBodyLimitBytes`).
+- AST contract tests for route/body-limit wiring are refactor-resilient:
+	`internal/api/router_contract_test.go` verifies import route registration
+	inside `RegisterRoutes` without relying on receiver variable names, supports
+	`Group(...)` prefix composition, and resolves string route expressions via
+	`go/types` constant values. `cmd/server/main_contract_test.go` resolves
+	`defaultBodyLimitBytes` via typed constant evaluation and validates
+	`/api/health` response-envelope usage by inspecting `c.JSON` payload types
+	(including alias/middleware-friendly handler patterns).
+- Unsafe notification fanout test endpoints (`/api/push/test`,
+	`/api/push/devices/test`) are disabled by default and only registered when
+	`ENABLE_UNSAFE_ADMIN_ENDPOINTS=true`; when enabled they require either a
+	valid `X-Admin-Token` (`ADMIN_TOKEN`) or loopback caller identity in
+	tokenless mode. Tokenless mode is a strict remote-peer boundary and ignores
+	`X-Forwarded-For` regardless of `TRUST_PROXY_HEADERS`/`TRUSTED_PROXY_CIDRS`;
+	only `RemoteAddr` loopback callers are allowed. Private/link-local addresses
+	are not trusted for tokenless access. Forwarded header parsing limits remain
+	defense-in-depth for non-tokenless uses: oversized headers (greater than
+	`maxForwardedHeaderBytes`, 4 KiB) are ignored for untrusted sources and
+	rejected for trusted-proxy sources before forwarded IP parsing.
+	Feed URL derivation similarly ignores oversized `X-Forwarded-Host` and
+	`X-Forwarded-Proto` values before normalization/validation. Behavior is
+	guarded by [internal/api/admin_guard_loopback_guard_test.go](./internal/api/admin_guard_loopback_guard_test.go),
+	[internal/api/admin_guard_test.go](./internal/api/admin_guard_test.go), and
+	[internal/api/feeds_test.go](./internal/api/feeds_test.go).
+- Security-sensitive authorization/policy-denied responses in
+	`internal/api/admin_guard.go` and `internal/api/webhooks.go` must return the
+	generic client message `"forbidden"`; detailed denial reasons belong in logs
+	only. Guarded by
+	[internal/api/security_forbidden_message_contract_test.go](./internal/api/security_forbidden_message_contract_test.go)
+	plus behavior assertions in
+	[internal/api/admin_guard_test.go](./internal/api/admin_guard_test.go) and
+	[internal/api/webhooks_integration_test.go](./internal/api/webhooks_integration_test.go).
+
+- Device token masking in SNS list responses keeps only the last 4
+	characters for tokens longer than 4 and fully redacts shorter tokens as
+	`...****`; contract is covered by
+	[internal/api/sns_test.go](./internal/api/sns_test.go).
+- SNS device registration rejects `deviceToken` values larger than
+	`maxDeviceTokenBytes` (4 KiB) before any downstream service call; enforced in
+	[internal/api/sns.go](./internal/api/sns.go) and covered by
+	[internal/api/sns_test.go](./internal/api/sns_test.go).
+- All `internal/api` `New*Handler` constructors fail fast on nil pointer
+	dependencies via `requireNonNilDependency` (panic at wiring time instead of
+	request-time nil dereferences); contract coverage in
+	[internal/api/dependency_guard_test.go](./internal/api/dependency_guard_test.go)
+	requires each constructor to guard every pointer dependency.
+- Web push subscribe endpoint validation requires a syntactically valid HTTPS
+	URL with a non-empty hostname (`u.Hostname() != ""`), rejecting unusable
+	values like `https://`.
+- Admin token authentication rejects oversized `X-Admin-Token` header values
+	before hashing (`maxAdminTokenHeaderBytes`, 4 KiB), precomputes the
+	configured token digest once per middleware instance, and compares with
+	`subtle.ConstantTimeCompare` to preserve timing-safe semantics for valid
+	inputs. Guarded by [internal/api/admin_guard_test.go](./internal/api/admin_guard_test.go),
+	[internal/api/push_backup_validation_test.go](./internal/api/push_backup_validation_test.go),
+	and [internal/api/admin_guard_constant_time_guard_test.go](./internal/api/admin_guard_constant_time_guard_test.go).
+- API handlers under `internal/api` must not return raw `map[string]...`
+	bodies via `c.JSON`; use `ItemResponse`/`ListResponse` or typed payload
+	structs (guarded by [internal/api/response_contract_test.go](./internal/api/response_contract_test.go)).
+- Runtime API code under `internal/api` must not use stdlib `log.*`; use
+	Echo logging (`c.Logger()` or injected `echo.Logger`) so logs remain
+	request-aware and consistent. Enforced by
+	[scripts/api-logger-usage.test.sh](./scripts/api-logger-usage.test.sh),
+	`make test-scripts`, and `.githooks/pre-commit`.
+- Runtime API code under `internal/api` must not discard Echo response write
+	errors (for example, `_ = c.JSON(...)` / `_ = c.NoContent(...)`); write
+	failures must be handled and logged. Enforced by
+	[scripts/api-response-write-errors.test.sh](./scripts/api-response-write-errors.test.sh),
+	`make test-scripts`, and `.githooks/pre-commit`.
+- `internal/api` error responses must not serialize arbitrary non-string
+	`*echo.HTTPError.Message` values into client payloads; non-string client
+	error messages are sanitized to status text, and regressions are guarded by
+	[internal/api/middleware_contract_test.go](./internal/api/middleware_contract_test.go).
+- Panic-recovery tests in `internal/api` must avoid single-value type
+	assertions on recovered panic values (for example `x := recovered.(string)`);
+	use comma-ok assertions (`x, ok := recovered.(string)`) to preserve failure
+	diagnostics across both `package api` and `package api_test` test files.
+	Guarded by
+	[internal/api/recover_panic_assertion_contract_test.go](./internal/api/recover_panic_assertion_contract_test.go).
+- Recover assertion contract analysis in
+	[internal/api/recover_panic_assertion_contract_test.go](./internal/api/recover_panic_assertion_contract_test.go)
+	uses scope-aware AST data flow (no deprecated `ast.Object` / `Ident.Obj`),
+	includes table-driven edge-case coverage (shadowing, aliasing, reassignment),
+	and fails with function-level diagnostics. Contract tests also enforce a
+	package-wide ban on deprecated AST object APIs to prevent SA1019 regressions.
+- In-memory slice pagination helper `paginateSlice` preserves the client
+	requested `meta.offset` even when slicing clamps start index to `total`.
+- Webhook ingest auth is fail-fast and staged: `X-Signature-256` is required
+	before body read, Content-Type must be `application/json`, `configId` is
+	extracted first, HMAC verification runs before full payload unmarshal, and
+	the unmarshaled payload `configId` must match the signed/extracted `configId`
+	(to prevent duplicate-key desynchronization attacks), and
+	signature headers over `maxWebhookSignatureHeaderBytes` (4 KiB) are rejected
+	before normalization/hex decode. Webhook body-size boundaries are explicitly
+	tested at `maxWebhookBodyBytes-1`, `maxWebhookBodyBytes`, and
+	`maxWebhookBodyBytes+1`. Ordering is guarded by behavior-driven tests in
+	[scripts/webhook-auth-order.test.sh](./scripts/webhook-auth-order.test.sh),
+	`make test-scripts`, `.githooks/pre-commit`, and
+	[internal/api/webhooks_integration_test.go](./internal/api/webhooks_integration_test.go),
+	with unit boundaries in [internal/api/webhooks_test.go](./internal/api/webhooks_test.go).
+- Server CORS allow-headers explicitly include `Authorization`,
+	`X-Requested-With`, `X-Admin-Token`, and `X-Signature-256` in addition to
+	`Content-Type`/`Accept`; behavior is covered by
+	[cmd/server/main_test.go](./cmd/server/main_test.go).
+- Sync config API responses treat webhook secrets as write-only credentials:
+	`webhookSecret` is accepted on create/update but never returned by
+	list/get/create/update responses, which instead expose
+	`webhookSecretConfigured`.

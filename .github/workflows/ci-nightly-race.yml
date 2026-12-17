@@ -1,0 +1,79 @@
+name: CI Nightly (Race and Windows Recovery)
+
+# Nightly race detector + cross-OS test run. The race detector adds ~10x CPU
+# overhead and a per-goroutine memory tax. Combined with atomic-mode coverage
+# instrumentation, it was driving the Ubuntu test-backend job to ~25
+# minutes on every PR (see baseline run 26410873805). The PR/push/merge_group
+# `test-backend` job in ci.yml deliberately runs WITHOUT -race so PR feedback
+# stays fast; THIS workflow runs -race nightly so we still catch concurrency
+# bugs before they land in a release. Anyone can also trigger it on demand
+# via workflow_dispatch to validate a suspect change.
+#
+# This workflow is NOT a required check (intentionally). The PR gate is
+# `CI Success` in ci.yml; failures here surface as a red nightly run and an
+# issue in the team's triage queue.
+#
+# See `.llm/context.md` rule 53 for the policy that fixes this split forever.
+
+on:
+  schedule:
+    # 08:17 UTC daily — off-peak for North America evenings and EU mornings.
+    # Minute is non-zero so the runner does not coincide with the GitHub
+    # cron "herd" that fires every workflow scheduled at :00.
+    - cron: "17 8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-nightly-race-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-backend-race:
+    name: Test Backend Race (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # 120m job cap, sized above the 50m per-package guard below so the
+    # per-package timeout is what fires on a runaway hang, not this. Windows is
+    # excluded because -race requires CGO=1 and the runner lacks a working GCC
+    # toolchain.
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Run race tests
+        shell: bash
+        env:
+          BACKEND_TEST_MATRIX_OS: ${{ matrix.os }}
+        run: bash scripts/run-backend-ci-tests.sh race
+
+  windows-workspace-recovery:
+    name: Full Windows ARM64 Workspace Recovery
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+      - name: Set up project npm
+        uses: ./.github/actions/setup-npm
+      - name: Exercise full workspace recovery
+        shell: pwsh
+        # Checkout and npm extraction are much faster on the hosted workspace drive.
+        run: ./scripts/test-windows-workspace-recovery.ps1 -Full -FixtureParent $env:GITHUB_WORKSPACE

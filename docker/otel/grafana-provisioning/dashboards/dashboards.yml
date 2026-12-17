@@ -1,0 +1,36 @@
+# =============================================================================
+# Grafana dashboard provider for lit-ledger's auto-provisioned dashboards.
+#
+# Mounted into the container at the TOP LEVEL of Grafana's dashboards
+# provisioning directory:
+#   /otel-lgtm/grafana/conf/provisioning/dashboards/lit-ledger-dashboards.yaml
+#
+# Grafana's provisioner reads the top-level dir non-recursively, so files
+# under a `custom/` subdir are silently ignored. The bind-mount must
+# target a NON-COLLIDING filename (lit-ledger-dashboards.yaml) directly in
+# the provisioning dashboards dir.
+#
+# `path: /etc/dashboards` matches the bind-mount declared in
+# docker/docker-compose.yml (./otel/dashboards:/etc/dashboards:ro). New
+# dashboards dropped into docker/otel/dashboards/*.json are picked up on
+# the next `updateIntervalSeconds` tick — no Grafana restart required.
+#
+# `allowUiUpdates: false` prevents operators from saving edits in the UI
+# that would silently diverge from the JSON checked into git. Use git for
+# dashboard changes; if you need an ad-hoc tweak, copy the dashboard to a
+# different folder via the UI first.
+# =============================================================================
+apiVersion: 1
+
+providers:
+  - name: lit-ledger
+    orgId: 1
+    folder: "lit-ledger"
+    folderUid: lit-ledger
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: false
+    options:
+      path: /etc/dashboards
+      foldersFromFilesStructure: false

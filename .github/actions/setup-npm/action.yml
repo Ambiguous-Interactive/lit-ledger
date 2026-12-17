@@ -1,0 +1,29 @@
+name: Set up project npm
+description: Install the npm version declared in the root package manifest.
+runs:
+  using: composite
+  steps:
+    - name: Install pinned npm
+      shell: pwsh
+      run: |
+        $packageManager = & node -p 'require("./package.json").packageManager'
+        if ($LASTEXITCODE -ne 0 -or $packageManager -cnotmatch '^npm@[0-9]+\.[0-9]+\.[0-9]+$') {
+          throw 'Expected an exact npm version in the root packageManager field.'
+        }
+
+        $prefix = Join-Path $env:RUNNER_TEMP 'lit-ledger-npm'
+        & npm install --global --prefix $prefix --no-audit --no-fund $packageManager
+        if ($LASTEXITCODE -ne 0) { throw "Could not install $packageManager." }
+
+        $binDir = $prefix
+        $executable = 'npm.cmd'
+        if (-not $IsWindows) {
+          $binDir = Join-Path $prefix 'bin'
+          $executable = 'npm'
+        }
+        $version = & (Join-Path $binDir $executable) --version
+        if ($LASTEXITCODE -ne 0 -or "npm@$version" -cne $packageManager) {
+          throw "Expected $packageManager but got npm@$version."
+        }
+        Add-Content -LiteralPath $env:GITHUB_PATH -Value $binDir -Encoding utf8
+        Write-Host "Using $packageManager."

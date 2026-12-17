@@ -1,0 +1,427 @@
+<#
+.SYNOPSIS
+    Validates LLM instruction files (.llm/) are correct and up-to-date.
+
+.DESCRIPTION
+    This script validates:
+    1. Skills directory exists
+    2. context.md exists
+    3. All skill files have proper trigger comments
+    4. .llm/skills-index.md exists and is up-to-date
+    5. All referenced skill files exist (no orphans or dangling refs)
+
+.PARAMETER Fix
+    If specified, regenerates .llm/skills-index.md to fix out-of-date issues.
+
+.PARAMETER VerboseOutput
+    If specified, outputs detailed information during validation.
+
+.EXAMPLE
+    pwsh -NoProfile -File scripts/lint-llm-instructions.ps1
+    pwsh -NoProfile -File scripts/lint-llm-instructions.ps1 -Fix
+#>
+
+Param(
+    [switch]$Fix,
+    [switch]$VerboseOutput
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+function Write-Info($msg) {
+    if ($VerboseOutput) { Write-Host "[llm-lint] $msg" -ForegroundColor Cyan }
+}
+
+function Write-WarningMsg($msg) {
+    Write-Host "[llm-lint] WARNING: $msg" -ForegroundColor Yellow
+}
+
+function Write-ErrorMsg($msg) {
+    Write-Host "[llm-lint] ERROR: $msg" -ForegroundColor Red
+}
+
+function Write-SuccessMsg($msg) {
+    Write-Host "[llm-lint] $msg" -ForegroundColor Green
+}
+
+$repoRoot = (Get-Item $PSScriptRoot).Parent.FullName
+$skillsDir = Join-Path -Path $repoRoot -ChildPath '.llm/skills'
+$contextFile = Join-Path -Path $repoRoot -ChildPath '.llm/context.md'
+$skillsIndexFile = Join-Path -Path $repoRoot -ChildPath '.llm/skills-index.md'
+$changelogPolicyFile = Join-Path -Path $repoRoot -ChildPath '.llm/changelog-policy.md'
+$agentsFile = Join-Path -Path $repoRoot -ChildPath 'AGENTS.md'
+$copilotInstructionsFile = Join-Path -Path $repoRoot -ChildPath '.github/copilot-instructions.md'
+$mandatoryGatesFile = Join-Path -Path $repoRoot -ChildPath '.llm/skills/mandatory-gates.md'
+$reviewSkillFile = Join-Path -Path $repoRoot -ChildPath '.llm/skills/review-code-changes.md'
+$validateSkillFile = Join-Path -Path $repoRoot -ChildPath '.llm/skills/validate-before-commit.md'
+$normalizationScript = Join-Path -Path $repoRoot -ChildPath 'scripts/llm-index-normalization.ps1'
+
+if (-not (Test-Path $normalizationScript)) {
+    Write-ErrorMsg "Normalization helper not found at: $normalizationScript"
+    exit 1
+}
+
+. $normalizationScript
+
+$exitCode = 0
+
+# =============================================================================
+# 1. Validate skills directory exists
+# =============================================================================
+Write-Info "Checking skills directory..."
+if (-not (Test-Path $skillsDir)) {
+    Write-ErrorMsg "Skills directory not found at: $skillsDir"
+    exit 1
+}
+
+# =============================================================================
+# 2. Validate context.md exists
+# =============================================================================
+Write-Info "Checking context.md..."
+if (-not (Test-Path $contextFile)) {
+    Write-ErrorMsg "context.md not found at: $contextFile"
+    exit 1
+}
+
+# =============================================================================
+# 2c. Validate changelog + guardrail command references in LLM instructions
+# =============================================================================
+Write-Host ""
+Write-Host "Validating changelog and guardrail command references..." -ForegroundColor Blue
+
+if (-not (Test-Path $changelogPolicyFile)) {
+    Write-ErrorMsg "changelog policy file not found at: $changelogPolicyFile"
+    $exitCode = 1
+}
+
+if (-not (Test-Path $agentsFile)) {
+    Write-ErrorMsg "AGENTS.md not found at: $agentsFile"
+    $exitCode = 1
+}
+
+if (-not (Test-Path $copilotInstructionsFile)) {
+    Write-ErrorMsg "copilot instructions file not found at: $copilotInstructionsFile"
+    $exitCode = 1
+}
+
+if (-not (Test-Path $mandatoryGatesFile)) {
+    Write-ErrorMsg "mandatory gates skill not found at: $mandatoryGatesFile"
+    $exitCode = 1
+}
+
+if (-not (Test-Path $reviewSkillFile)) {
+    Write-ErrorMsg "review skill not found at: $reviewSkillFile"
+    $exitCode = 1
+}
+
+if (-not (Test-Path $validateSkillFile)) {
+    Write-ErrorMsg "validate-before-commit skill not found at: $validateSkillFile"
+    $exitCode = 1
+}
+
+$contextContent = Get-Content -Path $contextFile -Raw
+if (
+    $contextContent -notmatch 'Changelog Rules' -or
+    $contextContent -notmatch 'npm run stage:safe -- <paths>' -or
+    $contextContent -notmatch 'npm run preflight:all-early' -or
+    $contextContent -notmatch 'npm run preflight:changelog' -or
+    $contextContent -notmatch 'make changelog-check' -or
+    $contextContent -notmatch 'Required first staging action for agents'
+) {
+    Write-ErrorMsg "context.md must define changelog rules and required shift-left commands"
+    $exitCode = 1
+}
+
+if (Test-Path $mandatoryGatesFile) {
+    $mandatoryContent = Get-Content -Path $mandatoryGatesFile -Raw
+    if (
+        $mandatoryContent -notmatch 'npm run stage:safe -- <paths>' -or
+        $mandatoryContent -notmatch 'npm run preflight:all-early' -or
+        $mandatoryContent -notmatch 'npm run preflight:changelog' -or
+        $mandatoryContent -notmatch 'make changelog-check' -or
+        $mandatoryContent -notmatch 'Required first staging action for agents'
+    ) {
+        Write-ErrorMsg "mandatory-gates.md must keep required changelog and stage-safe gate references"
+        $exitCode = 1
+    }
+
+    if ($mandatoryContent -match 'Prefer `npm run stage:safe -- <paths>` for first staging action') {
+        Write-ErrorMsg "mandatory-gates.md must not frame stage-safe as optional before first staging action"
+        $exitCode = 1
+    }
+}
+
+if (Test-Path $reviewSkillFile) {
+    $reviewContent = Get-Content -Path $reviewSkillFile -Raw
+    if (
+        $reviewContent -notmatch 'CHANGELOG / README updated if user-facing behavior changed' -or
+        $reviewContent -notmatch 'make changelog-check'
+    ) {
+        Write-ErrorMsg "review-code-changes.md must keep changelog completion checklist guidance"
+        $exitCode = 1
+    }
+}
+
+if (Test-Path $validateSkillFile) {
+    $validateContent = Get-Content -Path $validateSkillFile -Raw
+    if (
+        $validateContent -notmatch 'Required first staging action for agents' -or
+        $validateContent -notmatch 'npm run stage:safe -- <paths>' -or
+        $validateContent -notmatch 'npm run preflight:all-early' -or
+        $validateContent -notmatch 'npm run preflight:changelog' -or
+        $validateContent -notmatch 'make changelog-check'
+    ) {
+        Write-ErrorMsg "validate-before-commit.md must keep required changelog and stage-safe gate references"
+        $exitCode = 1
+    }
+}
+
+if (Test-Path $changelogPolicyFile) {
+    $changelogPolicyContent = Get-Content -Path $changelogPolicyFile -Raw
+    if (
+        $changelogPolicyContent -notmatch 'Required first staging action for agents' -or
+        $changelogPolicyContent -notmatch 'npm run preflight:all-early' -or
+        $changelogPolicyContent -notmatch 'npm run preflight:changelog' -or
+        $changelogPolicyContent -notmatch 'make changelog-check'
+    ) {
+        Write-ErrorMsg "changelog-policy.md must keep required stage-safe and changelog command references"
+        $exitCode = 1
+    }
+}
+
+if ($exitCode -eq 0) {
+    Write-SuccessMsg "Changelog and guardrail command references validated"
+}
+
+function Normalize-Index($indexContent) {
+    return Normalize-SkillsIndexContent $indexContent
+}
+
+function Test-NormalizationContract {
+    $testCases = @(
+        @{
+            Name     = 'Aligned table markdown collapses to canonical spacing'
+            Input    = "| Skill                                                                | When to Use                                                                                     |`n| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |`n| [apply-completeness](./skills/apply-completeness.md)                 | Always do the complete thing when cost is near-zero                                             |"
+            Expected = "| Skill | When to Use |`n| --- | --- |`n| [apply-completeness](./skills/apply-completeness.md) | Always do the complete thing when cost is near-zero |"
+        }
+        @{
+            Name     = 'CRLF and trailing newlines normalize deterministically'
+            Input    = "# Skills Index`r`n`r`nThis file is generated by scripts/generate-skills-index.ps1.`r`n`r`n"
+            Expected = "# Skills Index`n`nThis file is generated by scripts/generate-skills-index.ps1."
+        }
+    )
+
+    $failedCases = 0
+    foreach ($testCase in $testCases) {
+        $actual = Normalize-Index $testCase.Input
+        if ($actual -ne $testCase.Expected) {
+            Write-ErrorMsg "Normalization contract failed: $($testCase.Name)"
+            Write-Host "  Expected: $($testCase.Expected)" -ForegroundColor Green
+            Write-Host "  Current:  $actual" -ForegroundColor Red
+            $failedCases++
+            continue
+        }
+
+        $idempotent = Normalize-Index $actual
+        if ($idempotent -ne $actual) {
+            Write-ErrorMsg "Normalization idempotence failed: $($testCase.Name)"
+            $failedCases++
+        }
+    }
+
+    if ($failedCases -gt 0) {
+        return $false
+    }
+
+    Write-SuccessMsg "Normalization contract passed ($($testCases.Count) cases)"
+    return $true
+}
+
+# =============================================================================
+# 2b. Validate normalization helper contract
+# =============================================================================
+Write-Host ""
+Write-Host "Validating normalization contract..." -ForegroundColor Blue
+if (-not (Test-NormalizationContract)) {
+    $exitCode = 1
+}
+
+# =============================================================================
+# 3. Validate all skill files have trigger comments
+# =============================================================================
+Write-Host ""
+Write-Host "Validating skill trigger comments..." -ForegroundColor Blue
+
+$skillFiles = Get-ChildItem -Path $skillsDir -Filter '*.md' | Sort-Object Name
+$missingTriggers = @()
+
+foreach ($file in $skillFiles) {
+    $content = Get-Content -Path $file.FullName -Raw
+
+    if ($content -notmatch '<!--\s*trigger:\s*[^|]+\|[^>]+-->') {
+        $missingTriggers += $file.Name
+    }
+}
+
+if ($missingTriggers.Count -gt 0) {
+    Write-ErrorMsg "The following skill files are missing trigger comments:"
+    foreach ($file in $missingTriggers) {
+        Write-Host "  - $file" -ForegroundColor Red
+    }
+    Write-Host ""
+    Write-Host "Required format: <!-- trigger: keyword1, keyword2 | Description | Category -->" -ForegroundColor Yellow
+    Write-Host "Categories: Core, Performance, Feature (default: Feature)" -ForegroundColor Yellow
+    $exitCode = 1
+}
+else {
+    Write-SuccessMsg "All $($skillFiles.Count) skill files have trigger comments"
+}
+
+# =============================================================================
+# 4. Validate skills index is up-to-date
+# =============================================================================
+Write-Host ""
+Write-Host "Validating skills index..." -ForegroundColor Blue
+
+$generateScript = Join-Path -Path $repoRoot -ChildPath 'scripts/generate-skills-index.ps1'
+if (-not (Test-Path $generateScript)) {
+    Write-ErrorMsg "generate-skills-index.ps1 not found at: $generateScript"
+    exit 1
+}
+
+$expectedIndex = $null
+$currentIndex = $null
+$tempIndexPath = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ("skills-index-{0}.md" -f [Guid]::NewGuid())
+
+try {
+    # Generate expected skills index into a temp file to avoid mutating repository state.
+    & $generateScript -OutputPath $tempIndexPath
+    if ($LASTEXITCODE -ne 0) {
+        Write-ErrorMsg "Generator script failed with exit code $LASTEXITCODE"
+        exit 1
+    }
+
+    if (-not (Test-Path $tempIndexPath)) {
+        Write-ErrorMsg "Generator did not produce output at: $tempIndexPath"
+        exit 1
+    }
+
+    $expectedIndex = Get-Content -Path $tempIndexPath -Raw
+    if (Test-Path $skillsIndexFile) {
+        $currentIndex = Get-Content -Path $skillsIndexFile -Raw
+    }
+
+    $normalizedExpected = Normalize-Index $expectedIndex
+    $normalizedCurrent = Normalize-Index $currentIndex
+
+    if ($normalizedExpected -ne $normalizedCurrent) {
+        if (-not (Test-Path $skillsIndexFile)) {
+            Write-ErrorMsg "Skills index file is missing: .llm/skills-index.md"
+        }
+        else {
+            Write-ErrorMsg "Skills index in .llm/skills-index.md is out of date!"
+        }
+        Write-Host ""
+
+        # Show first few differences
+        $expectedLines = $normalizedExpected -split "`n"
+        $currentLines = if ($null -eq $normalizedCurrent) { @() } else { $normalizedCurrent -split "`n" }
+        $maxLines = [Math]::Max($expectedLines.Count, $currentLines.Count)
+        $diffCount = 0
+        for ($i = 0; $i -lt $maxLines -and $diffCount -lt 5; $i++) {
+            $exp = if ($i -lt $expectedLines.Count) { $expectedLines[$i] } else { "(missing)" }
+            $cur = if ($i -lt $currentLines.Count) { $currentLines[$i] } else { "(missing)" }
+            if ($exp -ne $cur) {
+                Write-Host "  Line $($i+1):" -ForegroundColor Yellow
+                Write-Host "    Expected: $exp" -ForegroundColor Green
+                Write-Host "    Current:  $cur" -ForegroundColor Red
+                $diffCount++
+            }
+        }
+
+        if ($Fix) {
+            Write-Host "Regenerating .llm/skills-index.md..." -ForegroundColor Yellow
+            Set-Content -Path $skillsIndexFile -Value ((Normalize-Index $expectedIndex) + "`n") -NoNewline -Encoding UTF8
+            $currentIndex = Get-Content -Path $skillsIndexFile -Raw
+            Write-SuccessMsg "Skills index has been regenerated in .llm/skills-index.md"
+        }
+        else {
+            Write-Host "Run with -Fix to regenerate, or manually run:" -ForegroundColor Yellow
+            Write-Host "  pwsh -NoProfile -File scripts/generate-skills-index.ps1" -ForegroundColor Cyan
+            $exitCode = 1
+        }
+    }
+    else {
+        Write-SuccessMsg "Skills index is up to date"
+    }
+}
+finally {
+    if (Test-Path $tempIndexPath) {
+        Remove-Item -Path $tempIndexPath -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# =============================================================================
+# 5. Validate all skills in index exist as files
+# =============================================================================
+Write-Host ""
+Write-Host "Validating skill file references..." -ForegroundColor Blue
+
+$skillFileNames = $skillFiles | ForEach-Object { $_.BaseName }
+$missingFiles = @()
+$orphanedFiles = @()
+
+# Extract skill names from the current index
+$indexSkillPattern = '\[([a-z0-9-]+)\]\(\.\/skills\/([a-z0-9-]+)\.md\)'
+$indexContentForValidation = if ($null -ne $currentIndex) { $currentIndex } else { $expectedIndex }
+$indexMatches = [regex]::Matches($indexContentForValidation, $indexSkillPattern)
+$indexedSkills = $indexMatches | ForEach-Object { $_.Groups[2].Value } | Sort-Object -Unique
+
+# Check for missing files (referenced in index but don't exist)
+foreach ($skill in $indexedSkills) {
+    if ($skill -notin $skillFileNames) {
+        $missingFiles += $skill
+    }
+}
+
+# Check for orphaned files (exist but not in index)
+foreach ($skillFile in $skillFileNames) {
+    if ($skillFile -notin $indexedSkills) {
+        $orphanedFiles += $skillFile
+    }
+}
+
+if ($missingFiles.Count -gt 0) {
+    Write-ErrorMsg "Skills referenced in index but files don't exist:"
+    foreach ($skill in $missingFiles) {
+        Write-Host "  - $skill.md" -ForegroundColor Red
+    }
+    $exitCode = 1
+}
+
+if ($orphanedFiles.Count -gt 0) {
+    Write-WarningMsg "Skill files exist but not in index (may need trigger comments):"
+    foreach ($skill in $orphanedFiles) {
+        Write-Host "  - $skill.md" -ForegroundColor Yellow
+    }
+}
+
+if ($missingFiles.Count -eq 0 -and $orphanedFiles.Count -eq 0) {
+    Write-SuccessMsg "All skill references are valid"
+}
+
+# =============================================================================
+# Summary
+# =============================================================================
+Write-Host ""
+Write-Host ("=" * 60)
+if ($exitCode -eq 0) {
+    Write-SuccessMsg "LLM instructions validation passed!"
+}
+else {
+    Write-ErrorMsg "LLM instructions validation failed!"
+}
+Write-Host ("=" * 60)
+
+exit $exitCode

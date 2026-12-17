@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "sourceCommit": "9bfd779244c2989ab5a2ea4b153118d83f9a7ec4",
+  "sourceCommitDate": "2026-12-16T23:46:46-08:00",
+  "fileCount": 1802,
+  "byteSize": 19674998,
+  "manifestEntries": ["FUTURE-EVOLUTION.md","GOAL.md","PLAN.md","progress/"],
+  "script": "scripts/export-public-tree.sh"
+}

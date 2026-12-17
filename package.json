@@ -1,0 +1,93 @@
+{
+  "name": "lit-ledger",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Library Management Software",
+  "packageManager": "npm@12.2.3",
+  "workspaces": [
+    "web",
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "tsc": "node scripts/tsc.mjs",
+    "build:packages": "npm run build --workspace @lit-ledger/domain && npm run build --workspace @lit-ledger/api-client",
+    "typecheck:packages": "npm run build --workspace @lit-ledger/domain && npm run typecheck --workspace @lit-ledger/api-client",
+    "typecheck:mobile": "npm run typecheck --workspace @lit-ledger/mobile",
+    "test:mobile": "npm test --workspace @lit-ledger/mobile",
+    "check:mobile-unused-exports": "node scripts/check-mobile-unused-exports.mjs",
+    "test:mobile-unused-exports": "node --test scripts/check-mobile-unused-exports.test.mjs",
+    "check:mobile-bundle": "node scripts/check-mobile-bundle.mjs",
+    "test:mobile-bundle": "node --test scripts/check-mobile-bundle.test.mjs",
+    "generate:api-client": "node scripts/generate-api-client.mjs",
+    "check:api-client": "node scripts/generate-api-client.mjs --check",
+    "test:api-client-generator": "node --test scripts/generate-api-client.test.mjs",
+    "test:api-client-headers": "npm run typecheck:packages && node scripts/api-client-required-headers.test.mjs",
+    "check:permissions": "node scripts/check-permission-matrix.mjs",
+    "check:ci-workflow-guards": "node scripts/check-ci-workflow-guards.mjs",
+    "test:ci-workflow-guards": "node --test scripts/check-ci-workflow-guards.test.mjs",
+    "check:plan-checkboxes": "node scripts/check-plan-checkbox-consistency.mjs",
+    "test:plan-checkbox-linter": "node --test scripts/check-plan-checkbox-consistency.test.mjs",
+    "check:plan-aws-lowcost": "node scripts/check-plan-aws-lowcost.mjs",
+    "test:plan-aws-lowcost": "node --test scripts/check-plan-aws-lowcost.test.mjs",
+    "check:licenses": "node scripts/check-licenses.mjs",
+    "test:licenses": "node --test scripts/check-licenses.test.mjs",
+    "scan:secrets": "node scripts/scan-secrets.mjs --tree=HEAD --commits=origin/main..HEAD",
+    "test:secret-scan": "node --test scripts/scan-secrets.test.mjs",
+    "check:db-portability": "bash scripts/check-db-portability-policy.sh",
+    "hooks:install": "node scripts/install-hooks.mjs",
+    "lint:llm": "make lint-llm-instructions",
+    "lint:llm:fix": "make lint-llm-instructions-fix",
+    "lint:llm:verbose": "bash scripts/run-pwsh.sh -NoProfile -File scripts/lint-llm-instructions.ps1 -VerboseOutput",
+    "lint:skill-sizes": "make lint-skill-sizes",
+    "lint:skill-sizes:verbose": "bash scripts/run-pwsh.sh -NoProfile -File scripts/lint-skill-sizes.ps1 -VerboseOutput",
+    "generate:skills-index": "make generate-skills-index",
+    "generate:settings-registry": "make generate-settings-registry",
+    "preflight:settings-registry": "make lint-settings-registry-mirror",
+    "format:markdown": "prettier --write \"**/*.md\"",
+    "format:json": "prettier --write \"**/*.json\"",
+    "format:yaml": "prettier --write \"**/*.yaml\" \"**/*.yml\"",
+    "dev:quick": "bash scripts/dev.sh",
+    "lint:dev-scripts": "make lint-dev-scripts",
+    "preflight:llm-lint": "make check-llm-lint-deps",
+    "preflight:workflow-lint": "make check-workflow-lint-deps",
+    "preflight:backend-test": "make check-backend-test-deps",
+    "preflight:backend-lint": "make check-backend-lint-deps",
+    "preflight:agent-workflow": "make check-agent-workflow-preflights",
+    "preflight:agent-contracts": "bash scripts/preflight-agent-contracts.sh",
+    "preflight:shell-lint": "bash scripts/preflight-shell-lint.sh",
+    "test:dev-scripts": "make test-scripts",
+    "check:agent-workflow": "make agent-workflow-checks",
+    "check:guardrails": "npm run check:agent-workflow",
+    "preflight:dev-reliability": "make check-dev-reliability-deps",
+    "preflight:changelog": "bash scripts/check-changelog.sh --working-tree",
+    "preflight:tools": "bash scripts/tools/tool-dispatch.sh warm actionlint yamllint",
+    "preflight:all-early": "npm run preflight:changelog && npm run preflight:agent-workflow && npm run lint:skill-sizes",
+    "doctor": "make doctor",
+    "guard:workspace-deps": "node web/scripts/guard-peer-deps.mjs --workspaces",
+    "stage:safe": "bash scripts/stage-safe.sh",
+    "check:dev-reliability": "make dev-reliability",
+    "validate:prepush": "make lint-llm-instructions && make lint-skill-sizes"
+  },
+  "devDependencies": {
+    "@babel/parser": "^8.1.3",
+    "@babel/traverse": "^8.1.4",
+    "prettier": "^3.10.2",
+    "rimraf": "^6.1.4",
+    "semver": "^7.8.6",
+    "typescript-cli": "npm:typescript@^7.0.2",
+    "vitest": "^5.1.2",
+    "yaml": "^2.9.1"
+  },
+  "overrides": {
+    "eslint-plugin-jsx-a11y@6.10.2": {
+      "eslint": "^10.0.0"
+    },
+    "expo": {
+      "@expo/fingerprint": {
+        "minimatch": "^11.0.9"
+      }
+    }
+  },
+  "license": "MIT-0"
+}

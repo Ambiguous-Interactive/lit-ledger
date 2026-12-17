@@ -1,0 +1,127 @@
+# =============================================================================
+# docker/docker-compose.dependencies.yml
+#
+# Auto-hosted dependencies for lit-ledger. NOT used directly by the
+# supervisor binary at runtime — the supervisor talks to the Docker
+# Engine SDK from internal/supervisor/dockerdriver.go and constructs its
+# own ContainerCreate specs (see internal/supervisor/dockerspecs.go).
+#
+# This file is two things:
+#   1. Documentation of the canonical container shape the supervisor
+#      creates. If you change the supervisor's spec, update this file.
+#      The pre-push lint scripts/lint-deps-yaml-services.sh asserts that
+#      every Manager-backed dep listed in internal/deps/contract_test.go
+#      has a service entry here.
+#   2. An alternative deploy path. Operators who do not want the sidecar
+#      supervisor can `docker compose -f docker/docker-compose.dependencies.yml up -d`
+#      manually; lit-ledger will still find the resulting containers via
+#      hostname (lit-ledger-calibre / lit-ledger-ollama) on the shared
+#      lit-ledger-deps network when configured with mode=external.
+#
+# The `docker-compose.` prefix is required so Dependabot's `docker`
+# ecosystem watcher recognises the file as a compose file (it scans
+# `Dockerfile*` and `docker-compose*.yml` / `compose*.yml` only).
+#
+# Image tags MUST match the supervisor's defaults
+# (defaultCalibreImage / defaultOllamaImage in
+# internal/supervisor/dockerspecs.go) so the two deploy paths converge.
+# =============================================================================
+
+services:
+  dep-state-init:
+    image: alpine:3.25
+    container_name: lit-ledger-dep-state-init-standalone
+    command: ["/bin/sh", "/host-repo/scripts/dep-state-init.sh"]
+    environment:
+      LIT_LEDGER_REPO_ROOT: /host-repo
+      SUPERVISOR_OLLAMA_STORAGE_MODE: volume
+      LIT_LEDGER_OLLAMA_VOLUME_MOUNT: /ollama-data
+    volumes:
+      - ${LIT_LEDGER_REPO_ROOT:-..}:/host-repo
+      - ollama-data:/ollama-data
+    networks:
+      - lit-ledger-deps
+    restart: "no"
+
+  calibre:
+    # linuxserver/calibre 9.20.0 — keep in lockstep with
+    # SUPERVISOR_IMAGE_CALIBRE default in internal/supervisor/dockerspecs.go.
+    image: linuxserver/calibre:9.20.0
+    container_name: lit-ledger-calibre
+    # Labels mirror those produced by the supervisor in
+    # internal/supervisor/dockerspecs.go so a manually-launched container
+    # is discoverable by the supervisor's existing label-filtered List call.
+    labels:
+      managed-by: lit-ledger-supervisor
+      lit-ledger.dep: calibre
+    environment:
+      # linuxserver/* images expect PUID/PGID for owning bind mounts; defaults
+      # match the supervisor user so files written are readable by the host
+      # operator without manual chown.
+      PUID: "1000"
+      PGID: "1000"
+      TZ: "Etc/UTC"
+    security_opt:
+      - seccomp:unconfined
+    volumes:
+      - ${LIT_LEDGER_REPO_ROOT:-..}/data/calibre-config:/config
+    ports:
+      # The documented LinuxServer GUI surface is HTTPS on 8181. External
+      # port mapping is convenience only — production deployments may delete
+      # this stanza if the service stays bridge-local.
+      - "8181:8181"
+    shm_size: "1gb"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -kfsS https://localhost:8181/ || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      dep-state-init:
+        condition: service_completed_successfully
+    networks:
+      - lit-ledger-deps
+    restart: unless-stopped
+
+  ollama:
+    # ollama/ollama 0.40.21 — keep in lockstep with SUPERVISOR_IMAGE_OLLAMA
+    # default in internal/supervisor/dockerspecs.go.
+    image: ollama/ollama:0.40.21
+    container_name: lit-ledger-ollama
+    labels:
+      managed-by: lit-ledger-supervisor
+      lit-ledger.dep: ollama
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=128m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ollama-data:/root/.ollama
+    ports:
+      - "11434:11434"
+    healthcheck:
+      test: ["CMD-SHELL", "ollama --version >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      dep-state-init:
+        condition: service_completed_successfully
+    networks:
+      - lit-ledger-deps
+    restart: unless-stopped
+
+# Shared bridge network. Kept on the canonical `lit-ledger-deps` name so a
+# fresh `docker compose -f docker/docker-compose.dependencies.yml up -d` can
+# create it on an empty host, while supervisor-managed stacks reuse the same
+# bridge by name when it already exists.
+networks:
+  lit-ledger-deps:
+    driver: bridge
+    name: lit-ledger-deps
+
+volumes:
+  ollama-data:

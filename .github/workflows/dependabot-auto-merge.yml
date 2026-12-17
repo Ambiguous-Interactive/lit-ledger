@@ -1,0 +1,288 @@
+name: Dependabot Auto-Merge
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    # Primary defense: GitHub filters triggering runs by head_branch glob
+    # before any job is dispatched, so non-Dependabot CI completions never
+    # create a workflow run for this file. This alone eliminates the noisy
+    # failing "enable-auto-merge" runs we used to emit on every human PR.
+    branches:
+      - "dependabot/**"
+
+permissions:
+  checks: read
+  contents: write
+  pull-requests: write
+  statuses: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+concurrency:
+  group: >-
+    dependabot-automerge-${{
+      github.event.pull_request.number ||
+      github.event.workflow_run.pull_requests[0].number ||
+      github.event.workflow_run.head_branch ||
+      github.run_id
+    }}
+  cancel-in-progress: false
+
+jobs:
+  block-semver-major:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.draft == false &&
+      contains(github.event.pull_request.labels.*.name, 'automerge') &&
+      !contains(github.event.pull_request.labels.*.name, 'automerge-blocked')
+
+    steps:
+      - name: Fetch Dependabot metadata
+        id: dependabot-metadata
+        uses: dependabot/fetch-metadata@v3
+
+      - name: Log gate context
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          echo "PR: #${{ github.event.pull_request.number }}"
+          echo "Author: ${{ github.event.pull_request.user.login }}"
+          echo "Head ref: $HEAD_REF"
+          echo "Base ref: ${{ github.event.pull_request.base.ref }}"
+          echo "Dependency group: ${{ steps.dependabot-metadata.outputs.dependency-group }}"
+          echo "Update type: ${{ steps.dependabot-metadata.outputs.update-type }}"
+          echo "Labels: ${{ join(github.event.pull_request.labels.*.name, ', ') }}"
+
+      - name: Validate Dependabot branch naming
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -euo pipefail
+          case "$HEAD_REF" in
+            dependabot/*) ;;
+            *)
+              echo "Unexpected head ref for Dependabot PR. Skipping." >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Add blocked label for semver-major updates
+        if: ${{ steps.dependabot-metadata.outputs.update-type == 'version-update:semver-major' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          set -euo pipefail
+          gh pr edit "$PR_URL" --add-label automerge-blocked || true
+          echo "Semver-major update detected; skipping auto-merge."
+
+  enable-auto-merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Defense-in-depth: the `on.workflow_run.branches` filter above is the
+    # primary mechanism that prevents non-Dependabot CI runs from creating
+    # workflow runs here. The `startsWith(...head_branch, 'dependabot/')`
+    # gate below additionally guarantees that if the branches filter is
+    # ever misconfigured or bypassed, the job skips cleanly via GitHub's
+    # native skip mechanism rather than running the steps and failing with
+    # a "PR is not authored by dependabot[bot]" exit 1.
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/')
+
+    steps:
+      - name: Resolve PR from completed CI run
+        id: pr-context
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          mapfile -t pr_numbers < <(jq -r '.workflow_run.pull_requests[].number // empty' "$GITHUB_EVENT_PATH")
+          pr_count="${#pr_numbers[@]}"
+          if [ "$pr_count" -lt 1 ]; then
+            echo "No pull requests are associated with this CI run." >&2
+            exit 1
+          fi
+          pr_number=""
+          pr_json=""
+          for candidate_pr in "${pr_numbers[@]}"; do
+            candidate_pr_json="$(gh api "/repos/$REPO/pulls/$candidate_pr")"
+            candidate_head_sha="$(printf '%s' "$candidate_pr_json" | jq -r '.head.sha // ""')"
+            if [ "$candidate_head_sha" = "$RUN_HEAD_SHA" ]; then
+              pr_number="$candidate_pr"
+              pr_json="$candidate_pr_json"
+              break
+            fi
+          done
+          if [ -z "$pr_number" ]; then
+            echo "Unable to resolve PR from CI run by matching current PR head SHA." >&2
+            exit 1
+          fi
+
+          pr_user="$(printf '%s' "$pr_json" | jq -r '.user.login // ""')"
+          head_repo="$(printf '%s' "$pr_json" | jq -r '.head.repo.full_name // ""')"
+          base_ref="$(printf '%s' "$pr_json" | jq -r '.base.ref // ""')"
+          is_draft="$(printf '%s' "$pr_json" | jq -r '.draft')"
+          head_sha="$(printf '%s' "$pr_json" | jq -r '.head.sha // ""')"
+          pr_url="$(printf '%s' "$pr_json" | jq -r '.html_url // ""')"
+          labels_csv="$(printf '%s' "$pr_json" | jq -r '[.labels[].name] | join(",")')"
+
+          if [ "$pr_user" != "dependabot[bot]" ]; then
+            echo "PR #$pr_number is not authored by dependabot[bot]." >&2
+            exit 1
+          fi
+          if [ "$head_repo" != "$REPO" ]; then
+            echo "PR #$pr_number head repo does not match $REPO." >&2
+            exit 1
+          fi
+          if [ "$base_ref" != "main" ]; then
+            echo "PR #$pr_number does not target main." >&2
+            exit 1
+          fi
+          if [ "$is_draft" = "true" ]; then
+            echo "PR #$pr_number is draft." >&2
+            exit 1
+          fi
+          if [[ ",$labels_csv," != *",automerge,"* ]]; then
+            echo "PR #$pr_number is missing automerge label." >&2
+            exit 1
+          fi
+          if [[ ",$labels_csv," == *",automerge-blocked,"* ]]; then
+            echo "PR #$pr_number has automerge-blocked label." >&2
+            exit 1
+          fi
+          if [ "$head_sha" != "$RUN_HEAD_SHA" ]; then
+            echo "CI run head SHA does not match current PR head SHA." >&2
+            exit 1
+          fi
+
+          {
+            echo "pr_number=$pr_number"
+            echo "pr_url=$pr_url"
+            echo "head_sha=$head_sha"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Evaluate overall check state once
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ steps.pr-context.outputs.head_sha }}
+          CURRENT_JOB_NAME: ${{ github.job }}
+          CURRENT_WORKFLOW_NAME: ${{ github.workflow }}
+        run: |
+          set -euo pipefail
+          current_context_prefix="$CURRENT_WORKFLOW_NAME / $CURRENT_JOB_NAME"
+          check_runs_json="$(
+            gh api --paginate "/repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100&filter=latest" |
+              jq -sc '{check_runs: ([.[].check_runs[]?])}'
+          )"
+          statuses_json="$(
+            gh api --paginate "/repos/$REPO/commits/$HEAD_SHA/statuses?per_page=100" |
+              jq -sc '{statuses: (add // [])}'
+          )"
+
+          read -r check_total check_pending check_failing <<< "$(
+            printf '%s' "$check_runs_json" |
+            jq -r --arg head "$HEAD_SHA" --arg current_job "$CURRENT_JOB_NAME" '
+            (.check_runs // [])
+            | map(
+                select(
+                  (.head_sha // "") == $head and
+                  (.name // "") != $current_job
+                )
+              )
+            | {
+                total: length,
+                pending: map(select((.status // "") != "completed")) | length,
+                failing: map(
+                  select(
+                    (.conclusion // "") as $c |
+                    ["failure","timed_out","cancelled","action_required","startup_failure","stale"] |
+                    index($c) != null
+                  )
+                ) | length
+              }
+            | [.total, .pending, .failing]
+            | @tsv
+          '
+          )"
+
+          read -r status_total status_pending status_failing <<< "$(
+            printf '%s' "$statuses_json" |
+            jq -r --arg head "$HEAD_SHA" --arg current_context_prefix "$current_context_prefix" '
+            (.statuses // [])
+            | map(select((.sha // "") == $head))
+            | map(select(((.context // "") | startswith($current_context_prefix)) | not))
+            | sort_by((.context // ""), (.updated_at // ""), (.id // 0))
+            | group_by(.context // "")
+            | map(last)
+            | {
+                total: length,
+                pending: map(select((.state // "") == "pending")) | length,
+                failing: map(select((.state // "") as $s | ["error","failure"] | index($s) != null)) | length
+              }
+            | [.total, .pending, .failing]
+            | @tsv
+          '
+          )"
+
+          total_checks="$((check_total + status_total))"
+          pending_checks="$((check_pending + status_pending))"
+          failing_checks="$((check_failing + status_failing))"
+          echo "Check gate diagnostics: total=$total_checks pending=$pending_checks failing=$failing_checks"
+
+          if [ "$total_checks" -eq 0 ]; then
+            echo "No checks were reported for this commit; refusing to enable auto-merge." >&2
+            exit 1
+          fi
+
+          if [ "$failing_checks" -ne 0 ]; then
+            echo "One or more checks failed; not enabling auto-merge." >&2
+            exit 1
+          fi
+
+          if [ "$pending_checks" -ne 0 ]; then
+            echo "One or more checks are still pending; not enabling auto-merge." >&2
+            exit 1
+          fi
+
+          echo "All checks completed successfully."
+
+      - name: Enable auto-merge for Dependabot PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.pr-context.outputs.pr_number }}
+          EXPECTED_HEAD_SHA: ${{ steps.pr-context.outputs.head_sha }}
+          PR_URL: ${{ steps.pr-context.outputs.pr_url }}
+        run: |
+          set -euo pipefail
+          current_head_sha="$(gh api "/repos/$REPO/pulls/$PR_NUMBER" --jq '.head.sha')"
+          if [ "$current_head_sha" != "$EXPECTED_HEAD_SHA" ]; then
+            echo "PR head SHA changed after CI run; not enabling auto-merge." >&2
+            exit 1
+          fi
+          for attempt in 1 2 3; do
+            if gh pr merge --auto --squash "$PR_URL"; then
+              echo "Auto-merge enabled for $PR_URL"
+              exit 0
+            fi
+            echo "Attempt $attempt to enable auto-merge failed." >&2
+          done
+          echo "Failed to enable auto-merge after 3 attempts." >&2
+          exit 1

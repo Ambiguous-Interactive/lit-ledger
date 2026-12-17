@@ -1,0 +1,4087 @@
+openapi: 3.1.0
+info:
+  title: Lit Ledger API
+  version: 0.1.0
+  description: >
+    Versioning policy. `GET /api/server-info` reports `apiVersion`, the API
+    version this server implements, and `minClientApiVersion`, the oldest
+    client API version it still serves. Additive changes keep `apiVersion`:
+    new endpoints, new optional request fields, new response fields, and new
+    `features` identifiers. Clients must ignore response fields and features
+    they do not know. A response schema with `additionalProperties: false`
+    describes what this version sends; it does not let a client reject fields
+    a newer server adds. The server-info schemas stay open because every
+    client version reads them. A breaking change increments `apiVersion`:
+    removing or renaming an endpoint, field, or feature identifier, adding a
+    required request field, or changing a field's type or meaning. After such
+    a bump the server keeps serving the previous shape for one more minor
+    release, and only then raises `minClientApiVersion`. A client that
+    implements API version N can use a server whose `minClientApiVersion` is
+    at most N and whose `apiVersion` is at least the oldest version the
+    client supports.
+servers:
+  - url: /
+paths:
+  /api/auth/bootstrap:
+    post:
+      operationId: bootstrapFirstAdmin
+      summary: Create the first instance admin and initial session.
+      tags:
+        - auth
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BootstrapAdminRequest"
+      responses:
+        "201":
+          description: First instance admin created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BootstrapAdminResponse"
+        "400":
+          description: Invalid bootstrap request.
+        "409":
+          description: First-admin bootstrap has already completed.
+        "429":
+          description: Bootstrap attempts are rate-limited.
+        "500":
+          description: Internal server error during first-admin bootstrap.
+  /api/auth/recovery-session:
+    post:
+      operationId: createRecoverySession
+      summary: Create an emergency recovery session for an active instance admin.
+      description: >
+        Requires the operator-configured X-Recovery-Token header and a direct
+        loopback request source. The endpoint is disabled when no recovery
+        token is configured. Public reverse proxies must deny this path; see
+        docs/runbooks/emergency-recovery.md.
+      tags:
+        - auth
+      parameters:
+        - name: X-Recovery-Token
+          in: header
+          required: true
+          schema:
+            type: string
+      responses:
+        "201":
+          description: Recovery session created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecoverySessionResponse"
+        "401":
+          description: Recovery token missing, invalid, or not configured.
+        "403":
+          description: Request source is not loopback/local.
+        "404":
+          description: No active instance admin exists.
+        "429":
+          description: Recovery session attempts are rate-limited.
+        "500":
+          description: Internal server error during recovery session issuance.
+  /api/auth/me:
+    get:
+      operationId: getAuthMe
+      summary: Get the current authenticated principal.
+      tags:
+        - auth
+      responses:
+        "200":
+          description: Current authenticated principal.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthMeResponse"
+        "401":
+          description: Missing or invalid bearer session.
+        "500":
+          description: Internal server error while resolving the authenticated principal.
+  /api/auth/logout:
+    post:
+      operationId: logout
+      summary: Revoke the current bearer session.
+      tags:
+        - auth
+      responses:
+        "200":
+          description: Session revoked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogoutResponse"
+        "401":
+          description: Missing or invalid bearer session.
+        "500":
+          description: Internal server error during session revocation.
+  /api/auth/session/refresh:
+    post:
+      operationId: refreshSession
+      summary: Rotate the caller's bearer session.
+      description: >
+        Rotates the authenticated bearer session: revokes the current
+        session and issues a fresh token with a sliding expiry capped at the
+        session's absolute lifetime. The previous token is invalid
+        immediately on success; clients must single-flight refresh and swap
+        the stored token before issuing further requests. Replaying the
+        superseded token triggers reuse detection and collapses the rotation
+        family. Rate-limited per authenticated user.
+      tags:
+        - auth
+      responses:
+        "201":
+          description: Session rotated and a fresh bearer session issued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RefreshSessionResponse"
+        "401":
+          description: Missing or invalid bearer session, or the session is past its absolute lifetime.
+        "403":
+          description: The session is not refreshable (recovery or legacy session).
+        "429":
+          description: Session refresh attempts are rate-limited.
+        "500":
+          description: Internal server error during session refresh. The client cannot infer whether rotation committed.
+        "503":
+          description: Session rotation was never attempted when the error message is "session renewal did not start".
+  /api/auth/status:
+    get:
+      operationId: getAuthStatus
+      summary: Report the instance's auth posture.
+      description: >
+        Public, unauthenticated endpoint that reports whether first-admin
+        bootstrap is still required and whether OIDC login is configured so a
+        fresh client can route to bootstrap versus login. Exposes only
+        low-sensitivity booleans; no secrets or principal required.
+      tags:
+        - auth
+      responses:
+        "200":
+          description: Instance auth posture.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthStatusResponse"
+        "500":
+          description: Internal server error while reading auth posture.
+  /api/auth/oidc/start:
+    get:
+      operationId: startOidcLogin
+      summary: Start an OIDC authorization-code login flow.
+      description: >
+        Creates short-lived server-side OIDC state and returns the provider
+        authorization URL. The returned URL includes PKCE S256 challenge
+        parameters and the configured redirect URI. The response sets a
+        short-lived HttpOnly cookie required when the initiating browser
+        completes the callback.
+      tags:
+        - auth
+      responses:
+        "200":
+          description: OIDC authorization URL created.
+          headers:
+            Set-Cookie:
+              description: Host-only OIDC verifier cookie required by the callback API.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OidcStartResponse"
+        "429":
+          description: OIDC login attempts are rate-limited.
+        "503":
+          description: OIDC login is not configured.
+        "500":
+          description: Internal server error during OIDC login start.
+    post:
+      operationId: startNativeOidcLogin
+      summary: Start a native/mobile OIDC authorization-code login flow.
+      description: >
+        Creates short-lived server-side OIDC state and returns the provider
+        authorization URL for an exact-match allowlisted native/mobile redirect
+        URI. The returned URL includes PKCE S256 challenge parameters, the
+        requested redirect URI, and a native handoff verifier that the app must
+        return when completing the callback.
+      tags:
+        - auth
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NativeOidcStartRequest"
+      responses:
+        "200":
+          description: Native/mobile OIDC authorization URL created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OidcStartResponse"
+        "400":
+          description: Redirect URI is missing, invalid, or not allowlisted.
+        "429":
+          description: OIDC login attempts are rate-limited.
+        "503":
+          description: OIDC login is not configured.
+        "500":
+          description: Internal server error during native/mobile OIDC login start.
+  /api/auth/oidc/callback:
+    post:
+      operationId: completeOidcCallback
+      summary: Complete an OIDC authorization-code callback.
+      description: >
+        Consumes one-use OIDC state, exchanges the authorization code,
+        verifies the provider ID token and returns a fresh bearer session.
+        Web callbacks require the cookie set in the browser that started the
+        flow. Native callbacks require the handoff verifier returned by native
+        start. Invitation callbacks also require the configured client as the
+        sole audience and a verified email matching the invitation. They bind
+        or resolve the issuer/subject identity and grant the invited library role.
+      tags:
+        - auth
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OidcCallbackRequest"
+      responses:
+        "201":
+          description: OIDC login completed and bearer session issued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OidcCallbackResponse"
+        "400":
+          description: Invalid callback request.
+        "401":
+          description: Invalid OIDC state, token, or identity.
+        "409":
+          description: Invitation has already been redeemed.
+        "410":
+          description: Invitation has expired or been revoked.
+        "429":
+          description: OIDC callback attempts are rate-limited.
+        "503":
+          description: OIDC login is unconfigured or its state store is temporarily unavailable. An unavailable state store leaves the browser cookie in place for retry.
+        "500":
+          description: Internal server error during OIDC callback completion.
+  /api/auth/invitations:
+    get:
+      operationId: listInvitations
+      summary: List invitations.
+      tags:
+        - auth
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Invitation list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListInvitationsResponse"
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: Caller is not an instance admin.
+        "500":
+          description: Internal server error while listing invitations.
+    post:
+      operationId: createInvitation
+      summary: Create an invitation.
+      tags:
+        - auth
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateInvitationRequest"
+      responses:
+        "201":
+          description: Invitation created. The invitation token is returned only once.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateInvitationResponse"
+        "400":
+          description: Invalid invitation request.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: Caller lacks instance-admin or target-library admin permission.
+        "500":
+          description: Internal server error during invitation creation.
+  /api/auth/invitations/oidc:
+    post:
+      operationId: createOidcInvitation
+      summary: Create a library invitation that requires single sign-on.
+      description: Requires a target email, library scope, and library role.
+      tags:
+        - auth
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateInvitationRequest"
+      responses:
+        "201":
+          description: Single sign-on invitation created with requireOidc set to true.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateInvitationResponse"
+        "400":
+          description: Invalid target email, library scope, or library role.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: Caller lacks instance-admin or target-library admin permission.
+        "500":
+          description: Internal server error during invitation creation.
+        "503":
+          description: Single sign-on is unavailable.
+  /api/auth/invitations/oidc/start:
+    post:
+      operationId: startOidcInvitation
+      summary: Start single sign-on for a targeted library invitation.
+      description: >
+        Binds the invitation to short-lived, one-use OIDC state. Send the
+        invitation token in the request body. The provider receives the
+        configured browser redirect, nonce, state, and PKCE challenge.
+        The initiating browser receives a short-lived HttpOnly cookie and
+        sends it with the callback request.
+      tags:
+        - auth
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OidcInvitationStartRequest"
+      responses:
+        "200":
+          description: OIDC authorization URL created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OidcStartResponse"
+        "400":
+          description: Invalid request body.
+        "401":
+          description: Invitation token missing or unknown.
+        "403":
+          description: Invitation is ineligible for single sign-on.
+        "409":
+          description: Invitation has already been redeemed.
+        "410":
+          description: Invitation has expired or been revoked.
+        "429":
+          description: OIDC attempts are rate-limited.
+        "503":
+          description: OIDC login is not configured.
+        "500":
+          description: Internal server error during OIDC start.
+  /api/auth/invitations/redeem:
+    post:
+      operationId: redeemInvitation
+      summary: Redeem a single-use invitation token.
+      description: >
+        Consumes a one-time invitation token and materializes the invited
+        account. The endpoint is public because the invitation token itself
+        is the credential; the response returns a fresh bearer session token
+        for the newly-created account. Rate-limited per canonical client
+        identifier; replay/concurrent redemptions of the same token are
+        rejected by the atomic repository guard.
+      tags:
+        - auth
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RedeemInvitationRequest"
+      responses:
+        "201":
+          description: Invitation redeemed and initial session issued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RedeemInvitationResponse"
+        "400":
+          description: Invalid redemption request body.
+        "401":
+          description: Invitation token missing or unknown.
+        "403":
+          description: The invitation requires single sign-on.
+        "409":
+          description: Invitation has already been redeemed.
+        "410":
+          description: Invitation has expired or been revoked.
+        "429":
+          description: Redemption attempts are rate-limited.
+        "500":
+          description: Internal server error during invitation redemption.
+  /api/auth/invitations/revoke:
+    post:
+      operationId: revokeInvitation
+      summary: Revoke an invitation.
+      tags:
+        - auth
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RevokeInvitationRequest"
+      responses:
+        "200":
+          description: Invitation revoked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RevokeInvitationResponse"
+        "400":
+          description: Invalid revoke request.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: Caller is not an instance admin.
+        "404":
+          description: Invitation is missing, redeemed, or already revoked.
+        "500":
+          description: Internal server error during invitation revocation.
+  /api/audit/events:
+    get:
+      operationId: listAuditEvents
+      summary: List administrative audit events.
+      description: >
+        Returns newest-first administrative/security audit events. The stream
+        includes membership, invitation, session, and sensitive download
+        history. Requires an instance-admin bearer session.
+      tags:
+        - audit
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+        - name: eventType
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: actorUserId
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+        - name: targetUserId
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+        - name: libraryId
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Audit event list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListAuditEventsResponse"
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: Caller is not an instance admin.
+        "500":
+          description: Internal server error while listing audit events.
+  /api/upload-sessions:
+    put:
+      operationId: reserveUploadSession
+      summary: Reserve a private EPUB upload.
+      description: >-
+        Requires write access to the target library. Generate an upload UUID
+        on the client and repeat the same reservation after a lost response.
+        An existing reservation must use the same name, length, and SHA-256.
+        Staged files are private and await validation and edition review.
+      tags:
+        - uploads
+      parameters:
+        - name: libraryId
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - name: uploadId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReserveUploadSessionRequest"
+      responses:
+        "200":
+          description: The reserved upload session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadSessionResponse"
+        "400":
+          description: Invalid query or reservation.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: The caller cannot contribute to the library.
+        "404":
+          description: The session or scoped resource was not found.
+        "409":
+          description: The reservation conflicts or the library staging capacity is full.
+        "500":
+          description: The server could not persist the reservation.
+        "503":
+          description: Local staging is unavailable.
+    get:
+      operationId: getUploadSession
+      summary: Read the status of a private upload.
+      description: >-
+        Only the uploader with current write access to the library can read
+        the status. EPUB metadata appears when the format check finishes.
+        An invalid EPUB is rejected. If the staged bytes are missing or changed,
+        the status returns to uploading so the uploader can resend the same bytes.
+        When a malware scanner is configured, scanStatus shows its progress and verdict.
+      tags:
+        - uploads
+      parameters:
+        - name: libraryId
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - name: uploadId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Current upload session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadSessionResponse"
+        "400":
+          description: Invalid query or reservation.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The session or scoped resource was not found.
+        "500":
+          description: The server could not read the session.
+        "503":
+          description: Local staging is unavailable.
+    delete:
+      operationId: discardUploadSession
+      summary: Discard a private upload.
+      description: >-
+        The uploader can discard a reservation or staged file while they
+        can write to the library. Repeat after a failed or lost response.
+      tags:
+        - uploads
+      parameters:
+        - name: libraryId
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - name: uploadId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: The upload is discarded.
+        "400":
+          description: Invalid query or reservation.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The session or scoped resource was not found.
+        "409":
+          description: An upload operation is already in progress.
+        "500":
+          description: The server could not complete the discard. Retry with the same upload ID.
+        "503":
+          description: Local staging is unavailable.
+  /api/upload-session-content:
+    put:
+      operationId: stageUploadSessionContent
+      summary: Stage the full EPUB for a private upload.
+      description: >-
+        Send raw bytes matching the length and SHA-256 fixed at reservation.
+        Retry the full request with the same upload UUID after an interruption.
+        The server allows up to ten minutes for the transfer.
+        This operation stores bytes privately for later validation and review.
+      tags:
+        - uploads
+      parameters:
+        - name: libraryId
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - name: uploadId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: The staged upload session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadSessionResponse"
+        "400":
+          description: Invalid query or reservation.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The session or scoped resource was not found.
+        "408":
+          description: The transfer exceeded its read deadline.
+        "409":
+          description: The session has been discarded or an operation is in progress.
+        "413":
+          description: The request is larger than the upload limit.
+        "415":
+          description: The content type is not application/octet-stream.
+        "500":
+          description: The server could not complete staging. Retry with the same upload ID.
+        "503":
+          description: Local staging is unavailable.
+  /api/upload-session-review:
+    put:
+      operationId: reviewUploadSessionEdition
+      summary: Save the edition choice for a clean staged EPUB.
+      description: >-
+        The uploader needs current write access to the library. Choose an
+        existing digital EPUB edition of a book in that library, or set
+        newEdition to true to request a distinct EPUB edition for the book.
+        Repeat the same choice after a lost response. The choice stays private
+        and leaves the catalog unchanged.
+      tags:
+        - uploads
+      parameters:
+        - name: libraryId
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - name: uploadId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UploadEditionReview"
+      responses:
+        "200":
+          description: The private upload session with its saved edition choice.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadSessionResponse"
+        "400":
+          description: Invalid query or edition choice.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The upload or an eligible catalog target was not found.
+        "409":
+          description: The upload has yet to pass validation and scanning.
+        "500":
+          description: The server could not save the edition choice.
+        "503":
+          description: Local staging is unavailable.
+  /api/upload-session-publication:
+    put:
+      operationId: publishUploadSessionEPUB
+      summary: Publish a reviewed local EPUB to the selected edition.
+      description: >-
+        The uploader needs current library write access, a clean scan, and
+        a current edition choice. Publication verifies the reserved bytes
+        and saves a separate library-owned asset. Repeating the request
+        returns the same attachment.
+      tags: [uploads]
+      parameters:
+        - name: libraryId
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - name: uploadId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The published attachment.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LibraryEPUBAssetResponse"
+        "400":
+          description: Invalid upload scope.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The upload or previously published attachment was not found.
+        "409":
+          description: The upload needs a current review, replacement bytes, or an in-progress operation to finish.
+        "500":
+          description: The server could not finish publication. Repeat with the same upload ID.
+        "503":
+          description: Local staging is unavailable.
+    post:
+      operationId: publishConfirmedUploadSessionEPUB
+      summary: Publish a reviewed local EPUB to the confirmed edition.
+      description: >-
+        Confirm the saved edition choice as displayed to the uploader.
+        The server compares the confirmation with the current review before
+        copying bytes and checks the review again when committing publication.
+        After a lost response, read the upload status to check for completion.
+      tags: [uploads]
+      parameters:
+        - name: libraryId
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - name: uploadId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UploadEditionReview"
+      responses:
+        "200":
+          description: The published attachment.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LibraryEPUBAssetResponse"
+        "400":
+          description: Invalid upload scope or edition confirmation.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The owned upload was not found.
+        "409":
+          description: The upload was already published or needs a current review, matching confirmation, replacement bytes, or an in-progress operation to finish.
+        "500":
+          description: The server could not finish publication.
+        "503":
+          description: Local staging is unavailable.
+  /api/opds-credentials:
+    get:
+      operationId: listOPDSCredentials
+      summary: List the signed-in reader's OPDS credentials.
+      tags: [opds]
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+        - name: offset
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Credential metadata without passwords or hashes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OPDSCredentialsResponse"
+        "401":
+          description: Missing or invalid bearer session.
+    post:
+      operationId: issueOPDSCredential
+      summary: Create an OPDS credential scoped to one accessible library.
+      tags: [opds]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IssueOPDSCredentialRequest"
+      responses:
+        "201":
+          description: The credential was created. This is the only response that includes its password.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IssuedOPDSCredentialResponse"
+        "400":
+          description: Invalid library ID or label.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The library does not exist or is outside the reader's scope.
+    delete:
+      operationId: revokeOPDSCredential
+      summary: Revoke one of the signed-in reader's OPDS credentials.
+      tags: [opds]
+      parameters:
+        - name: credentialId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: The credential was revoked.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: No owned credential with this ID was found.
+  /opds/kosync/users/auth:
+    get:
+      operationId: authorizeKOReader
+      summary: Verify a reading-device credential with the progress capability.
+      tags: [opds]
+      security:
+        - koReaderUser: []
+          koReaderKey: []
+      responses:
+        "200":
+          description: The supplied credential is authorized.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [authorized]
+                properties:
+                  authorized:
+                    const: OK
+        "401":
+          description: Missing, revoked, or ineligible reading-device credential.
+  /opds/kosync/syncs/progress/{document}:
+    get:
+      operationId: getKOReaderProgress
+      summary: Fetch the caller's exact EPUB position.
+      tags: [opds]
+      security:
+        - koReaderUser: []
+          koReaderKey: []
+      parameters:
+        - name: document
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[0-9a-fA-F]{32}$"
+      responses:
+        "200":
+          description: The exact position or an empty object when no position is available for the copy.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    maxProperties: 0
+                  - allOf:
+                      - $ref: "#/components/schemas/KOReaderPosition"
+                      - type: object
+                        required: [timestamp]
+                        properties:
+                          timestamp:
+                            type: integer
+                            description: Unix timestamp in seconds.
+        "400":
+          description: Malformed checksum.
+        "401":
+          description: Missing, revoked, or ineligible reading-device credential.
+        "503":
+          description: The library’s published EPUB checksums are still being indexed or progress storage is unavailable.
+  /opds/kosync/syncs/progress:
+    put:
+      operationId: putKOReaderProgress
+      summary: Store the caller's exact EPUB position.
+      tags: [opds]
+      security:
+        - koReaderUser: []
+          koReaderKey: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: An update identity to reuse on retries. Stock KOReader uses its exact request contents.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/KOReaderPosition"
+      responses:
+        "200":
+          description: The update or replay receipt.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [document, timestamp]
+                properties:
+                  document:
+                    type: string
+                  timestamp:
+                    type: integer
+                    description: Unix timestamp of the first acceptance in seconds.
+        "400":
+          description: Invalid request body or update key.
+        "401":
+          description: Missing, revoked, or ineligible reading-device credential.
+        "404":
+          description: No unique, published EPUB in this library matches the checksum.
+        "409":
+          description: The update key was already used with different contents.
+        "429":
+          description: The reader has reached the limit of 2,000 new updates in a rolling day.
+        "503":
+          description: The library’s published EPUB checksums are still being indexed or progress storage is unavailable.
+  /api/book-epub-assets:
+    get:
+      operationId: listBookEPUBAssets
+      summary: List published EPUB attachments on a visible book.
+      tags: [uploads]
+      parameters:
+        - name: bookId
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: Published local EPUB attachments visible to the reader.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LibraryEPUBAssetsResponse"
+        "400":
+          description: Invalid book ID or unsupported pagination parameter.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The book was not found or is outside the caller's scope.
+        "500":
+          description: The server could not list attachments.
+    delete:
+      operationId: removeBookEPUBAsset
+      summary: Remove one published EPUB copy from its library.
+      description: >-
+        An administrator of the owning library or the instance can remove a
+        published copy. The catalog stops serving the copy immediately, and
+        storage cleanup removes its bytes. The book and edition are preserved.
+      tags: [uploads]
+      parameters:
+        - name: assetId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: The copy was removed from the catalog.
+        "400":
+          description: Invalid attachment ID.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The attachment was not found or is outside the caller's administrative scope.
+        "500":
+          description: The server could not remove the attachment.
+  /api/book-epub-asset-download:
+    get:
+      operationId: downloadBookEPUBAsset
+      summary: Download a clean published EPUB from a visible book.
+      description: >-
+        Send the bearer session and an attachment ID from the book's EPUB list.
+        Use the Range header for a partial download and If-Range with the
+        attachment's ETag to resume. Bytes are served as an attachment using
+        the catalog title. Browser clients must send the bearer header with
+        fetch. The generated client returns the native fetch Response for all
+        statuses. Check the status before consuming the body.
+      tags: [uploads]
+      parameters:
+        - name: assetId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The complete EPUB. Accept-Ranges is bytes and ETag identifies the immutable attachment.
+          content:
+            application/epub+zip:
+              schema:
+                type: string
+                format: binary
+        "206":
+          description: The requested range. A single range carries Content-Range. Multiple ranges use multipart/byteranges.
+          content:
+            application/epub+zip:
+              schema:
+                type: string
+                format: binary
+            multipart/byteranges:
+              schema:
+                type: string
+                format: binary
+        "304":
+          description: The caller's conditional request matches the current attachment ETag.
+        "400":
+          description: Invalid attachment ID.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The clean published attachment is missing or outside the caller's scope.
+        "412":
+          description: The attachment failed a request precondition.
+        "416":
+          description: The requested byte range cannot be served.
+        "500":
+          description: The server could not open the attachment or record the download.
+        "503":
+          description: Local storage is unavailable.
+  /api/libraries:
+    get:
+      operationId: listLibraries
+      summary: List libraries visible to the authenticated principal.
+      description: >
+        Instance admins receive all shared libraries. Other authenticated
+        principals receive only libraries where they hold an active
+        library_memberships grant. Filtering is performed at the SQL layer.
+      tags:
+        - libraries
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Visible library list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListLibrariesResponse"
+        "401":
+          description: Missing or invalid bearer session.
+        "500":
+          description: Internal server error while listing libraries.
+    post:
+      operationId: createLibrary
+      summary: Create a shared library.
+      description: >
+        Requires an instance-admin bearer session. Successful writes include a
+        transaction-coupled audit event.
+      tags:
+        - libraries
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateLibraryRequest"
+      responses:
+        "201":
+          description: Created library.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LibraryResponse"
+        "400":
+          description: Invalid library request.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: Caller is not an instance admin.
+        "500":
+          description: Internal server error while creating the library.
+    put:
+      operationId: updateLibrary
+      summary: Update shared-library metadata.
+      description: >
+        Requires an instance admin or library_admin of the request libraryId.
+        This is a full metadata replacement: omitted or blank description
+        clears the stored description. Successful writes include a
+        transaction-coupled audit event.
+      tags:
+        - libraries
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateLibraryRequest"
+      responses:
+        "200":
+          description: Updated library.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LibraryResponse"
+        "400":
+          description: Invalid library request.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: Caller cannot administer the requested library.
+        "404":
+          description: Requested library is missing.
+        "500":
+          description: Internal server error while updating the library.
+  /api/library-memberships:
+    get:
+      operationId: listLibraryMemberships
+      summary: List memberships for an administered library.
+      description: >
+        Requires an instance admin or library_admin of the requested library.
+        The library is selected with the required libraryId query parameter.
+      tags:
+        - libraries
+      parameters:
+        - name: libraryId
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Library membership list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListLibraryMembershipsResponse"
+        "400":
+          description: Missing or invalid libraryId query parameter.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: Caller cannot administer the requested library.
+        "404":
+          description: Requested library is missing.
+        "500":
+          description: Internal server error while listing memberships.
+    put:
+      operationId: upsertLibraryMembership
+      summary: Grant, change, or revoke one library membership.
+      description: >
+        Requires an instance admin or library_admin of the request library.
+        Active grants require an active target user. Revocations require an
+        existing membership row. Successful writes include a transaction-coupled
+        audit event; an unchanged active membership is treated as an idempotent
+        no-op and does not emit a duplicate audit event.
+      tags:
+        - libraries
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpsertLibraryMembershipRequest"
+      responses:
+        "200":
+          description: Updated membership.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpsertLibraryMembershipResponse"
+        "400":
+          description: Invalid membership request.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: Caller cannot administer the requested library.
+        "404":
+          description: Requested library, user, or revocation target is missing.
+        "500":
+          description: Internal server error while updating membership.
+  /api/library-membership-candidates:
+    get:
+      operationId: listLibraryMembershipCandidates
+      summary: Search active users who can be added to an administered library.
+      description: >
+        Requires an instance admin or library_admin of the requested library.
+        The required query parameter must contain between 2 and 100
+        characters. Results include active users whose display name or email
+        contains the query and who do not already have a membership row in the
+        requested library.
+      tags:
+        - libraries
+      parameters:
+        - name: libraryId
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+        - name: query
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 2
+            maxLength: 100
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        "200":
+          description: Candidate user list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListLibraryMembershipCandidatesResponse"
+        "400":
+          description: Missing or invalid query parameters.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: Caller cannot administer the requested library.
+        "404":
+          description: Requested library is missing.
+        "500":
+          description: Internal server error while listing membership candidates.
+  /api/collections:
+    get:
+      operationId: listCollections
+      summary: List collections in a visible library.
+      description: >
+        Instance admins receive every collection in the requested library.
+        Other authenticated principals receive collections only when they hold
+        an active membership in that library. Filtering is performed at the SQL
+        layer.
+      tags:
+        - libraries
+      parameters:
+        - name: libraryId
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Visible collection list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListCollectionsResponse"
+        "400":
+          description: Missing or invalid libraryId query parameter.
+        "401":
+          description: Missing or invalid bearer session.
+        "500":
+          description: Internal server error while listing collections.
+    post:
+      operationId: createCollection
+      summary: Create a collection in a library.
+      description: >
+        Requires an instance admin, library_admin, or contributor grant in the
+        request library.
+      tags:
+        - libraries
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCollectionRequest"
+      responses:
+        "201":
+          description: Created collection.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CollectionResponse"
+        "400":
+          description: Invalid collection request.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: Caller cannot contribute to the requested library.
+        "404":
+          description: Requested library is missing.
+        "409":
+          description: A collection with the same name already exists in the library.
+        "500":
+          description: Internal server error while creating the collection.
+    put:
+      operationId: updateCollection
+      summary: Update collection metadata.
+      description: >
+        Requires an instance admin, library_admin, or contributor grant in the
+        collection's library. Readers are denied; non-members receive 404.
+      tags:
+        - libraries
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCollectionRequest"
+      responses:
+        "200":
+          description: Updated collection.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CollectionResponse"
+        "400":
+          description: Invalid collection request.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: Caller cannot mutate the collection.
+        "404":
+          description: Requested collection is missing or hidden.
+        "409":
+          description: A collection with the same name already exists in the library.
+        "500":
+          description: Internal server error while updating the collection.
+    delete:
+      operationId: deleteCollection
+      summary: Delete a collection.
+      description: >
+        Requires an instance admin, library_admin, or contributor grant in the
+        collection's library. Deleting a collection also deletes its book
+        assignments.
+      tags:
+        - libraries
+      parameters:
+        - name: collectionId
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "204":
+          description: Collection deleted.
+        "400":
+          description: Missing or invalid collectionId query parameter.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: Caller cannot mutate the collection.
+        "404":
+          description: Requested collection is missing or hidden.
+        "500":
+          description: Internal server error while deleting the collection.
+  /api/collections/detail:
+    get:
+      operationId: getCollection
+      summary: Get one visible collection.
+      tags:
+        - libraries
+      parameters:
+        - name: collectionId
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Visible collection.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CollectionResponse"
+        "400":
+          description: Missing or invalid collectionId query parameter.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: Requested collection is missing or hidden.
+        "500":
+          description: Internal server error while reading the collection.
+  /api/collection-books:
+    get:
+      operationId: listCollectionBooks
+      summary: List book assignments for one visible collection.
+      tags:
+        - libraries
+      parameters:
+        - name: collectionId
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Collection book assignment list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListCollectionBooksResponse"
+        "400":
+          description: Missing or invalid collectionId query parameter.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: Requested collection is missing or hidden.
+        "500":
+          description: Internal server error while listing collection books.
+    put:
+      operationId: upsertCollectionBook
+      summary: Assign a book to a collection.
+      description: >
+        Requires an instance admin, library_admin, or contributor grant in the
+        collection's library. The book must belong to the same library as the
+        collection.
+      tags:
+        - libraries
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpsertCollectionBookRequest"
+      responses:
+        "200":
+          description: Collection book assignment.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CollectionBookResponse"
+        "400":
+          description: Invalid assignment request.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: Caller cannot mutate the collection.
+        "404":
+          description: Requested collection or same-library book is missing.
+        "500":
+          description: Internal server error while assigning the book.
+    delete:
+      operationId: deleteCollectionBook
+      summary: Remove a book assignment from a collection.
+      tags:
+        - libraries
+      parameters:
+        - name: collectionId
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+        - name: bookId
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "204":
+          description: Book assignment removed.
+        "400":
+          description: Missing or invalid query parameter.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: Caller cannot mutate the collection.
+        "404":
+          description: Requested collection or assignment is missing.
+        "500":
+          description: Internal server error while removing the assignment.
+  /api/profile:
+    get:
+      operationId: getProfile
+      summary: Get the authenticated caller's profile and preferences.
+      tags:
+        - profile
+      responses:
+        "200":
+          description: The caller's profile and resolved preferences.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProfileResponse"
+        "401":
+          description: Missing or invalid bearer session.
+        "500":
+          description: Internal server error while resolving the profile.
+    put:
+      operationId: updateProfile
+      summary: Update the authenticated caller's profile and preferences.
+      description: >
+        Applies the non-nil fields of the request to the caller's profile and
+        preferences. Omitting a field (including a whole preferences namespace)
+        leaves it unchanged. A provided preferences namespace fully replaces
+        that namespace: any field omitted within it takes its zero value (for
+        example, sending `{"notificationPreferences": {}}` sets every
+        notification channel to false).
+      tags:
+        - profile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateProfileRequest"
+      responses:
+        "200":
+          description: The updated profile and resolved preferences.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProfileResponse"
+        "400":
+          description: >-
+            Invalid request body, empty display name, or an out-of-range theme
+            or default book view.
+        "401":
+          description: Missing or invalid bearer session.
+        "500":
+          description: Internal server error while updating the profile.
+  /api/profile/export:
+    get:
+      operationId: exportProfile
+      summary: Export the authenticated caller's profile and owned content.
+      description: >
+        Returns the caller's profile, preferences, ratings, reviews, reading
+        status, and private upload session metadata. Collections are always
+        present as arrays. Files and internal storage keys are never returned.
+      tags:
+        - profile
+      responses:
+        "200":
+          description: The caller's full data export.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProfileExportResponse"
+        "401":
+          description: Missing or invalid bearer session.
+        "500":
+          description: Internal server error while building the export.
+  /api/profile/export/storygraph:
+    get:
+      operationId: exportStoryGraphReadingHistory
+      summary: Download the caller's reading history for StoryGraph.
+      description: >
+        Exports reading statuses and the caller's reviews for books in
+        currently accessible libraries. Ratings transfer for books marked
+        read. The CSV follows StoryGraph's Goodreads import template and is
+        served as an attachment with Cache-Control no-store.
+      tags: [profile]
+      responses:
+        "200":
+          description: CSV reading history for the caller.
+          content:
+            text/csv:
+              schema:
+                type: string
+                format: binary
+        "401":
+          description: Missing or invalid bearer session.
+        "500":
+          description: Internal server error while building the export.
+  /api/profile/deactivate:
+    post:
+      operationId: deactivateAccount
+      summary: Deactivate the authenticated caller's own account.
+      description: >
+        Disables the caller's account (status=disabled) and revokes every
+        active session. Idempotent on an already-disabled account. Returns 409
+        when the caller is the last active instance admin.
+      tags:
+        - profile
+      responses:
+        "200":
+          description: Account deactivated and all sessions revoked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeactivateAccountResponse"
+        "401":
+          description: Missing or invalid bearer session.
+        "409":
+          description: >-
+            The caller is the last active instance admin and cannot deactivate
+            without orphaning the instance.
+        "500":
+          description: Internal server error during account deactivation.
+  /api/profile/delete:
+    post:
+      operationId: deleteAccount
+      summary: >-
+        Hard-delete (GDPR erasure) the authenticated caller's own account.
+      description: >
+        Irreversibly erases the caller's account using the anonymize-tombstone
+        model: the users row is kept but anonymized (status=deleted, display
+        name replaced, email/avatar nulled) and every per-user content row
+        (ratings, reviews, reading status, push subscriptions, device
+        registrations, notification read/hidden state, recommendation
+        dismissals, preferences, personal recommendations, external identities,
+        sessions, instance-admin grant) is deleted. All sessions are revoked, so
+        the bearer used for this request can no longer authenticate. Idempotent
+        on an already-deleted account. Returns 409 when the caller is the last
+        active instance admin (nothing is erased).
+      tags:
+        - profile
+      responses:
+        "204":
+          description: >-
+            Account erased and tombstoned; all sessions revoked. No content.
+        "401":
+          description: Missing or invalid bearer session.
+        "409":
+          description: >-
+            The caller is the last active instance admin and cannot be erased
+            without orphaning the instance.
+        "500":
+          description: Internal server error during account erasure.
+  /api/health:
+    get:
+      operationId: getHealth
+      summary: Check process readiness.
+      tags:
+        - system
+      responses:
+        "200":
+          description: The server is ready to receive API traffic.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /api/server-info:
+    get:
+      operationId: getServerInfo
+      summary: Describe the server's identity, API version range, and capabilities.
+      description: >
+        Public, unauthenticated discovery document that clients read before
+        sign-in to decide whether they can use this server. It reports the
+        product name, the build version, the API version range from the
+        versioning policy in `info.description`, and capability flags. It
+        never exposes hosts, paths, or configuration values. Requests are
+        rate-limited per client.
+      tags:
+        - system
+      responses:
+        "200":
+          description: Server identity, API version range, and capabilities.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerInfoResponse"
+        "429":
+          description: Discovery requests are rate-limited.
+  /api/system/status:
+    get:
+      operationId: getSystemStatus
+      summary: Get aggregate subsystem and dependency status.
+      tags:
+        - system
+      responses:
+        "200":
+          description: Current system health snapshot.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemStatusResponse"
+  /api/books:
+    get:
+      operationId: listBooks
+      summary: List books visible to the authenticated principal.
+      description: >
+        Instance admins receive every book. Other authenticated principals
+        receive only books whose library grants them an active membership.
+        With the optional libraryId parameter the list narrows to one named
+        library, and a revoked or missing membership in that library answers
+        403 instead of an empty list. Filtering is performed at the SQL layer.
+      tags:
+        - books
+      parameters:
+        - name: libraryId
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: category
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: tag
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: language
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: readingStatus
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - want_to_read
+              - reading
+              - read
+              - abandoned
+        - name: source
+          in: query
+          required: false
+          description: >
+            One registered source id. Comma-separated values and repeated
+            parameters expand to a source list.
+          schema:
+            type: string
+        - name: mediaType
+          in: query
+          required: false
+          description: >
+            One of unknown, digital, physical, both, or a comma-separated
+            list of those values (for example `digital,physical`); repeated
+            parameters expand to a media type list.
+          schema:
+            type: string
+        - name: sort
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - title
+              - "-title"
+              - created
+              - "-created"
+              - updated
+              - "-updated"
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Visible book list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListBooksResponse"
+        "400":
+          description: Invalid query parameter.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: The named library has no active membership for the caller.
+        "500":
+          description: Internal server error while listing books.
+  /api/books/{id}:
+    get:
+      operationId: getBook
+      summary: Fetch one visible book with its detail surfaces.
+      description: >
+        Instance admins can fetch every book. Other authenticated principals
+        can fetch only books whose library grants them an active membership.
+        The detail payload carries the resolved publisher and series display
+        objects, the Calibre-observed format set, and the cross-source
+        edition list, and reports hasCover so clients can render the cover
+        placeholder without round-tripping the cover endpoint. Filesystem
+        cover paths are operator-facing fields consumed by the admin edit
+        flow; clients that only render covers use hasCover and the cover
+        endpoint instead.
+      tags:
+        - books
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: The visible book's detail payload.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BookDetailResponse"
+        "400":
+          description: Invalid book ID.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The book was not found or is outside the caller's scope.
+        "500":
+          description: Internal server error while fetching the book.
+  /api/search:
+    get:
+      operationId: searchBooks
+      summary: Full-text search over books visible to the authenticated principal.
+      description: >
+        Instance admins search every book. Other authenticated principals
+        search only books whose library grants them an active membership.
+        With the optional libraryId parameter the search narrows to one named
+        library, and a revoked or missing membership in that library answers
+        403 instead of an empty list.
+      tags:
+        - books
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+        - name: libraryId
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Matching visible books.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListBooksResponse"
+        "400":
+          description: Missing or invalid query parameter.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: The named library has no active membership for the caller.
+        "500":
+          description: Internal server error while searching books.
+  /api/calibre/copy-repair:
+    get:
+      operationId: inspectCalibreCopyRepair
+      summary: Inspect Calibre source evidence for one catalog book.
+      tags:
+        - calibre
+      parameters:
+        - name: bookId
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - name: mappingId
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: Current source rows and edition evidence for a catalog book.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CalibreCopyRepairResponse"
+        "401":
+          description: Authentication required.
+        "403":
+          description: The caller does not administer the book's library.
+        "404":
+          description: The book is absent or outside the caller's visible libraries.
+        "409":
+          description: The selected source needs manual review or its evidence has changed.
+    put:
+      operationId: applyCalibreCopySplit
+      summary: Move one verified Calibre copy to its own catalog book.
+      tags:
+        - calibre
+      parameters:
+        - name: bookId
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - name: mappingId
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CalibreCopySplitRequest"
+      responses:
+        "200":
+          description: The new catalog book, including on retry with the same confirmed proposal.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CalibreCopySplitResponse"
+        "400":
+          description: A required input is invalid.
+        "401":
+          description: Authentication required.
+        "403":
+          description: The caller does not administer the book's library.
+        "404":
+          description: The book is absent or outside the caller's visible libraries.
+        "409":
+          description: The proposal cannot be applied with the current source evidence.
+components:
+  securitySchemes:
+    koReaderUser:
+      type: apiKey
+      in: header
+      name: X-Auth-User
+      description: The username from the issued reading-device credential.
+    koReaderKey:
+      type: apiKey
+      in: header
+      name: X-Auth-Key
+      description: The password digest sent by KOReader's progress protocol.
+  schemas:
+    CalibreCopyRepairResponse:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: object
+          additionalProperties: false
+          required: [bookId, copies]
+          properties:
+            bookId:
+              type: integer
+            copies:
+              type: array
+              items:
+                $ref: "#/components/schemas/CalibreCopyEvidence"
+            proposal:
+              $ref: "#/components/schemas/CalibreCopySplitProposal"
+    CalibreCopySplitProposal:
+      type: object
+      additionalProperties: false
+      required: [token, mappingId, editions]
+      properties:
+        token:
+          type: string
+        mappingId:
+          type: integer
+        editions:
+          type: array
+          items:
+            $ref: "#/components/schemas/CalibreCopySplitEditionEffect"
+    CalibreCopySplitEditionEffect:
+      type: object
+      additionalProperties: false
+      required: [editionId, movedFormats, retainedFormats]
+      properties:
+        editionId:
+          type: integer
+        movedFormats:
+          type: array
+          items:
+            type: string
+        retainedFormats:
+          type: array
+          items:
+            type: string
+    CalibreCopySplitRequest:
+      type: object
+      additionalProperties: false
+      required: [token]
+      properties:
+        token:
+          type: string
+          minLength: 1
+    CalibreCopySplitResponse:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: object
+          additionalProperties: false
+          required: [bookId]
+          properties:
+            bookId:
+              type: integer
+    CalibreCopyEvidence:
+      type: object
+      additionalProperties: false
+      required:
+        - mappingId
+        - calibreLibraryId
+        - calibreBookId
+        - libraryName
+        - sourceUuid
+        - title
+        - publicationDate
+        - isbns
+        - formats
+        - evidenceStatus
+        - editionEvidence
+      properties:
+        mappingId:
+          type: integer
+        calibreLibraryId:
+          type: integer
+        calibreBookId:
+          type: integer
+        libraryName:
+          type: string
+        sourceUuid:
+          type: string
+        title:
+          type: string
+        publicationDate:
+          type: string
+        isbns:
+          type: array
+          items:
+            type: string
+        formats:
+          type: array
+          items:
+            type: string
+        evidenceStatus:
+          type: string
+          enum: [verified, missing, changed]
+        editionEvidence:
+          type: string
+          enum: [single, ambiguous, distinct, sameEdition]
+    BootstrapAdminRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - displayName
+      properties:
+        displayName:
+          type: string
+          minLength: 1
+        email:
+          type: string
+          format: email
+    AuthUserPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - displayName
+        - status
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: integer
+          format: int64
+        displayName:
+          type: string
+        email:
+          type: string
+        avatarUrl:
+          type: string
+        avatarAssetRef:
+          type: string
+        status:
+          type: string
+          enum:
+            - active
+            - disabled
+            - deleted
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    AuthSessionPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - userId
+        - expiresAt
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: integer
+          format: int64
+        userId:
+          type: integer
+          format: int64
+        expiresAt:
+          type: string
+          format: date-time
+        revokedAt:
+          type: string
+          format: date-time
+        absoluteExpiresAt:
+          type: string
+          format: date-time
+        userAgent:
+          type: string
+        ipAddress:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    AuthPrincipalPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - user
+        - session
+        - instanceAdmin
+        - libraryRoles
+      properties:
+        user:
+          $ref: "#/components/schemas/AuthUserPayload"
+        session:
+          $ref: "#/components/schemas/AuthSessionPayload"
+        instanceAdmin:
+          type: boolean
+        libraryRoles:
+          type: object
+          additionalProperties:
+            type: string
+            enum:
+              - library_admin
+              - contributor
+              - reader
+    AuthMeResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/AuthPrincipalPayload"
+    BootstrapAdminPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - user
+        - session
+        - instanceAdmin
+        - libraryRoles
+        - sessionToken
+      properties:
+        user:
+          $ref: "#/components/schemas/AuthUserPayload"
+        session:
+          $ref: "#/components/schemas/AuthSessionPayload"
+        instanceAdmin:
+          type: boolean
+        libraryRoles:
+          type: object
+          additionalProperties:
+            type: string
+            enum:
+              - library_admin
+              - contributor
+              - reader
+        sessionToken:
+          type: string
+    BootstrapAdminResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/BootstrapAdminPayload"
+    RecoverySessionPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - user
+        - session
+        - instanceAdmin
+        - libraryRoles
+        - sessionToken
+      properties:
+        user:
+          $ref: "#/components/schemas/AuthUserPayload"
+        session:
+          $ref: "#/components/schemas/AuthSessionPayload"
+        instanceAdmin:
+          type: boolean
+        libraryRoles:
+          type: object
+          additionalProperties:
+            type: string
+            enum:
+              - library_admin
+              - contributor
+              - reader
+        sessionToken:
+          type: string
+    RecoverySessionResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/RecoverySessionPayload"
+    AuthStatusPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - bootstrapRequired
+        - oidcEnabled
+      properties:
+        bootstrapRequired:
+          type: boolean
+        oidcEnabled:
+          type: boolean
+    AuthStatusResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/AuthStatusPayload"
+    OidcStartPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - authorizationUrl
+      properties:
+        authorizationUrl:
+          type: string
+          format: uri
+        nativeHandoffVerifier:
+          type: string
+          description: >
+            One-use verifier returned only for native/mobile OIDC starts. Native
+            clients must store it locally and send it as nativeHandoffVerifier
+            when completing the callback so intercepted custom-scheme code/state
+            values cannot be exchanged by another app.
+    OidcStartResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/OidcStartPayload"
+    NativeOidcStartRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - redirectUri
+      properties:
+        redirectUri:
+          type: string
+          format: uri
+          description: >
+            Native/mobile redirect URI allowlisted in OIDC_NATIVE_REDIRECT_URLS.
+            When that variable is unset, the server allows the official app's
+            `litledger:///auth/callback`; an explicit empty value disables
+            native sign-in.
+    OidcCallbackRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+        - state
+      properties:
+        code:
+          type: string
+        state:
+          type: string
+        nativeHandoffVerifier:
+          type: string
+          description: >
+            One-use native handoff verifier returned by POST
+            /api/auth/oidc/start. Required for native/mobile starts and omitted
+            for web starts.
+    OidcCallbackPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - user
+        - session
+        - instanceAdmin
+        - libraryRoles
+        - sessionToken
+      properties:
+        user:
+          $ref: "#/components/schemas/AuthUserPayload"
+        session:
+          $ref: "#/components/schemas/AuthSessionPayload"
+        instanceAdmin:
+          type: boolean
+        libraryRoles:
+          type: object
+          additionalProperties:
+            type: string
+            enum:
+              - library_admin
+              - contributor
+              - reader
+        sessionToken:
+          type: string
+    OidcCallbackResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/OidcCallbackPayload"
+    RefreshSessionPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - user
+        - session
+        - instanceAdmin
+        - libraryRoles
+        - sessionToken
+      properties:
+        user:
+          $ref: "#/components/schemas/AuthUserPayload"
+        session:
+          $ref: "#/components/schemas/AuthSessionPayload"
+        instanceAdmin:
+          type: boolean
+        libraryRoles:
+          type: object
+          additionalProperties:
+            type: string
+            enum:
+              - library_admin
+              - contributor
+              - reader
+        sessionToken:
+          type: string
+    RefreshSessionResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/RefreshSessionPayload"
+    StatusPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+      properties:
+        status:
+          type: string
+    LogoutResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/StatusPayload"
+    InvitationPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - role
+        - expiresAt
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: integer
+          format: int64
+        targetEmail:
+          type: string
+          format: email
+        requireOidc:
+          type: boolean
+        label:
+          type: string
+        libraryScope:
+          type: string
+          description: Canonical library scope in the form `library:<id>`.
+        role:
+          type: string
+          enum:
+            - instance_admin
+            - library_admin
+            - contributor
+            - reader
+            - revoked
+        expiresAt:
+          type: string
+          format: date-time
+        redeemedAt:
+          type: string
+          format: date-time
+        redeemedByUserId:
+          type: integer
+          format: int64
+        revokedAt:
+          type: string
+          format: date-time
+        createdByUserId:
+          type: integer
+          format: int64
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    CreateInvitationRequest:
+      type: object
+      additionalProperties: false
+      anyOf:
+        - required:
+            - targetEmail
+        - required:
+            - label
+      required:
+        - role
+      description: >
+        Either targetEmail or label is required. Library role invitations
+        require a canonical libraryScope in the form `library:<id>`;
+        instance_admin invitations must omit libraryScope.
+      properties:
+        targetEmail:
+          type: string
+          format: email
+        label:
+          type: string
+        libraryScope:
+          type: string
+          description: Canonical library scope in the form `library:<id>`.
+        role:
+          type: string
+          enum:
+            - instance_admin
+            - library_admin
+            - contributor
+            - reader
+        expiresAt:
+          type: string
+          format: date-time
+    CreateInvitationPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - role
+        - expiresAt
+        - createdAt
+        - updatedAt
+        - invitationToken
+      properties:
+        id:
+          type: integer
+          format: int64
+        targetEmail:
+          type: string
+          format: email
+        requireOidc:
+          type: boolean
+        label:
+          type: string
+        libraryScope:
+          type: string
+          description: Canonical library scope in the form `library:<id>`.
+        role:
+          type: string
+          enum:
+            - instance_admin
+            - library_admin
+            - contributor
+            - reader
+            - revoked
+        expiresAt:
+          type: string
+          format: date-time
+        redeemedAt:
+          type: string
+          format: date-time
+        redeemedByUserId:
+          type: integer
+          format: int64
+        revokedAt:
+          type: string
+          format: date-time
+        createdByUserId:
+          type: integer
+          format: int64
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        invitationToken:
+          type: string
+    CreateInvitationResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/CreateInvitationPayload"
+    OidcInvitationStartRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - invitationToken
+      properties:
+        invitationToken:
+          type: string
+    RedeemInvitationRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - invitationToken
+      description: >
+        The invitation token is the one-time raw token issued at invitation
+        creation time. displayName is an optional profile override. email is
+        optional for open/label-only invitations; targeted invitations require
+        any supplied email to normalize to the invitation target email. When
+        fields are omitted the server falls back to the invitation's stored
+        label and target email (and finally to a placeholder display name).
+      properties:
+        invitationToken:
+          type: string
+        displayName:
+          type: string
+        email:
+          type: string
+          format: email
+    RedeemInvitationPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - user
+        - session
+        - instanceAdmin
+        - libraryRoles
+        - sessionToken
+      properties:
+        user:
+          $ref: "#/components/schemas/AuthUserPayload"
+        session:
+          $ref: "#/components/schemas/AuthSessionPayload"
+        instanceAdmin:
+          type: boolean
+        libraryRoles:
+          type: object
+          additionalProperties:
+            type: string
+            enum:
+              - library_admin
+              - contributor
+              - reader
+        sessionToken:
+          type: string
+    RedeemInvitationResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/RedeemInvitationPayload"
+    ListMeta:
+      type: object
+      additionalProperties: false
+      required:
+        - total
+        - limit
+        - offset
+      properties:
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+    ListInvitationsResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/InvitationPayload"
+        meta:
+          $ref: "#/components/schemas/ListMeta"
+    RevokeInvitationRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+      properties:
+        id:
+          type: integer
+          format: int64
+    RevokeInvitationResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/StatusPayload"
+    AuditEventPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - occurredAt
+        - eventType
+        - outcome
+        - targetType
+        - targetId
+      properties:
+        id:
+          type: integer
+          format: int64
+        occurredAt:
+          type: string
+          format: date-time
+        eventType:
+          type: string
+        outcome:
+          type: string
+          enum:
+            - success
+            - failure
+        actorUserId:
+          type: integer
+          format: int64
+        actorSessionId:
+          type: integer
+          format: int64
+        targetUserId:
+          type: integer
+          format: int64
+        libraryId:
+          type: integer
+          format: int64
+        targetType:
+          type: string
+        targetId:
+          type: string
+        ipAddress:
+          type: string
+        userAgent:
+          type: string
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+    ListAuditEventsResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditEventPayload"
+        meta:
+          $ref: "#/components/schemas/ListMeta"
+    ReserveUploadSessionRequest:
+      type: object
+      required: [fileName, sizeBytes, sha256]
+      properties:
+        fileName:
+          type: string
+          description: Original EPUB base name, up to 255 UTF-8 bytes.
+        sizeBytes:
+          type: integer
+          minimum: 1
+          maximum: 52428800
+        sha256:
+          type: string
+          pattern: "^[0-9A-Fa-f]{64}$"
+    UploadSessionPayload:
+      type: object
+      required:
+        [
+          id,
+          libraryId,
+          fileName,
+          sizeBytes,
+          sha256,
+          status,
+          createdAt,
+          updatedAt,
+        ]
+      properties:
+        id:
+          type: string
+          format: uuid
+        libraryId:
+          type: integer
+        fileName:
+          type: string
+        sizeBytes:
+          type: integer
+        sha256:
+          type: string
+        status:
+          type: string
+          enum: [uploading, uploaded, rejected, published]
+        epubMetadata:
+          $ref: "#/components/schemas/UploadEPUBMetadata"
+        validationError:
+          type: string
+          description: Owner-only reason why background validation failed.
+          enum: [invalid_epub, content_mismatch]
+        scanStatus:
+          type: string
+          description: Malware scan state. Failed scans are retried. A detection rejects the upload.
+          enum: [scanning, clean, infected, failed]
+        editionReview:
+          $ref: "#/components/schemas/UploadEditionReview"
+        publishedAt:
+          type: string
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    IssueOPDSCredentialRequest:
+      type: object
+      required: [libraryId, label]
+      properties:
+        libraryId:
+          type: integer
+          minimum: 1
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        progressSync:
+          type: boolean
+          default: false
+          description: Enable KOReader progress sync for this credential and its library.
+    OPDSCredential:
+      type: object
+      required: [id, libraryId, label, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        libraryId:
+          type: integer
+        label:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        progressSync:
+          type: boolean
+          description: Whether this credential permits KOReader progress sync.
+    KOReaderPosition:
+      type: object
+      required: [document, progress, percentage, device, device_id]
+      properties:
+        document:
+          type: string
+          pattern: "^[0-9a-fA-F]{32}$"
+          description: KOReader's sampled binary checksum of the published EPUB.
+        progress:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: KOReader's exact EPUB XPointer.
+        percentage:
+          type: number
+          minimum: 0
+          maximum: 1
+        device:
+          type: string
+          minLength: 1
+          maxLength: 255
+        device_id:
+          type: string
+          minLength: 1
+          maxLength: 255
+    IssuedOPDSCredential:
+      allOf:
+        - $ref: "#/components/schemas/OPDSCredential"
+        - type: object
+          required: [username, token]
+          properties:
+            username:
+              type: string
+            token:
+              type: string
+              description: The Basic authentication password. Available only at creation.
+            catalogUrl:
+              type: string
+              format: uri
+              description: The absolute catalog URL when the operator configures a public OPDS origin.
+    IssuedOPDSCredentialResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/IssuedOPDSCredential"
+    OPDSCredentialsResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/OPDSCredential"
+        meta:
+          $ref: "#/components/schemas/ListMeta"
+    LibraryEPUBAsset:
+      type: object
+      required: [id, libraryId, editionId, format, sizeBytes, publishedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        libraryId:
+          type: integer
+        editionId:
+          type: integer
+        format:
+          type: string
+          enum: [epub]
+        sizeBytes:
+          type: integer
+        publishedAt:
+          type: string
+          format: date-time
+    LibraryEPUBAssetResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/LibraryEPUBAsset"
+    LibraryEPUBAssetsResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/LibraryEPUBAsset"
+        meta:
+          $ref: "#/components/schemas/ListMeta"
+    UploadEditionReview:
+      type: object
+      description: Choose an existing digital EPUB edition or request a distinct EPUB edition.
+      required: [bookId]
+      properties:
+        bookId:
+          type: integer
+          minimum: 1
+        editionId:
+          type: integer
+          minimum: 1
+        newEdition:
+          type: boolean
+      oneOf:
+        - required: [editionId]
+          properties:
+            newEdition:
+              enum: [false]
+        - required: [newEdition]
+          properties:
+            newEdition:
+              enum: [true]
+          not:
+            required: [editionId]
+    UploadEPUBMetadata:
+      type: object
+      description: Display suggestions read from the staged EPUB package after a format check.
+      required: [title]
+      properties:
+        title:
+          type: string
+        creator:
+          type: string
+          description: The first usable creator listed by the EPUB package.
+    UploadSessionResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/UploadSessionPayload"
+    LibraryPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        description:
+          type: string
+        createdByUserId:
+          type: integer
+          format: int64
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    ListLibrariesResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/LibraryPayload"
+        meta:
+          $ref: "#/components/schemas/ListMeta"
+    LibraryResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/LibraryPayload"
+    BookPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - title
+        - source
+        - mediaType
+        - createdAt
+        - updatedAt
+        - hasCover
+        - coverGeneration
+      properties:
+        id:
+          type: integer
+          format: int64
+        title:
+          type: string
+        subtitle:
+          type: string
+        description:
+          type: string
+        pageCount:
+          type: integer
+        language:
+          type: string
+        publicationDate:
+          type: string
+        summary:
+          type: string
+        rating:
+          type: number
+        publisherId:
+          type: integer
+          format: int64
+        seriesId:
+          type: integer
+          format: int64
+        seriesPosition:
+          type: number
+        source:
+          type: string
+        mediaType:
+          type: string
+          enum:
+            - unknown
+            - digital
+            - physical
+            - both
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        hasCover:
+          type: boolean
+        coverImageUrl:
+          type: string
+        coverGeneration:
+          type: integer
+          format: int64
+    ListBooksResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/BookPayload"
+        meta:
+          $ref: "#/components/schemas/ListMeta"
+    BookDetailPayload:
+      type: object
+      additionalProperties: false
+      description: >
+        The GET /api/books/{id} payload. It carries every list-payload field
+        plus the library id, the operator-facing cover path, and the resolved
+        publisher / series / format / edition surfaces, mirroring the
+        server's bookDetailDTO, which embeds the Book model. Flattened rather
+        than allOf-extended because BookPayload is closed.
+      required:
+        - id
+        - libraryId
+        - title
+        - source
+        - mediaType
+        - createdAt
+        - updatedAt
+        - hasCover
+        - coverGeneration
+      properties:
+        id:
+          type: integer
+          format: int64
+        libraryId:
+          type: integer
+          format: int64
+        title:
+          type: string
+        subtitle:
+          type: string
+        description:
+          type: string
+        pageCount:
+          type: integer
+        language:
+          type: string
+        publicationDate:
+          type: string
+        summary:
+          type: string
+        rating:
+          type: number
+        coverImagePath:
+          type: string
+        coverImageUrl:
+          type: string
+        publisherId:
+          type: integer
+          format: int64
+        seriesId:
+          type: integer
+          format: int64
+        seriesPosition:
+          type: number
+        source:
+          type: string
+        mediaType:
+          type: string
+          enum:
+            - unknown
+            - digital
+            - physical
+            - both
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        hasCover:
+          type: boolean
+        coverGeneration:
+          type: integer
+          format: int64
+        publisher:
+          $ref: "#/components/schemas/BookPublisherSummary"
+        series:
+          $ref: "#/components/schemas/BookSeriesSummary"
+        formats:
+          type: array
+          items:
+            $ref: "#/components/schemas/BookFormatPayload"
+        editions:
+          type: array
+          items:
+            $ref: "#/components/schemas/EditionPayload"
+        calibreDownloadFormats:
+          type: array
+          items:
+            type: string
+    BookDetailResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/BookDetailPayload"
+    BookPublisherSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+    BookSeriesSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        sortName:
+          type: string
+        position:
+          type: number
+    BookFormatPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - bookId
+        - format
+        - createdAt
+      properties:
+        id:
+          type: integer
+          format: int64
+        bookId:
+          type: integer
+          format: int64
+        format:
+          type: string
+        relativePath:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+        createdAt:
+          type: string
+          format: date-time
+    EditionPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - bookId
+        - format
+        - isPhysical
+      properties:
+        id:
+          type: integer
+          format: int64
+        bookId:
+          type: integer
+          format: int64
+        format:
+          type: string
+        isPhysical:
+          type: boolean
+        isbn:
+          type: string
+        pages:
+          type: integer
+        dimensions:
+          type: string
+        weight:
+          type: string
+        notes:
+          type: string
+        sourceId:
+          type: string
+        externalId:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+    CreateLibraryRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+        description:
+          type: string
+    UpdateLibraryRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - libraryId
+        - name
+      properties:
+        libraryId:
+          type: integer
+          format: int64
+          minimum: 1
+        name:
+          type: string
+          minLength: 1
+        description:
+          type: string
+    LibraryMembershipPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - libraryId
+        - userId
+        - role
+        - createdAt
+        - updatedAt
+      properties:
+        libraryId:
+          type: integer
+          format: int64
+        userId:
+          type: integer
+          format: int64
+        role:
+          type: string
+          enum:
+            - library_admin
+            - contributor
+            - reader
+            - revoked
+        grantedByUserId:
+          type: integer
+          format: int64
+          description: >
+            User ID of the admin who granted the current active role. Revoking
+            a membership preserves this value; the revoking admin is recorded as
+            the audit event actor instead.
+        revokedAt:
+          type: string
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    LibraryMembershipWithUserPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - libraryId
+        - userId
+        - role
+        - createdAt
+        - updatedAt
+        - userDisplayName
+        - userStatus
+      properties:
+        libraryId:
+          type: integer
+          format: int64
+        userId:
+          type: integer
+          format: int64
+        role:
+          type: string
+          enum:
+            - library_admin
+            - contributor
+            - reader
+            - revoked
+        grantedByUserId:
+          type: integer
+          format: int64
+          description: >
+            User ID of the admin who granted the current active role. Revoking
+            a membership preserves this value; the revoking admin is recorded as
+            the audit event actor instead.
+        revokedAt:
+          type: string
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        userDisplayName:
+          type: string
+        userEmail:
+          type: string
+          format: email
+        userStatus:
+          type: string
+          enum:
+            - active
+            - disabled
+            - deleted
+    ListLibraryMembershipsResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/LibraryMembershipWithUserPayload"
+        meta:
+          $ref: "#/components/schemas/ListMeta"
+    LibraryMembershipCandidatePayload:
+      type: object
+      additionalProperties: false
+      required:
+        - userId
+        - userDisplayName
+      properties:
+        userId:
+          type: integer
+          format: int64
+        userDisplayName:
+          type: string
+        userEmail:
+          type: string
+          format: email
+    ListLibraryMembershipCandidatesResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/LibraryMembershipCandidatePayload"
+        meta:
+          $ref: "#/components/schemas/ListMeta"
+    UpsertLibraryMembershipRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - libraryId
+        - userId
+        - role
+      properties:
+        libraryId:
+          type: integer
+          format: int64
+        userId:
+          type: integer
+          format: int64
+        role:
+          type: string
+          enum:
+            - library_admin
+            - contributor
+            - reader
+            - revoked
+    UpsertLibraryMembershipResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/LibraryMembershipWithUserPayload"
+    CollectionPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - libraryId
+        - name
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: integer
+          format: int64
+        libraryId:
+          type: integer
+          format: int64
+        name:
+          type: string
+        description:
+          type: string
+        createdByUserId:
+          type: integer
+          format: int64
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    ListCollectionsResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/CollectionPayload"
+        meta:
+          $ref: "#/components/schemas/ListMeta"
+    CollectionResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/CollectionPayload"
+    CreateCollectionRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - libraryId
+        - name
+      properties:
+        libraryId:
+          type: integer
+          format: int64
+          minimum: 1
+        name:
+          type: string
+          minLength: 1
+        description:
+          type: string
+    UpdateCollectionRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - collectionId
+        - name
+      properties:
+        collectionId:
+          type: integer
+          format: int64
+          minimum: 1
+        name:
+          type: string
+          minLength: 1
+        description:
+          type: string
+    CollectionBookPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - collectionId
+        - bookId
+        - createdAt
+      properties:
+        collectionId:
+          type: integer
+          format: int64
+        bookId:
+          type: integer
+          format: int64
+        addedByUserId:
+          type: integer
+          format: int64
+        createdAt:
+          type: string
+          format: date-time
+    ListCollectionBooksResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/CollectionBookPayload"
+        meta:
+          $ref: "#/components/schemas/ListMeta"
+    CollectionBookResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/CollectionBookPayload"
+    UpsertCollectionBookRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - collectionId
+        - bookId
+      properties:
+        collectionId:
+          type: integer
+          format: int64
+          minimum: 1
+        bookId:
+          type: integer
+          format: int64
+          minimum: 1
+    HealthPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+    HealthResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/HealthPayload"
+    ServerInfoAuth:
+      type: object
+      required:
+        - oidc
+        - nativeRedirect
+        - invitations
+      properties:
+        oidc:
+          type: boolean
+          description: OIDC sign-in is configured.
+        nativeRedirect:
+          type: boolean
+          description: >
+            Native apps can start OIDC sign-in through `POST
+            /api/auth/oidc/start` with an allowlisted custom-scheme redirect.
+            The official app's `litledger:///auth/callback` is allowed by
+            default whenever OIDC sign-in is configured.
+        invitations:
+          type: boolean
+          description: The server redeems library invitations.
+    ServerInfoPayload:
+      type: object
+      required:
+        - name
+        - version
+        - apiVersion
+        - minClientApiVersion
+        - features
+        - auth
+      properties:
+        name:
+          type: string
+          enum:
+            - lit-ledger
+        version:
+          type: string
+          description: >
+            Build version, such as `v1.4.0` or a Go pseudo-version, or `dev`
+            for a build without version control information.
+        apiVersion:
+          type: integer
+          minimum: 1
+          description: The API version this server implements.
+        minClientApiVersion:
+          type: integer
+          minimum: 1
+          description: The oldest client API version this server still serves.
+        features:
+          type: array
+          uniqueItems: true
+          description: >
+            Optional capabilities this server offers. Known identifiers are
+            `koreaderSync` (KOReader progress sync), `opds` (the OPDS
+            catalog), and `uploads` (EPUB upload staging is configured).
+            Clients must ignore identifiers they do not know.
+          items:
+            type: string
+        auth:
+          $ref: "#/components/schemas/ServerInfoAuth"
+    ServerInfoResponse:
+      type: object
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/ServerInfoPayload"
+    SubsystemStatus:
+      type: object
+      additionalProperties: false
+      required:
+        - available
+      properties:
+        available:
+          type: boolean
+        reason:
+          type: string
+    DepStatusSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - healthy
+        - mode
+      properties:
+        id:
+          type: string
+        healthy:
+          type: boolean
+        mode:
+          type: string
+          enum:
+            - auto
+            - external
+        reason:
+          type: string
+    SystemStatusPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - healthy
+        - loans
+        - contacts
+        - calibre
+        - ebookSync
+        - deps
+      properties:
+        healthy:
+          type: boolean
+        reasons:
+          type: array
+          items:
+            type: string
+        loans:
+          $ref: "#/components/schemas/SubsystemStatus"
+        contacts:
+          $ref: "#/components/schemas/SubsystemStatus"
+        calibre:
+          $ref: "#/components/schemas/SubsystemStatus"
+        ebookSync:
+          $ref: "#/components/schemas/SubsystemStatus"
+        deps:
+          type: array
+          items:
+            $ref: "#/components/schemas/DepStatusSummary"
+    SystemStatusResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/SystemStatusPayload"
+    NotificationPreferencesPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - emailEnabled
+        - pushEnabled
+        - recommendationsEnabled
+      properties:
+        emailEnabled:
+          type: boolean
+        pushEnabled:
+          type: boolean
+        recommendationsEnabled:
+          type: boolean
+    ReadingPreferencesPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - theme
+        - defaultBookView
+      properties:
+        theme:
+          type: string
+          enum:
+            - system
+            - light
+            - dark
+        defaultBookView:
+          type: string
+          enum:
+            - grid
+            - list
+    UserPreferencesPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - notificationPreferences
+        - readingPreferences
+        - createdAt
+        - updatedAt
+      properties:
+        notificationPreferences:
+          $ref: "#/components/schemas/NotificationPreferencesPayload"
+        readingPreferences:
+          $ref: "#/components/schemas/ReadingPreferencesPayload"
+        createdAt:
+          type: ["string", "null"]
+          format: date-time
+          description: >
+            null means preferences not yet customized; service defaults are in
+            effect.
+        updatedAt:
+          type: ["string", "null"]
+          format: date-time
+          description: >
+            null means preferences not yet customized; service defaults are in
+            effect.
+    ProfilePayload:
+      type: object
+      additionalProperties: false
+      required:
+        - user
+        - preferences
+      properties:
+        user:
+          $ref: "#/components/schemas/AuthUserPayload"
+        preferences:
+          $ref: "#/components/schemas/UserPreferencesPayload"
+    ProfileResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/ProfilePayload"
+    UpdateProfileRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        displayName:
+          type: string
+        notificationPreferences:
+          $ref: "#/components/schemas/NotificationPreferencesPayload"
+        readingPreferences:
+          $ref: "#/components/schemas/ReadingPreferencesPayload"
+    UserRatingExport:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - bookId
+        - rating
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: integer
+          format: int64
+        bookId:
+          type: integer
+          format: int64
+        rating:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    UserReviewExport:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - bookId
+        - reviewText
+        - containsSpoilers
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: integer
+          format: int64
+        bookId:
+          type: integer
+          format: int64
+        reviewText:
+          type: string
+        containsSpoilers:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    ReadingStatusExport:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - bookId
+        - status
+        - updatedAt
+      properties:
+        id:
+          type: integer
+          format: int64
+        bookId:
+          type: integer
+          format: int64
+        status:
+          type: string
+        startedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    ProfileExportPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - exportedAt
+        - profile
+        - ratings
+        - reviews
+        - readingStatus
+        - koReaderPositions
+        - uploadSessions
+      properties:
+        exportedAt:
+          type: string
+          format: date-time
+        profile:
+          $ref: "#/components/schemas/ProfilePayload"
+        ratings:
+          type: array
+          items:
+            $ref: "#/components/schemas/UserRatingExport"
+        reviews:
+          type: array
+          items:
+            $ref: "#/components/schemas/UserReviewExport"
+        readingStatus:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReadingStatusExport"
+        koReaderPositions:
+          type: array
+          items:
+            $ref: "#/components/schemas/KOReaderPositionExport"
+        uploadSessions:
+          type: array
+          items:
+            $ref: "#/components/schemas/UploadSessionPayload"
+    KOReaderPositionExport:
+      type: object
+      required:
+        [assetId, libraryId, locator, percentage, device, deviceId, updatedAt]
+      properties:
+        assetId:
+          type: string
+          format: uuid
+        libraryId:
+          type: integer
+        locator:
+          type: string
+        percentage:
+          type: number
+        device:
+          type: string
+        deviceId:
+          type: string
+        updatedAt:
+          type: string
+          format: date-time
+    ProfileExportResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/ProfileExportPayload"
+    DeactivateAccountResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/StatusPayload"

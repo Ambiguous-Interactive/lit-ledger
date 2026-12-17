@@ -1,0 +1,53 @@
+name: Ruleset Drift
+
+# Live drift detection for the single required CI gate, decoupled from the PR
+# CI gate. The committed ruleset (.github/rulesets/main.json) declares "CI
+# Success" as the SOLE required status check on main; this workflow asserts the
+# LIVE GitHub rulesets / active branch rules still match. It runs only in a
+# NON-fork context (push to main, scheduled, manual) so the workflow token can
+# actually read the base repo's rulesets — a PR/fork token is read-only and
+# scoped to the fork, so it cannot reliably read base-repo rulesets and would
+# report spurious drift. Keeping it out of the PR gate also means it can never
+# turn a real PR red for a permission artifact (the false-green class the CI
+# gate fix eliminated).
+
+on:
+  push:
+    branches:
+      - main
+  schedule:
+    # Daily at 06:00 UTC. Picked to NOT collide with dep-image-pull.yml's
+    # 04:00 UTC nightly probe, so the two scheduled workflows do not contend
+    # for runners or interleave logs at the same hour.
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ruleset-drift-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  verify-ruleset-drift:
+    name: Verify live required check matches committed ruleset
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+
+      - name: Verify live required check
+        run: node scripts/check-live-required-check.mjs --repo="${GITHUB_REPOSITORY}" --branch=main
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

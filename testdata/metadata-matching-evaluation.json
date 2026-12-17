@@ -1,0 +1,836 @@
+{
+  "calibration": [
+    {
+      "id": "cal-equivalent-isbn",
+      "script": "Latin",
+      "sameWork": true,
+      "sameEdition": true,
+      "records": [
+        {
+          "source": "google",
+          "metadata": {
+            "title": "Harbor Index",
+            "authors": ["Rita Mills"],
+            "isbn13": "9780990100010"
+          }
+        },
+        {
+          "source": "openlibrary",
+          "metadata": {
+            "title": "Harbor Index",
+            "isbn10": "0990100014",
+            "openLibraryId": "/books/OL100M",
+            "coverUrl": "https://covers.openlibrary.org/b/isbn/0990100014-L.jpg"
+          }
+        }
+      ],
+      "requestedISBN": "0990100014"
+    },
+    {
+      "id": "cal-weak",
+      "script": "Latin",
+      "sameWork": true,
+      "sameEdition": true,
+      "records": [
+        {
+          "source": "google",
+          "metadata": {
+            "title": "Bee Atlas",
+            "authors": ["Lena Park"]
+          }
+        },
+        {
+          "source": "openlibrary",
+          "metadata": {
+            "title": "Bee Atlas",
+            "authors": ["Lena Park"],
+            "coverUrl": "https://covers.openlibrary.org/b/id/101-L.jpg",
+            "openLibraryId": "/works/OL101W"
+          }
+        }
+      ]
+    },
+    {
+      "id": "cal-decoy",
+      "script": "Latin",
+      "sameWork": false,
+      "sameEdition": false,
+      "records": [
+        {
+          "source": "google",
+          "metadata": {
+            "title": "New Map",
+            "authors": ["Reva Cole"]
+          }
+        },
+        {
+          "source": "openlibrary",
+          "metadata": {
+            "title": "Blue Map",
+            "authors": ["Reva Cole"],
+            "isbn13": "9780990100034",
+            "coverUrl": "https://covers.openlibrary.org/b/id/102-L.jpg",
+            "openLibraryId": "/works/OL102W"
+          }
+        }
+      ]
+    },
+    {
+      "id": "cal-edition-hints",
+      "script": "Latin",
+      "sameWork": true,
+      "sameEdition": false,
+      "records": [
+        {
+          "source": "loc",
+          "metadata": {
+            "title": "Walking North",
+            "authors": ["Jo Lane"],
+            "publicationDate": "1998"
+          }
+        },
+        {
+          "source": "google",
+          "metadata": {
+            "title": "Walking North",
+            "authors": ["Jo Lane"],
+            "publicationDate": "2018",
+            "publishers": ["Oak"]
+          }
+        }
+      ]
+    }
+  ],
+  "holdout": [
+    {
+      "id": "isbn-equivalent-formats",
+      "script": "Latin",
+      "sameWork": true,
+      "sameEdition": true,
+      "records": [
+        {
+          "source": "google",
+          "metadata": {
+            "title": "Winter Observatory",
+            "authors": ["Pia Alder"],
+            "publicationDate": "2015",
+            "isbn13": "9780990100102"
+          }
+        },
+        {
+          "source": "openlibrary",
+          "metadata": {
+            "title": "Winter Observatory",
+            "publicationDate": "2015-10-04",
+            "isbn10": "0990100103",
+            "openLibraryId": "/books/OL1100M",
+            "coverUrl": "https://covers.openlibrary.org/b/isbn/0990100103-L.jpg"
+          }
+        }
+      ],
+      "requestedISBN": "0990100103"
+    },
+    {
+      "id": "isbn-same",
+      "script": "Latin",
+      "sameWork": true,
+      "sameEdition": true,
+      "records": [
+        {
+          "source": "google",
+          "metadata": {
+            "title": "Brick Stories",
+            "authors": ["Ada Hill"],
+            "isbn13": "9780990100119"
+          }
+        },
+        {
+          "source": "openlibrary",
+          "metadata": {
+            "title": "Brick Stories",
+            "isbn13": "9780990100119",
+            "coverUrl": "https://covers.openlibrary.org/b/isbn/9780990100119-L.jpg",
+            "openLibraryId": "/books/OL1101M"
+          }
+        }
+      ],
+      "requestedISBN": "9780990100119"
+    },
+    {
+      "id": "same-work-new-edition",
+      "script": "Latin",
+      "sameWork": true,
+      "sameEdition": false,
+      "records": [
+        {
+          "source": "loc",
+          "metadata": {
+            "title": "Northern Trails",
+            "authors": ["Inez May"],
+            "publicationDate": "1982"
+          }
+        },
+        {
+          "source": "google",
+          "metadata": {
+            "title": "Northern Trails",
+            "authors": ["Inez May"],
+            "isbn13": "9780990100133",
+            "publicationDate": "2022",
+            "coverUrl": "https://covers.example.test/13.jpg"
+          }
+        }
+      ]
+    },
+    {
+      "id": "translation",
+      "script": "Mixed",
+      "sameWork": true,
+      "sameEdition": false,
+      "records": [
+        {
+          "source": "google",
+          "metadata": {
+            "title": "The Glass House",
+            "authors": ["Laura Diaz"],
+            "language": "en",
+            "isbn13": "9780990100140"
+          }
+        },
+        {
+          "source": "loc",
+          "metadata": {
+            "title": "La casa de cristal",
+            "authors": ["Laura Díaz"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "plus-versus-sharp",
+      "script": "Latin",
+      "sameWork": false,
+      "sameEdition": false,
+      "records": [
+        {
+          "source": "openlibrary",
+          "metadata": {
+            "title": "C++ Pipelines",
+            "authors": ["Dana Lo"],
+            "coverUrl": "https://covers.openlibrary.org/b/id/1104-L.jpg",
+            "openLibraryId": "/works/OL1104W"
+          }
+        },
+        {
+          "source": "google",
+          "metadata": {
+            "title": "C# Pipelines",
+            "authors": ["Dana Lo"],
+            "coverUrl": "https://covers.example.test/17.jpg"
+          }
+        }
+      ]
+    },
+    {
+      "id": "leading-symbol",
+      "script": "Latin",
+      "sameWork": false,
+      "sameEdition": false,
+      "records": [
+        {
+          "source": "google",
+          "metadata": {
+            "title": "# Logic Workbook",
+            "authors": ["Dana Lo"]
+          }
+        },
+        {
+          "source": "openlibrary",
+          "metadata": {
+            "title": "Logic Workbook",
+            "authors": ["Dana Lo"],
+            "coverUrl": "https://covers.openlibrary.org/b/id/1105-L.jpg",
+            "openLibraryId": "/works/OL1105W"
+          }
+        }
+      ]
+    },
+    {
+      "id": "date-precision",
+      "script": "Latin",
+      "sameWork": true,
+      "sameEdition": true,
+      "records": [
+        {
+          "source": "loc",
+          "metadata": {
+            "title": "Meadow Survey",
+            "authors": ["Bea Gale"],
+            "publicationDate": "2007"
+          }
+        },
+        {
+          "source": "google",
+          "metadata": {
+            "title": "Meadow Survey",
+            "authors": ["Bea Gale"],
+            "publicationDate": "2007-05-02",
+            "coverUrl": "https://covers.example.test/19.jpg"
+          }
+        }
+      ]
+    },
+    {
+      "id": "omitted-publisher",
+      "script": "Latin",
+      "sameWork": true,
+      "sameEdition": true,
+      "records": [
+        {
+          "source": "google",
+          "metadata": {
+            "title": "Meadow Instruments",
+            "authors": ["Bea Gale"],
+            "publicationDate": "2009",
+            "publishers": ["Fen Press"]
+          }
+        },
+        {
+          "source": "openlibrary",
+          "metadata": {
+            "title": "Meadow Instruments",
+            "authors": ["Bea Gale"],
+            "publicationDate": "2009",
+            "coverUrl": "https://covers.openlibrary.org/b/id/1107-L.jpg",
+            "openLibraryId": "/works/OL1107W"
+          }
+        }
+      ]
+    },
+    {
+      "id": "weak-unspecified-editions",
+      "script": "Latin",
+      "sameWork": true,
+      "sameEdition": false,
+      "records": [
+        {
+          "source": "google",
+          "metadata": {
+            "title": "Short Letters",
+            "authors": ["Nora Moss"],
+            "coverUrl": "https://covers.example.test/21.jpg"
+          }
+        },
+        {
+          "source": "loc",
+          "metadata": {
+            "title": "Short Letters",
+            "authors": ["Nora Moss"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "same-title-no-author",
+      "script": "Latin",
+      "sameWork": false,
+      "sameEdition": false,
+      "records": [
+        {
+          "source": "loc",
+          "metadata": {
+            "title": "The Signal",
+            "authors": ["Jean Hart"]
+          }
+        },
+        {
+          "source": "openlibrary",
+          "metadata": {
+            "title": "The Signal",
+            "authors": [],
+            "coverUrl": "https://covers.openlibrary.org/b/id/1109-L.jpg",
+            "openLibraryId": "/works/OL1109W"
+          }
+        }
+      ]
+    },
+    {
+      "id": "unverified-requested-isbn",
+      "script": "Latin",
+      "sameWork": true,
+      "sameEdition": false,
+      "records": [
+        {
+          "source": "loc",
+          "metadata": {
+            "title": "Loop Garden",
+            "authors": ["Al Ray"]
+          }
+        },
+        {
+          "source": "google",
+          "metadata": {
+            "title": "Loop Garden",
+            "authors": ["Al Ray"],
+            "isbn13": "9780990100256"
+          }
+        }
+      ],
+      "requestedISBN": "9780990100263"
+    },
+    {
+      "id": "verified-versus-unverified-hit",
+      "script": "Latin",
+      "sameWork": true,
+      "sameEdition": true,
+      "records": [
+        {
+          "source": "google",
+          "metadata": {
+            "title": "Salt Meadow",
+            "authors": ["Ana Bell"],
+            "isbn13": "9780990100270"
+          }
+        },
+        {
+          "source": "loc",
+          "metadata": {
+            "title": "Salt Meadow",
+            "authors": ["Ana Bell"]
+          }
+        }
+      ],
+      "requestedISBN": "9780990100270"
+    },
+    {
+      "id": "conflicting-isbn-pair",
+      "script": "Latin",
+      "sameWork": false,
+      "sameEdition": false,
+      "records": [
+        {
+          "source": "loc",
+          "metadata": {
+            "title": "Garden Equations",
+            "authors": ["Sol Grey"]
+          }
+        },
+        {
+          "source": "google",
+          "metadata": {
+            "title": "Garden Equations",
+            "authors": ["Sol Grey"],
+            "isbn10": "0990100294",
+            "isbn13": "9780990100287"
+          }
+        }
+      ],
+      "requestedISBN": "9780990100287"
+    },
+    {
+      "id": "invalid-isbn-placeholder",
+      "script": "Latin",
+      "sameWork": false,
+      "sameEdition": false,
+      "records": [
+        {
+          "source": "google",
+          "metadata": {
+            "title": "Market Almanac",
+            "authors": ["Lee Park"],
+            "isbn13": "9780000000000"
+          }
+        },
+        {
+          "source": "openlibrary",
+          "metadata": {
+            "title": "Market Vocabulary",
+            "authors": ["Lee Park"],
+            "isbn13": "9780000000000",
+            "coverUrl": "https://covers.openlibrary.org/b/id/1113-L.jpg",
+            "openLibraryId": "/works/OL1113W"
+          }
+        }
+      ]
+    },
+    {
+      "id": "cjk-duplicate",
+      "script": "CJK",
+      "sameWork": true,
+      "sameEdition": true,
+      "records": [
+        {
+          "source": "google",
+          "metadata": {
+            "title": "島の地図",
+            "authors": ["田中 花"],
+            "coverUrl": "https://covers.example.test/31.jpg"
+          }
+        },
+        {
+          "source": "openlibrary",
+          "metadata": {
+            "title": "島の地図",
+            "authors": ["田中 花"],
+            "openLibraryId": "/works/OL1114W"
+          }
+        }
+      ]
+    },
+    {
+      "id": "cjk-distinct",
+      "script": "CJK",
+      "sameWork": false,
+      "sameEdition": false,
+      "records": [
+        {
+          "source": "loc",
+          "metadata": {
+            "title": "島の民話",
+            "authors": ["田中 花"]
+          }
+        },
+        {
+          "source": "google",
+          "metadata": {
+            "title": "島の地図",
+            "authors": ["田中 花"],
+            "isbn13": "9780990100331"
+          }
+        }
+      ]
+    },
+    {
+      "id": "cyrillic-duplicate",
+      "script": "Cyrillic",
+      "sameWork": true,
+      "sameEdition": true,
+      "records": [
+        {
+          "source": "google",
+          "metadata": {
+            "title": "Карта реки",
+            "authors": ["Ирина Новик"],
+            "isbn13": "9780990100348"
+          }
+        },
+        {
+          "source": "openlibrary",
+          "metadata": {
+            "title": "КАРТА РЕКИ",
+            "isbn10": "0990100340",
+            "openLibraryId": "/books/OL1116M",
+            "coverUrl": "https://covers.openlibrary.org/b/isbn/0990100340-L.jpg"
+          }
+        }
+      ],
+      "requestedISBN": "0990100340"
+    },
+    {
+      "id": "cyrillic-different-people",
+      "script": "Cyrillic",
+      "sameWork": false,
+      "sameEdition": false,
+      "records": [
+        {
+          "source": "loc",
+          "metadata": {
+            "title": "Север",
+            "authors": ["Мария Левина"]
+          }
+        },
+        {
+          "source": "google",
+          "metadata": {
+            "title": "Север",
+            "authors": ["Мария Левинова"],
+            "coverUrl": "https://covers.example.test/35.jpg"
+          }
+        }
+      ]
+    },
+    {
+      "id": "arabic-vowels",
+      "script": "Arabic",
+      "sameWork": true,
+      "sameEdition": true,
+      "records": [
+        {
+          "source": "loc",
+          "metadata": {
+            "title": "سيرة النهر",
+            "authors": ["ليلى صالح"]
+          }
+        },
+        {
+          "source": "openlibrary",
+          "metadata": {
+            "title": "سِيرة النهر",
+            "authors": ["ليلى صالح"],
+            "openLibraryId": "/works/OL1118W"
+          }
+        }
+      ]
+    },
+    {
+      "id": "arabic-distinct",
+      "script": "Arabic",
+      "sameWork": false,
+      "sameEdition": false,
+      "records": [
+        {
+          "source": "google",
+          "metadata": {
+            "title": "آثار البحر",
+            "authors": ["مريم صادق"]
+          }
+        },
+        {
+          "source": "openlibrary",
+          "metadata": {
+            "title": "أثر البحر",
+            "authors": ["مريم صادق"],
+            "coverUrl": "https://covers.openlibrary.org/b/id/1119-L.jpg",
+            "openLibraryId": "/works/OL1119W"
+          }
+        }
+      ]
+    },
+    {
+      "id": "greek-sigma",
+      "script": "Greek",
+      "sameWork": true,
+      "sameEdition": true,
+      "records": [
+        {
+          "source": "google",
+          "metadata": {
+            "title": "Χάρτης",
+            "authors": ["Νίκος Πάνος"],
+            "coverUrl": "https://covers.example.test/38.jpg"
+          }
+        },
+        {
+          "source": "loc",
+          "metadata": {
+            "title": "ΧΆΡΤΗΣ",
+            "authors": ["ΝΊΚΟΣ ΠΆΝΟΣ"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "devanagari-canonical",
+      "script": "Devanagari",
+      "sameWork": true,
+      "sameEdition": true,
+      "records": [
+        {
+          "source": "google",
+          "metadata": {
+            "title": "नक़्शा",
+            "authors": ["नील वर्मा"],
+            "isbn13": "9780990100393"
+          }
+        },
+        {
+          "source": "openlibrary",
+          "metadata": {
+            "title": "नक़्शा",
+            "isbn13": "9780990100393",
+            "openLibraryId": "/books/OL1121M",
+            "coverUrl": "https://covers.openlibrary.org/b/isbn/9780990100393-L.jpg"
+          }
+        }
+      ],
+      "requestedISBN": "9780990100393"
+    },
+    {
+      "id": "hebrew-distinct-script",
+      "script": "Hebrew",
+      "sameWork": false,
+      "sameEdition": false,
+      "records": [
+        {
+          "source": "loc",
+          "metadata": {
+            "title": "מפת הבית",
+            "authors": ["דנה לוי"]
+          }
+        },
+        {
+          "source": "openlibrary",
+          "metadata": {
+            "title": "מפת העיר",
+            "authors": ["דנה לוי"],
+            "openLibraryId": "/works/OL1122W"
+          }
+        }
+      ]
+    },
+    {
+      "id": "new-unicode-letter",
+      "script": "Todhri",
+      "sameWork": false,
+      "sameEdition": false,
+      "records": [
+        {
+          "source": "google",
+          "metadata": {
+            "title": "𐗀 Atlas",
+            "authors": ["Ina Dori"]
+          }
+        },
+        {
+          "source": "loc",
+          "metadata": {
+            "title": "Atlas",
+            "authors": ["Ina Dori"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "new-unicode-duplicate",
+      "script": "Todhri",
+      "sameWork": true,
+      "sameEdition": true,
+      "records": [
+        {
+          "source": "google",
+          "metadata": {
+            "title": "𐗀𐗁",
+            "authors": ["𐗂𐗃"],
+            "coverUrl": "https://covers.example.test/41.jpg"
+          }
+        },
+        {
+          "source": "openlibrary",
+          "metadata": {
+            "title": "𐗀𐗁",
+            "authors": ["𐗂𐗃"],
+            "openLibraryId": "/works/OL1124W"
+          }
+        }
+      ]
+    },
+    {
+      "id": "long-combining-run",
+      "script": "Latin",
+      "sameWork": true,
+      "sameEdition": true,
+      "records": [
+        {
+          "source": "loc",
+          "metadata": {
+            "title": "Á́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́ Atlas",
+            "authors": ["Luna West"]
+          }
+        },
+        {
+          "source": "google",
+          "metadata": {
+            "title": "Á́́́́́́́́́́́́́́́́́́́́́́́́́́́́́͏́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́ Atlas",
+            "authors": ["Luna West"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "long-combining-different",
+      "script": "Latin",
+      "sameWork": false,
+      "sameEdition": false,
+      "records": [
+        {
+          "source": "openlibrary",
+          "metadata": {
+            "title": "Á́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́ Atlas",
+            "authors": ["Luna West"],
+            "openLibraryId": "/works/OL1126W"
+          }
+        },
+        {
+          "source": "google",
+          "metadata": {
+            "title": "Á́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́̀ Atlas",
+            "authors": ["Luna West"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "same-label-different-works",
+      "script": "Latin",
+      "sameWork": false,
+      "sameEdition": false,
+      "records": [
+        {
+          "source": "openlibrary",
+          "metadata": {
+            "title": "Signal Notebook",
+            "authors": ["Jules Shaw"],
+            "coverUrl": "https://covers.openlibrary.org/b/id/1127-L.jpg",
+            "openLibraryId": "/works/OL1127W"
+          }
+        },
+        {
+          "source": "google",
+          "metadata": {
+            "title": "Signal Notebook",
+            "authors": ["Jules Shaw"],
+            "coverUrl": "https://covers.example.test/43.jpg"
+          }
+        }
+      ]
+    },
+    {
+      "id": "transliterated-author",
+      "script": "Mixed",
+      "sameWork": true,
+      "sameEdition": true,
+      "records": [
+        {
+          "source": "google",
+          "metadata": {
+            "title": "Ring of Stone",
+            "authors": ["Ольга Иванова"]
+          }
+        },
+        {
+          "source": "openlibrary",
+          "metadata": {
+            "title": "Ring of Stone",
+            "authors": ["Olga Ivanova"],
+            "coverUrl": "https://covers.openlibrary.org/b/id/1128-L.jpg",
+            "openLibraryId": "/works/OL1128W"
+          }
+        }
+      ]
+    },
+    {
+      "id": "different-works-with-one-isbn",
+      "script": "Latin",
+      "sameWork": false,
+      "sameEdition": false,
+      "records": [
+        {
+          "source": "loc",
+          "metadata": {
+            "title": "Field Test",
+            "authors": ["Finn Wells"]
+          }
+        },
+        {
+          "source": "google",
+          "metadata": {
+            "title": "Field Test",
+            "authors": ["Finn Wells"],
+            "isbn13": "9780990100461",
+            "coverUrl": "https://covers.example.test/46.jpg"
+          }
+        }
+      ]
+    }
+  ]
+}

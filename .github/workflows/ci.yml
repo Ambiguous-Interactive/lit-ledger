@@ -1,0 +1,1305 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+    branches:
+      - main
+  merge_group:
+    branches:
+      - main
+    types:
+      - checks_requested
+
+concurrency:
+  # The group is keyed so PR, push, and merge-queue runs never cross-cancel:
+  # PR runs key on the PR number, push/main runs key on github.ref, and each
+  # merge_group run receives a unique queued-merge ref per checks_requested.
+  # Because those keyspaces are disjoint, cancel-in-progress only ever
+  # supersedes a stale run of the SAME PR (or the same ref) with its newer
+  # commit, which is exactly what we want. The 'edited' pull_request activity
+  # is intentionally NOT a trigger (see on.pull_request.types), so a title/body
+  # edit cannot start — let alone cancel — a run.
+  group: ci-${{ github.workflow_ref }}-${{ github.event.pull_request.number ||
+    github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  lint-workflows:
+    name: Lint Workflows
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Test CI tooling
+        run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
+
+      - name: Test review evidence, calibration and publishing
+        run: python3 -B -m unittest discover -s scripts/weekly-review
+
+      - name: Warm workflow lint tool cache
+        # Tool resolution is hermetic and version-pinned via
+        # scripts/tools/registry.json + scripts/tools/tool-dispatch.sh:
+        # actionlint is downloaded from the pinned upstream release with
+        # checksum verification into .cache/tools/; yamllint runs as
+        # `<python> -m yamllint` so PATH-based wrapper discovery (the
+        # Windows hook failure root cause) is bypassed.
+        #
+        # Pinned references retained for actionlint-install-contracts.test.sh
+        # and as the documented manual fallback when dispatch fails:
+        #   actionlint: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+        #   yamllint:   python3 -m pip install --user yamllint==1.38.0
+        run: bash scripts/tools/tool-dispatch.sh warm actionlint yamllint
+
+      - name: Run workflow lint checks
+        run: /usr/bin/bash scripts/check-workflows.sh
+
+  changelog-gate:
+    name: Changelog Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # O7 (#376): inside the public repo (the export tree), the tracked
+      # .public-export.json marks the export context, and the changelog
+      # single-commit skip requires its signal. The decision lives in
+      # scripts/ci-select-export-context.sh: export context needs the
+      # repository's root commit to BE the fresh export commit, which a
+      # pull request cannot forge by adding the file.
+      - name: Select public-export context when the provenance file is present
+        run: bash scripts/ci-select-export-context.sh
+
+      - name: Enforce changelog policy
+        run: bash scripts/check-changelog.sh
+
+  plan-doc-consistency:
+    name: PLAN.md Contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The checkbox linter is warning-only; the low-cost AWS and leanness
+    # contracts are strict.
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # O7 (#376): inside the public repo there is no PLAN.md (the manifest
+      # excludes it), so the strict PLAN contracts need the export-context
+      # signal to treat it as not applicable. The decision lives in
+      # scripts/ci-select-export-context.sh: export context needs the
+      # repository's root commit to BE the fresh export commit, which a
+      # pull request cannot forge by adding the file.
+      - name: Select public-export context when the provenance file is present
+        run: bash scripts/ci-select-export-context.sh
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+
+      - name: Run PLAN.md checkbox-consistency linter (warning-only)
+        run: node scripts/check-plan-checkbox-consistency.mjs
+
+      - name: Run PLAN.md checkbox-consistency linter tests
+        run: node --test scripts/check-plan-checkbox-consistency.test.mjs
+
+      - name: Run PLAN.md low-cost AWS contract
+        run: node scripts/check-plan-aws-lowcost.mjs
+
+      - name: Run PLAN.md low-cost AWS contract tests
+        run: node --test scripts/check-plan-aws-lowcost.test.mjs
+
+      - name: Run PLAN.md leanness contract
+        run: node scripts/check-plan-leanness.mjs
+
+      - name: Run PLAN.md leanness contract tests
+        run: node --test scripts/check-plan-leanness.test.mjs
+
+  vet-backend:
+    name: Vet Backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Run go vet
+        shell: bash
+        run: bash scripts/run-backend-ci-check.sh vet
+
+  lint-backend:
+    name: Lint Backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        id: go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Cache golangci-lint and goimports
+        id: tools
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/go/bin/golangci-lint
+            ~/go/bin/goimports
+          key: ${{ runner.os }}-${{ runner.arch }}-go-${{ steps.go.outputs.go-version }}-golangci-lint-v2.15.0-goimports-v0.53.0
+
+      - name: Restore previous combined lint cache
+        # The previous snapshot covered the directory. Save only this job's
+        # binaries under the new key after their build metadata is verified.
+        if: ${{ steps.tools.outputs.cache-hit != 'true' }}
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/bin
+          key: ${{ runner.os }}-go-lint-tools-staticcheck-v0.8.2-golangci-lint-v2.15.0-goimports-v0.53.0
+
+      - name: Install golangci-lint
+        run: bash scripts/ensure-go-lint-tool.sh github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+
+      - name: Check formatting
+        run: bash scripts/check-go-format.sh
+
+      - name: Check goimports
+        run: |
+          bash scripts/ensure-go-lint-tool.sh golang.org/x/tools/cmd/goimports@v0.53.0
+          bash scripts/check-go-imports.sh
+
+      - name: Run golangci-lint
+        shell: bash
+        run: bash scripts/run-backend-ci-check.sh golangci-lint
+
+  staticcheck-backend:
+    name: Staticcheck Backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        id: go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Cache staticcheck
+        id: tools
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/go/bin/staticcheck
+          key: ${{ runner.os }}-${{ runner.arch }}-go-${{ steps.go.outputs.go-version }}-staticcheck-v0.8.2
+
+      - name: Restore previous combined lint cache
+        # The previous snapshot covered the directory. Save only this job's
+        # binaries under the new key after their build metadata is verified.
+        if: ${{ steps.tools.outputs.cache-hit != 'true' }}
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/bin
+          key: ${{ runner.os }}-go-lint-tools-staticcheck-v0.8.2-golangci-lint-v2.15.0-goimports-v0.53.0
+
+      - name: Install staticcheck
+        run: bash scripts/ensure-go-lint-tool.sh honnef.co/go/tools/cmd/staticcheck@v0.8.2
+
+      - name: Run staticcheck
+        shell: bash
+        run: bash scripts/run-backend-ci-check.sh staticcheck staticcheck-report.txt
+
+      - name: Upload staticcheck report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: backend-staticcheck-report-attempt-${{ github.run_attempt }}
+          path: staticcheck-report.txt
+          retention-days: 14
+          if-no-files-found: warn
+
+  platform-scope:
+    name: Platform Test Scope
+    # The selector runs on every event, so it pays the ubuntu-slim rate: a
+    # 1-core container is enough for node, git and the GitHub API query.
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    # Reading earlier CI runs proves which main commit already passed.
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      backend-matrix: ${{ steps.scope.outputs.backend-matrix }}
+      frontend-matrix: ${{ steps.scope.outputs.frontend-matrix }}
+      dev-windows-matrix: ${{ steps.scope.outputs.dev-windows-matrix }}
+      release-matrix: ${{ steps.scope.outputs.release-matrix }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # A pull request checks out its test merge commit. The selector
+          # diffs it against the base parent.
+          fetch-depth: 2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+
+      - name: Test platform scope selection
+        run: node --test scripts/ci-platform-scope.test.mjs
+
+      - name: Select platform test legs
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: node scripts/ci-platform-scope.mjs
+
+  test-backend:
+    name: Test Backend (${{ matrix.os }}, ${{ matrix.shard }})
+    needs: platform-scope
+    runs-on: ${{ matrix.os }}
+    # PR/push/merge_group cadence: tests run WITHOUT -race and WITHOUT
+    # -coverprofile so feedback is fast. The race detector adds ~10x CPU
+    # overhead and atomic-mode coverage instrumentation compounds it; in
+    # combination they drove the Ubuntu leg of this job to ~25 minutes
+    # (baseline run 26410873805, internal/db 908s + internal/api 876s +
+    # internal/services 418s). Race detection moved to ci-nightly-race.yml
+    # (full POSIX matrix, schedule + workflow_dispatch). Coverage moved to
+    # the sibling `test-backend-coverage` job (ubuntu-only, no -race) so
+    # it runs in parallel and the existing `scripts/check-coverage.sh`
+    # gate is preserved on the PR path. The Ubuntu leg runs on every event.
+    # platform-scope adds the macOS and Windows legs, which catch path, CRLF
+    # and locale regressions, when a change touches a backend platform input.
+    # See `.llm/context.md` rule 53 and `.llm/skills/ci-single-gate.md`.
+    # 20m bounds a runaway hang; without -race the heavy packages
+    # legitimately finish well under this on every supported OS.
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.platform-scope.outputs.backend-matrix) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Run tests
+        shell: bash
+        env:
+          BACKEND_TEST_MATRIX_OS: ${{ matrix.os }}
+        run: bash scripts/run-backend-ci-tests.sh shard "${{ matrix.shard }}"
+
+  test-backend-coverage:
+    name: Test Backend Coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          # Keep instrumented builds under their own key. An exact hit on the
+          # shared key prevents setup-go from saving the new coverage objects.
+          cache-dependency-path: |
+            go.mod
+            go.sum
+            scripts/run-backend-ci-tests.sh
+
+      - name: Run tests with coverage
+        shell: bash
+        run: bash scripts/run-backend-ci-tests.sh coverage coverage-ubuntu-latest.out
+
+      - name: Upload coverage artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: backend-coverage-ubuntu-latest-attempt-${{ github.run_attempt }}
+          path: coverage-ubuntu-latest.out
+          retention-days: 14
+
+      - name: Backend coverage gate
+        shell: bash
+        run: |
+          bash scripts/check-coverage.sh coverage-ubuntu-latest.out
+
+  postgres-migrations:
+    name: Postgres Migration-Up And Repository Contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:19-alpine
+        env:
+          POSTGRES_DB: lit_ledger_test
+          POSTGRES_PASSWORD: lit_ledger_test
+          POSTGRES_USER: lit_ledger
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U lit_ledger -d lit_ledger_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 6
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          # Store the compiled PostgreSQL test packages under this job's key.
+          # The default shared key is already populated by another Go job.
+          cache-dependency-path: |
+            go.mod
+            go.sum
+            cmd/generate-postgres-contract-step/gen.go
+
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          repository_contracts='^(TestPostgresMigrationUpWithDSN|TestPostgresMigrationsWaitForTheMigrationAdvisoryLock|TestPostgresMigrationsRunOnASingleConnectionWriterPool|TestAuditEventRepositoryContract|TestAuditEventTransactionalRollbackContract|TestAuthorRepositoryContract|TestBackupRepositoryContract|TestBatchRepositoryReadsCrossQueryParameterChunks|TestBookFormatRepositoryContract|TestBookRepositoryContract|TestBookRepository_ListBookIDsForEnrichmentFilterContract|TestCalibreRepositoryContract|TestCategoryRepositoryContract|TestCollectionRepositoryContract|TestConfigRepositoryContract|TestContactRepositoryContract|TestDeactivateGuardAndSessionRevokeAllContract|TestDeviceRegistrationRepositoryContract|TestEditionsRepositoryContract|TestEmbeddingRepositoryContract|TestEnrichmentJobsRepositoryContract|TestIdentityBootstrapBackfillContract|TestIdentityBootstrapRepository_RedeemInvitationIsAtomicUnderConcurrency|TestIdentityRepositoryContract|TestImportHistoryRepositoryContract|TestLegacyUserlessPushDeviceRowsClaimedByScopedRepositories|TestLibraryMembershipRepositoryContract|TestLibraryMembershipUpsertWithAuditNoopAndRevocationGrantorContract|TestLoanRepositoryContract|TestMegaBackupRepositoryContract|TestMetadataRepositoryContract|TestNotificationDeliveryPreferencesContract|TestNotificationRepositoryContract|TestOPDSRepositoryContract|TestPersonalRecommendationRepositoryContract|TestPurgeAndTombstoneAccountContract|TestPushSubscriptionRepositoryContract|TestReadingStatusRepositoryContract|TestRecommendationCacheRepositoryContract|TestRecommendationRepositoryContract|TestRollingDeployLegacyBookInsertDefaultsAddedColumns|TestRollingDeployLegacyEditionInsertDefaultsAddedColumns|TestRollingDeployLegacyEnrichmentJobInsertDefaultsAddedColumns|TestRollingDeployLegacyPushDeviceInsertOwnershipRecovery|TestSessionRefreshRepositoryContract|TestSourceConfigRepositoryContract|TestSyncRepositoryContract|TestTagRepositoryContract|TestUploadSessionRepositoryContract|TestUserContentListAllByUserContract|TestUserPreferenceRepositoryContract|TestUserRatingRepositoryContract|TestUserReviewRepositoryContract)$'
+          go test -tags fts5 ./internal/db \
+            -run "$repository_contracts" \
+            -count=1
+
+      - name: Run Postgres service contracts
+        shell: bash
+        env:
+          LIT_LEDGER_TEST_POSTGRES_DSN: >-
+            postgres://lit_ledger:lit_ledger_test@localhost:${{ job.services.postgres.ports['5432'] }}/lit_ledger_test?sslmode=disable
+        run: bash scripts/run-postgres-service-contracts.sh
+
+      - name: Boot the server on Postgres and run the API smoke
+        shell: bash
+        env:
+          LIT_LEDGER_TEST_POSTGRES_DSN: >-
+            postgres://lit_ledger:lit_ledger_test@localhost:${{ job.services.postgres.ports['5432'] }}/lit_ledger_test?sslmode=disable
+        run: go test -tags fts5 ./cmd/server -run '^TestServerSmoke$' -count=1 -v
+
+  storage-s3:
+    name: S3 Storage Provider Contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          # Store the built S3 test packages under this job's key; the default
+          # shared key is already populated by another Go job.
+          cache-dependency-path: |
+            go.mod
+            go.sum
+
+      # The rig binaries are the expensive part (MinIO is a large build), and
+      # they change only when the rig script changes, so the script hash keys
+      # the cache. The script pins the exact MinIO release and KES revision.
+      - name: Cache the pinned MinIO and KES binaries
+        uses: actions/cache@v6
+        with:
+          path: .s3-rig/bin
+          key: s3-rig-${{ runner.os }}-${{ hashFiles('scripts/run-s3-storage-contracts.sh') }}
+
+      - name: Run S3 storage provider contracts against MinIO
+        shell: bash
+        env:
+          S3_RIG_DIR: ${{ github.workspace }}/.s3-rig
+        run: bash scripts/run-s3-storage-contracts.sh
+
+  lint-frontend:
+    name: Lint Frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+
+      - name: Set up project npm
+        uses: ./.github/actions/setup-npm
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Dependency major guard (pre-install)
+        run: npm run guard:eslint-major --workspace web
+
+      - name: Install dependencies
+        shell: bash
+        run: bash scripts/npm-ci-with-diagnostics.sh
+
+      - name: Build shared frontend packages
+        run: npm run build:packages
+
+      - name: Lint path-input convention
+        run: make lint-path-inputs
+
+      - name: Lint media-source coverage
+        run: make lint-source-coverage
+
+      - name: Lint safe HTML convention
+        run: make lint-safe-html
+
+      - name: Lint media-type coverage
+        run: make lint-media-type-coverage
+
+      - name: Lint stat-card link convention
+        run: make lint-stat-card-link
+
+      - name: Lint design-system contracts
+        run: make lint-design-system-contracts
+
+      - name: Dependency guard
+        working-directory: .
+        run: npm run guard:workspace-deps
+
+      # oxlint runs the rules it implements natively (about 1 s); ESLint runs
+      # the lit-ledger and security rules it cannot. See web/eslint.config.js.
+      - name: Lint (oxlint)
+        run: npm run lint:oxlint --workspace web -- --format github
+
+      - name: Lint (ESLint)
+        run: npm run lint:eslint --workspace web -- --format json --output-file
+          eslint-report.json
+
+      - name: Upload ESLint report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: frontend-eslint-report-attempt-${{ github.run_attempt }}
+          path: |
+            web/eslint-report.json
+            web/eslint-stack-report.json
+            web/peer-deps-report.json
+            npm-ci-install.log
+            npm-ci-install-diagnostics.json
+          retention-days: 14
+          if-no-files-found: warn
+
+  test-frontend:
+    name: Test Frontend (${{ matrix.os }}, ${{ matrix.shard }})
+    needs: platform-scope
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    # The Ubuntu leg runs on every event. platform-scope adds the macOS and
+    # Windows legs when a change touches a frontend platform input.
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.platform-scope.outputs.frontend-matrix) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+
+      - name: Set up project npm
+        uses: ./.github/actions/setup-npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build shared frontend packages
+        run: npm run build:packages
+
+      - name: Typecheck test sources
+        run: npm run typecheck:test --workspace web
+
+      - name: Frontend test diagnostics
+        shell: bash
+        run: |
+          echo "Frontend test diagnostics: matrix.os=${{ matrix.os }}"
+          node --version
+          npm --version
+
+      - name: Run tests
+        if: ${{ matrix.os != 'ubuntu-latest' }}
+        # Preserve npm's -- separator through the Windows npm shim.
+        shell: bash
+        run: npm run test --workspace web -- --shard=${{ matrix.shard }}
+
+      - name: Run tests with coverage
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        run: npm run test:coverage --workspace web
+
+  test-frontend-e2e:
+    name: Test Frontend E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: frontend-assets
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+
+      - name: Set up project npm
+        uses: ./.github/actions/setup-npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build shared frontend packages
+        run: npm run build:packages
+
+      - name: Typecheck Playwright specs
+        run: npm run typecheck:e2e --workspace web
+
+      - name: Download frontend assets
+        uses: ./.github/actions/download-frontend-assets
+        with:
+          artifact-id: ${{ needs.frontend-assets.outputs.artifact-id }}
+
+      - name: Install Playwright browser
+        run: npm exec --workspace web -- playwright install --with-deps chromium
+
+      - name: Run Playwright tests
+        run: npm run test:e2e --workspace web
+
+      - name: Upload Playwright diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: frontend-e2e-diagnostics-attempt-${{ github.run_attempt }}
+          path: |
+            web/test-results
+          retention-days: 14
+          if-no-files-found: warn
+
+  api-contracts:
+    name: API Contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+
+      - name: Set up project npm
+        uses: ./.github/actions/setup-npm
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Install workspace dependencies
+        run: npm ci
+
+      - name: Check Expo SDK dependency compatibility
+        run: node scripts/check-expo-sdk-dependencies.mjs
+
+      - name: Check generated API client freshness
+        run: npm run check:api-client
+
+      - name: Test API client generator logic
+        run: npm run test:api-client-generator
+
+      - name: Build generated packages
+        run: npm run build:packages
+
+      - name: Typecheck shared packages
+        run: npm run typecheck:packages
+
+      - name: Test generated API client header handling
+        run: npm run test:api-client-headers
+
+      - name: Typecheck mobile shell
+        run: npm run typecheck:mobile
+
+      - name: Run mobile tests
+        run: npm run test:mobile
+
+      - name: Check mobile unused exports
+        run: npm run check:mobile-unused-exports
+
+      - name: Test mobile unused export guard
+        run: npm run test:mobile-unused-exports
+
+      - name: Check mobile bundle has one React
+        run: npm run check:mobile-bundle
+
+      - name: Test mobile bundle check
+        run: npm run test:mobile-bundle
+
+      - name: Verify permission matrix internal consistency
+        run: npm run check:permissions
+
+      - name: Check documented OpenAPI route registration
+        run: go test -tags fts5 ./internal/api -run TestDocumentedOpenAPIRoutesAreRegistered -count=1
+
+  dev-script-reliability:
+    name: Dev Script Reliability (${{ matrix.group }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [launcher, backend, shell]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+
+      - name: Set up project npm
+        uses: ./.github/actions/setup-npm
+
+      - name: Install Node workspace dependencies
+        run: npm ci
+
+      - name: Install shellcheck
+        run: |
+          if ! command -v shellcheck; then
+            sudo apt-get update
+            sudo apt-get install -y shellcheck
+          fi
+
+      - name: Validate Docker runtime (required by compose reliability tests)
+        if: ${{ matrix.group == 'launcher' }}
+        run: |
+          docker --version
+          docker compose version
+          docker info
+
+      - name: Diagnostics (dev reliability toolchain)
+        run: |
+          node --version
+          npm --version
+          node --input-type=module -e 'await import("yaml"); console.log("yaml package import ok")'
+
+      - name: Run dev reliability checks
+        env:
+          RELIABILITY_GROUP: ${{ matrix.group }}
+        run: |
+          export GOCACHE
+          GOCACHE="$(go env GOCACHE)"
+          make "dev-reliability-${RELIABILITY_GROUP}"
+
+  dev-script-reliability-windows:
+    name: Dev Script Reliability (Windows ARM64)
+    needs: platform-scope
+    # platform-scope selects the windows-11-arm leg when a change touches one
+    # of the lane's inputs (see DEV_WINDOWS_INPUTS in
+    # scripts/ci-platform-scope.mjs). Every other event runs the placeholder
+    # leg on ubuntu-slim, so the job always starts and reports a verdict to
+    # CI Success without paying for a Windows runner. The steps below run
+    # only on the windows-11-arm leg.
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.platform-scope.outputs.dev-windows-matrix) }}
+    steps:
+      - name: Report dev-script scope
+        run: echo "dev-script lane runner=${{ matrix.os }}"
+
+      - name: Checkout
+        if: ${{ matrix.os == 'windows-11-arm' }}
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        if: ${{ matrix.os == 'windows-11-arm' }}
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+
+      - name: Set up project npm
+        if: ${{ matrix.os == 'windows-11-arm' }}
+        uses: ./.github/actions/setup-npm
+
+      - name: Exercise workspace recovery fixture
+        if: ${{ matrix.os == 'windows-11-arm' }}
+        shell: pwsh
+        run: ./scripts/test-windows-workspace-recovery.ps1
+
+      - name: Run dev.ps1 PowerShell tests
+        if: ${{ matrix.os == 'windows-11-arm' }}
+        shell: pwsh
+        run: ./scripts/dev.ps1.test.ps1
+
+  vulncheck-backend:
+    name: Vulnerability Scan (govulncheck)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Setup Python (for govulncheck wrapper JSON/YAML parser)
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+
+      - name: Install PyYAML (suppression file parser)
+        run: python3 -m pip install --user "PyYAML==6.0.4"
+
+      - name: Cache govulncheck binary
+        # govulncheck is a standalone `go install`'d binary in ~/go/bin (which
+        # setup-go adds to PATH), outside setup-go's go.sum-keyed cache, so it
+        # is recompiled every run. The cache key is pinned to the SAME immutable
+        # commit SHA as the install below — the SHA IS the security contract, so
+        # keying on it means a bump (new SHA) invalidates the cache and a stale
+        # binary can never be served for a different pin. The install step's
+        # `command -v` guard skips the recompile on a warm restore.
+        uses: actions/cache@v6
+        with:
+          path: ~/go/bin
+          key: ${{ runner.os }}-go-govulncheck-ef4cb2f7cae47fe3e21fc596455f694951867b29
+
+      - name: Install govulncheck
+        # Pinned to the immutable commit SHA underlying the v1.10.0 tag of
+        # github.com/golang/vuln so a moved tag (or a hostile module-proxy
+        # cache that re-aliases v1.10.0 to a different tree) cannot swap the
+        # binary out from under CI. The tag-name comment alongside is for
+        # human readability only — the SHA is the contract. Bump
+        # intentionally + reproducibly via PR after re-resolving the new
+        # tag's underlying commit (gh api repos/golang/vuln/git/refs/tags/<tag>).
+        # The Go module checksum DB (sum.golang.org) is the secondary
+        # backstop on top of the SHA pin. Current tag: v1.10.0.
+        #
+        # The `command -v` guard skips the recompile when the cache above
+        # restored the binary onto PATH; on a miss this installs exactly as
+        # before. The cache key is bound to the SHA, so the restored binary is
+        # always the SHA-pinned build.
+        run: |
+          if ! command -v govulncheck >/dev/null 2>&1; then
+            go install golang.org/x/vuln/cmd/govulncheck@ef4cb2f7cae47fe3e21fc596455f694951867b29
+          fi
+
+      - name: Diagnostics (vuln scanner toolchain)
+        run: |
+          echo "PATH=$PATH"
+          command -v govulncheck
+          govulncheck -version
+          go version
+          echo "GOTOOLCHAIN=$(go env GOTOOLCHAIN)"
+
+      - name: Run govulncheck wrapper
+        run: |
+          set -o pipefail
+          make check-vuln 2>&1 | tee vulncheck-report.txt
+
+      - name: Upload vulncheck report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: backend-vulncheck-report-attempt-${{ github.run_attempt }}
+          path: vulncheck-report.txt
+          retention-days: 14
+          if-no-files-found: warn
+
+  license-check:
+    name: License Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Fails when a shipped artifact depends on a package whose license
+    # scripts/license-policy.json does not allow. npm ls reads only
+    # package-lock.json, so this job needs no npm ci. The pinned npm matters:
+    # older npm releases reject the lockfile's overrides.
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+
+      - name: Set up project npm
+        uses: ./.github/actions/setup-npm
+
+      - name: Test license gate
+        run: node --test scripts/check-licenses.test.mjs
+
+      - name: Check dependency licenses
+        run: node scripts/check-licenses.mjs --report=license-report.md
+
+      - name: Publish license report summary
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          if [[ -f license-report.md ]]; then
+            cat license-report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload license report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: license-report-attempt-${{ github.run_attempt }}
+          path: license-report.md
+          retention-days: 14
+          if-no-files-found: warn
+
+  secret-scan:
+    name: Secret Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Fails when gitleaks finds a credential in a `git archive HEAD` export
+    # or in the commits this event adds. gitleaks is pinned in
+    # scripts/tools/registry.json; reasoned exceptions live in
+    # .gitleaks.toml. The full history lets git resolve the event's base
+    # commit; the scan fails rather than pass if it cannot.
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+
+      - name: Warm gitleaks
+        run: bash scripts/tools/tool-dispatch.sh warm gitleaks
+
+      # The scan runs first, so a leak fails here with its report. The tests
+      # then check the gate itself.
+      - name: Scan for secrets
+        run: node scripts/scan-secrets.mjs --tree=HEAD --commits=event --report=secret-scan-report.md
+
+      - name: Test secret scan gate
+        run: node --test scripts/scan-secrets.test.mjs
+
+      - name: Publish secret scan summary
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          if [[ -f secret-scan-report.md ]]; then
+            cat secret-scan-report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  export-verification:
+    name: Export Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # O6b (#373): builds the export's Docker image through CI's Docker
+    # runtime — the devcontainer has none, so this job owns the
+    # authoritative run of the export gate suite's Docker image build
+    # gate. The tree is exported fresh from HEAD and the image builds
+    # with the export directory as its context, proving the fresh-commit
+    # cutover (O7, #376) would ship a buildable tree. The other export
+    # gates (npm ci, secret scan, api-client, licenses, agent workflow
+    # checks) run in their own jobs against the same tracked content.
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Export the public tree
+        run: scripts/export-public-tree.sh "$RUNNER_TEMP/export"
+
+      - name: Build the export's Docker image
+        run: scripts/build-export-docker-image.sh "$RUNNER_TEMP/export"
+
+      - name: Record export provenance
+        run: |
+          {
+            echo '## Public export provenance'
+            echo '```json'
+            cat "$RUNNER_TEMP/export/.public-export.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  supervisor-integration:
+    name: Supervisor Compose Integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Run supervisor compose integration test
+        env:
+          RUN_DOCKER_INTEGRATION: "1"
+        run: bash scripts/run-supervisor-compose-ci.sh
+
+  frontend-assets:
+    name: Build Frontend Assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      artifact-id: ${{ steps.archive.outputs.artifact-id }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+
+      - name: Set up project npm
+        uses: ./.github/actions/setup-npm
+
+      - name: Build and verify frontend assets
+        run: bash scripts/build-frontend-assets.sh
+
+      - name: Upload frontend assets
+        id: archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: frontend-dist-attempt-${{ github.run_attempt }}
+          path: web/dist
+          if-no-files-found: error
+          retention-days: 30
+          include-hidden-files: true
+
+  build:
+    name: Build Artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: frontend-assets
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-amd64
+            goos: linux
+            goarch: amd64
+          - target: linux-arm64
+            goos: linux
+            goarch: arm64
+          - target: darwin-amd64
+            goos: darwin
+            goarch: amd64
+          - target: darwin-arm64
+            goos: darwin
+            goarch: arm64
+          - target: windows-amd64
+            goos: windows
+            goarch: amd64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Download frontend assets
+        uses: ./.github/actions/download-frontend-assets
+        with:
+          artifact-id: ${{ needs.frontend-assets.outputs.artifact-id }}
+
+      - name: Diagnostics (build matrix target)
+        run: |
+          echo "target=${{ matrix.target }}"
+          echo "goos=${{ matrix.goos }}"
+          echo "goarch=${{ matrix.goarch }}"
+
+      - name: Build backend
+        id: build-backend
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: bash scripts/build-ci-artifact.sh
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: lit-ledger-${{ matrix.target }}-attempt-${{ github.run_attempt }}
+          path: ${{ steps.build-backend.outputs.artifact_path }}
+          retention-days: 14
+
+  release-snapshot:
+    name: Build Release Snapshot
+    needs: [frontend-assets, platform-scope]
+    outputs:
+      windows-artifact-id: ${{ steps.archive.outputs.artifact-id }}
+    # platform-scope selects the ubuntu-latest leg when a change touches a
+    # release-packaging input (see RELEASE_INPUTS in
+    # scripts/ci-platform-scope.mjs); a Go-only change is covered by the
+    # build job, which cross-compiles five targets on every event. Every
+    # other event runs the placeholder leg on ubuntu-slim, so the job always
+    # starts and reports a verdict to CI Success without building. The
+    # windows-11-arm smoke leg in smoke-windows-arm64 shares this selection.
+    runs-on: ${{ matrix.snapshotOs }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.platform-scope.outputs.release-matrix) }}
+    steps:
+      - name: Report release scope
+        run: echo "release snapshot runner=${{ matrix.snapshotOs }}"
+
+      - name: Checkout
+        if: ${{ matrix.snapshotOs == 'ubuntu-latest' }}
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        if: ${{ matrix.snapshotOs == 'ubuntu-latest' }}
+        id: go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Cache cross-target Go builds
+        if: ${{ matrix.snapshotOs == 'ubuntu-latest' }}
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/lit-ledger-release-build
+          key: release-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum', '.goreleaser.yml') }}
+          # Go hashes compile inputs. A dependency edit leaves unrelated objects reusable.
+          restore-keys: |
+            release-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
+
+      - name: Download frontend assets
+        if: ${{ matrix.snapshotOs == 'ubuntu-latest' }}
+        uses: ./.github/actions/download-frontend-assets
+        with:
+          artifact-id: ${{ needs.frontend-assets.outputs.artifact-id }}
+
+      - name: Build release archives without publishing
+        if: ${{ matrix.snapshotOs == 'ubuntu-latest' }}
+        uses: goreleaser/goreleaser-action@v7
+        env:
+          GOCACHE: ${{ runner.temp }}/lit-ledger-release-build
+        with:
+          version: "v2.20.4"
+          # Use the already verified frontend artifacts from frontend-assets.
+          args: release --snapshot --clean --skip=before,sbom,publish
+
+      - name: Verify Windows release archives
+        if: ${{ matrix.snapshotOs == 'ubuntu-latest' }}
+        run: bash scripts/verify-windows-release-archives.sh dist
+
+      - name: Upload Windows ARM64 release archive
+        if: ${{ matrix.snapshotOs == 'ubuntu-latest' }}
+        id: archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: lit-ledger-windows-arm64-release-attempt-${{ github.run_attempt }}
+          path: |
+            dist/*_windows_arm64.zip
+            dist/checksums.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  smoke-windows-arm64:
+    name: Smoke Test Windows ARM64 Release
+    # The snapshot dependency orders the smoke leg after the upload; the
+    # selection itself comes from the shared release-matrix output, so the
+    # two legs can never disagree. The smoke steps consume the snapshot's
+    # artifact id, which survives smoke-only reruns.
+    needs: [platform-scope, release-snapshot]
+    runs-on: ${{ matrix.smokeOs }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.platform-scope.outputs.release-matrix) }}
+    steps:
+      - name: Report smoke scope
+        run: echo "Windows ARM64 smoke runner=${{ matrix.smokeOs }}"
+
+      - name: Checkout
+        if: ${{ matrix.smokeOs == 'windows-11-arm' }}
+        uses: actions/checkout@v7
+
+      - name: Test release archive smoke input handling
+        if: ${{ matrix.smokeOs == 'windows-11-arm' }}
+        shell: pwsh
+        run: ./scripts/smoke-release-binary.test.ps1
+
+      - name: Check snapshot artifact ID
+        if: ${{ matrix.smokeOs == 'windows-11-arm' }}
+        uses: ./.github/actions/require-single-artifact-id
+        with:
+          artifact-id: ${{ needs.release-snapshot.outputs.windows-artifact-id }}
+
+      - name: Download Windows ARM64 release archive
+        if: ${{ matrix.smokeOs == 'windows-11-arm' }}
+        # actions/download-artifact v8.0.2. The artifact id (not a
+        # run-attempt-suffixed name) survives smoke-only reruns: a rerun
+        # increments the run attempt but reuses the id the snapshot uploaded.
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.release-snapshot.outputs.windows-artifact-id }}
+          path: release-snapshot
+
+      - name: Start server and check readiness
+        if: ${{ matrix.smokeOs == 'windows-11-arm' }}
+        shell: pwsh
+        env:
+          # The script must discard deployment configuration from its parent shell.
+          STORAGE_PROVIDER: smoke-test-invalid
+        run: ./scripts/smoke-release-binary.ps1 -ArchiveDirectory ./release-snapshot
+
+  lint-llm:
+    name: Validate LLM Instructions
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+
+      - name: Set up project npm
+        uses: ./.github/actions/setup-npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Validate PowerShell runtime
+        run: bash scripts/run-pwsh.sh --check
+
+      - name: Validate LLM instructions
+        run: make lint-llm-instructions
+
+      - name: Check skill file sizes
+        run: make lint-skill-sizes
+
+  ci-success:
+    name: CI Success
+    # The gate runs on every event and only checks job verdicts, so it pays
+    # the ubuntu-slim rate.
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    # always() so the gate still RUNS (and turns RED via alls-green) when any
+    # dependency fails. It must be exactly always() — never a job-level if that
+    # can be false on a pull_request: GitHub treats a skipped required check as
+    # passing and the latest run on a SHA wins, so a falsifiable gate would
+    # launder a red/pending gate into a false green on a trivial PR edit.
+    if: ${{ always() }}
+    needs:
+      - lint-workflows
+      - changelog-gate
+      - plan-doc-consistency
+      - lint-backend
+      - staticcheck-backend
+      - vet-backend
+      - platform-scope
+      - test-backend
+      - test-backend-coverage
+      - postgres-migrations
+      - storage-s3
+      - lint-frontend
+      - test-frontend
+      - test-frontend-e2e
+      - api-contracts
+      - dev-script-reliability
+      - dev-script-reliability-windows
+      - vulncheck-backend
+      - license-check
+      - secret-scan
+      - export-verification
+      - supervisor-integration
+      - frontend-assets
+      - build
+      - release-snapshot
+      - smoke-windows-arm64
+      - lint-llm
+    steps:
+      - name: Verify all CI jobs succeeded
+        uses: re-actors/alls-green@release/v1
+        with:
+          jobs: ${{ toJSON(needs) }}

@@ -1,0 +1,270 @@
+# Permission matrix for lit-ledger Phase 2 authorization design.
+#
+# This file is the single source of truth for role and permission
+# vocabulary. Both the Go backend (Phase 6 authz middleware + service
+# filters) and the TypeScript clients (web / mobile UI affordance
+# gating) consume it.
+#
+# Consistency invariants enforced by:
+#   - scripts/check-permission-matrix.mjs (Node, run via
+#     `npm run check:permissions`)
+#   - TestPermissionMatrixFixtureIsInternallyConsistent
+#     (internal/api/route_classification_contract_test.go;
+#     AST-only, runs unconditionally)
+#
+# When editing, keep the role IDs in sync with
+# packages/domain/src/index.ts::LIBRARY_ROLES, the permission IDs in
+# sync with packages/domain/src/index.ts::LIBRARY_PERMISSIONS, and the
+# contact states in sync with
+# packages/domain/src/index.ts::CONTACT_STATES.
+
+version: 1
+
+roles:
+  - id: instance_admin
+    scope: instance
+    description: >-
+      Manages the whole server: instance settings, dependency lifecycle,
+      observability exports, source configs, backups, and library
+      creation. Holds every library-scoped permission implicitly.
+
+  - id: library_admin
+    scope: library
+    description: >-
+      Manages one library: invites members, sets library-scoped source
+      configs, manages collections, manages loans and contacts, edits
+      all metadata, and triggers library-scoped backups.
+
+  - id: contributor
+    scope: library
+    description: >-
+      Uploads files into a library, edits allowed metadata, creates
+      collections, and consumes everything a reader can.
+
+  - id: reader
+    scope: library
+    description: >-
+      Browses, searches, and downloads clean authorized assets from a
+      library. Owns their own private reading progress, ratings,
+      reviews, and personal recommendations.
+
+  - id: revoked
+    scope: library
+    description: >-
+      Membership row retained for audit history; cannot access the
+      library.
+
+permissions:
+  # Reading / browsing.
+  - id: library.view_metadata
+    scope: library
+    description: View book / author / tag / category metadata in a library.
+
+  - id: library.search
+    scope: library
+    description: Search and browse a library's catalog.
+
+  - id: library.view_covers
+    scope: library
+    description: Fetch cover images for books in a library.
+
+  - id: library.download_clean
+    scope: library
+    description: >-
+      Download an asset whose scan / processing state is clean and
+      whose membership rules allow download.
+
+  # Contribution / mutation.
+  - id: library.upload
+    scope: library
+    description: Upload new files into a library.
+
+  - id: library.edit_metadata
+    scope: library
+    description: Edit book / author / tag / category metadata in a library.
+
+  - id: library.create_collection
+    scope: library
+    description: Create or edit collections inside a library.
+
+  # Membership management.
+  - id: library.invite_member
+    scope: library
+    description: Invite a contact or new user into a library with a role.
+
+  - id: library.manage_members
+    scope: library
+    description: Change roles, revoke, or remove members from a library.
+
+  # Operator / admin surfaces.
+  - id: library.manage_source_configs
+    scope: library
+    description: >-
+      Create, edit, run, and schedule Calibre, LibraryThing, and other
+      source connectors against a library.
+
+  - id: library.manage_backups
+    scope: library
+    description: Create, restore, and verify backups for a library.
+
+  - id: library.view_observability
+    scope: library
+    description: >-
+      View per-library activity feed (library-scoped activity such as
+      enrichment jobs and source-config sync), enrichment job history, and
+      source sync history. Instance-scoped operator activity — Calibre
+      library sync, mega backups, and dependency lifecycle — is excluded
+      here and gated by instance admin (see ActivityService audience filter).
+
+  - id: library.manage_loans
+    scope: library
+    description: Create, return, and view loans within a library.
+
+  - id: library.manage_contacts
+    scope: library
+    description: Create, edit, and merge contacts associated with a library.
+
+  # Per-user (always scoped to the calling user, regardless of library).
+  - id: user.manage_own_ratings
+    scope: user
+    description: Read and write the caller's own ratings.
+
+  - id: user.manage_own_reviews
+    scope: user
+    description: Read and write the caller's own reviews.
+
+  - id: user.manage_own_reading_status
+    scope: user
+    description: Read and write the caller's own reading status.
+
+  - id: user.manage_own_recommendations
+    scope: user
+    description: >-
+      Read and write the caller's own personal-recommendation
+      send/receive records.
+
+  - id: user.manage_own_notifications
+    scope: user
+    description: Read and manage the caller's notifications and push devices.
+
+  # Instance-wide.
+  - id: instance.manage_settings
+    scope: instance
+    description: Read and write instance-wide configuration values.
+
+  - id: instance.manage_dependencies
+    scope: instance
+    description: >-
+      Start, stop, restart, and inspect auto-hosted dependencies
+      (Calibre, Ollama).
+
+  - id: instance.manage_observability
+    scope: instance
+    description: Export OpenTelemetry spans / metrics / logs / events.
+
+  - id: instance.browse_filesystem
+    scope: instance
+    description: >-
+      Browse the operator filesystem allowlist. Hosted deployments
+      should disable this entirely.
+
+  - id: instance.run_unsafe_admin
+    scope: instance
+    description: >-
+      Run break-glass admin operations gated by BOTH the `unsafeAdmin`
+      middleware (token/loopback) AND the role check. Holding the role
+      alone does not bypass the token; holding the token alone does not
+      bypass the role.
+
+# Role-to-permission mapping. Phase 6 derives the per-request
+# permission set from (caller, library, role).
+matrix:
+  instance_admin:
+    - library.view_metadata
+    - library.search
+    - library.view_covers
+    - library.download_clean
+    - library.upload
+    - library.edit_metadata
+    - library.create_collection
+    - library.invite_member
+    - library.manage_members
+    - library.manage_source_configs
+    - library.manage_backups
+    - library.view_observability
+    - library.manage_loans
+    - library.manage_contacts
+    - user.manage_own_ratings
+    - user.manage_own_reviews
+    - user.manage_own_reading_status
+    - user.manage_own_recommendations
+    - user.manage_own_notifications
+    - instance.manage_settings
+    - instance.manage_dependencies
+    - instance.manage_observability
+    - instance.browse_filesystem
+    - instance.run_unsafe_admin
+
+  library_admin:
+    - library.view_metadata
+    - library.search
+    - library.view_covers
+    - library.download_clean
+    - library.upload
+    - library.edit_metadata
+    - library.create_collection
+    - library.invite_member
+    - library.manage_members
+    - library.manage_source_configs
+    - library.manage_backups
+    - library.view_observability
+    - library.manage_loans
+    - library.manage_contacts
+    - user.manage_own_ratings
+    - user.manage_own_reviews
+    - user.manage_own_reading_status
+    - user.manage_own_recommendations
+    - user.manage_own_notifications
+
+  contributor:
+    - library.view_metadata
+    - library.search
+    - library.view_covers
+    - library.download_clean
+    - library.upload
+    - library.edit_metadata
+    - library.create_collection
+    - library.manage_loans
+    - library.manage_contacts
+    - user.manage_own_ratings
+    - user.manage_own_reviews
+    - user.manage_own_reading_status
+    - user.manage_own_recommendations
+    - user.manage_own_notifications
+
+  reader:
+    - library.view_metadata
+    - library.search
+    - library.view_covers
+    - library.download_clean
+    - user.manage_own_ratings
+    - user.manage_own_reviews
+    - user.manage_own_reading_status
+    - user.manage_own_recommendations
+    - user.manage_own_notifications
+
+  revoked: []
+
+# Contact lifecycle states. Contacts are independent of users; the
+# states model the address-book → invited → user-linked progression.
+contact_states:
+  - id: unlinked
+    description: Lending/contact-only record; no user reference.
+  - id: invited
+    description: Invite sent; awaiting acceptance.
+  - id: claimed
+    description: Linked to a user account via accepted invite.
+  - id: merged
+    description: Duplicate contact merged into another.
+  - id: revoked
+    description: No longer active; retained for audit history.

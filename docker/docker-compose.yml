@@ -1,0 +1,306 @@
+# =============================================================================
+# docker/docker-compose.yml
+#
+# Default lit-ledger deployment. Brings up:
+#   - lit-ledger              — main app, NEVER mounts /var/run/docker.sock.
+#   - lit-ledger-supervisor   — sidecar that brokers Docker daemon access via
+#                               a unix socket at /run/lit-ledger/supervisor.sock.
+#   - lit-ledger-otel         — bundled grafana/otel-lgtm (OTel Collector +
+#                               Loki + Tempo + Mimir + Grafana). Always-on by
+#                               default; operators can `docker compose stop
+#                               lit-ledger-otel` or set
+#                               LIT_LEDGER_OTEL_BUNDLED=false on the main app
+#                               to disable. See docker/otel/README.md.
+#   - ollama (profile: llm)   — optional self-hosted LLM, kept on the
+#                               lit-ledger-deps network so the future
+#                               managed-Ollama path can converge with it.
+#
+# Phase 4/8 invariants enforced by lints (see Makefile agent-workflow-checks):
+#   - The lit-ledger main image MUST NOT mount the docker socket. The pre-
+#     push lint scripts/lint-no-docker-socket-in-main.sh greps this file
+#     and fails the build if the invariant breaks.
+#   - Every dep with mode=auto MUST have a corresponding service in
+#     docker/docker-compose.dependencies.yml. scripts/lint-deps-yaml-services.sh enforces.
+#   - Both services MUST be built with the same RUNTIME_GID (default 1100) —
+#     the supervisor chowns /run/lit-ledger to that gid; the main container's
+#     appuser must be in that group to dial the socket. Forwarded as a build
+#     arg below; enforced by scripts/lint-runtime-gid-shared.sh.
+#
+# CHANGELOG NOTE for operators upgrading from older builds: if the supervisor
+# socket is unreachable after pulling this change, the named volume holds the
+# old (random) gid ownership. Run `docker volume rm lit-ledger_supervisor-socket`
+# once to drop the stale chown, then `docker compose up --build` to recreate
+# the volume with the new shared RUNTIME_GID ownership.
+# =============================================================================
+
+# Pin the compose project name so resource prefixes (volumes, networks,
+# default container names) are stable regardless of the cwd from which
+# `docker compose` is invoked. Bind mounts use LIT_LEDGER_REPO_ROOT with a
+# compose-file-relative fallback so `docker compose -f docker/docker-compose.yml`
+# works from subdirectories and CI package test directories. The supervisor
+# Calibre bind-source env still must be absolute because the supervisor forwards
+# it to the host Docker daemon; set LIT_LEDGER_REPO_ROOT when invoking from
+# outside the repo root.
+name: lit-ledger
+
+services:
+  lit-ledger:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        # MUST match the value passed to lit-ledger-supervisor below. The
+        # supervisor chowns /run/lit-ledger to gid RUNTIME_GID; appuser in
+        # this image must be in that group to dial the socket. Default 1100;
+        # enforced by scripts/lint-runtime-gid-shared.sh.
+        RUNTIME_GID: "${RUNTIME_GID:-1100}"
+    container_name: lit-ledger
+    ports:
+      - "8080:8080"
+    volumes:
+      # App data (SQLite DB, etc.) lives in the `app-data` named volume. Docker
+      # seeds a fresh named volume from the image's /app/data directory, which
+      # the Dockerfile already chowns appuser:appgroup, so the volume is
+      # writable by the non-root appuser with ZERO operator config. This avoids
+      # the host ./data bind-mount footgun where ./data was owned by a different
+      # host UID and appuser could not write it (startup writability self-check
+      # failed and the container crash-looped). See the top-level `volumes:`.
+      - app-data:/app/data
+      # Shared socket dir with the supervisor sidecar. The supervisor owns
+      # the dir (chmod 0770) and creates the socket (chmod 0660); the main
+      # image accesses it via group membership at runtime. THIS DIR IS THE
+      # ONLY CHANNEL for lit-ledger -> supervisor RPC.
+      - supervisor-socket:/run/lit-ledger
+    environment:
+      DB_PATH: /app/data/lit-ledger.db
+      DATA_DIR: /app/data
+      OPDS_PUBLIC_ORIGIN: "${OPDS_PUBLIC_ORIGIN:-}"
+      SUPERVISOR_SOCKET_PATH: /run/lit-ledger/supervisor.sock
+      # OLLAMA_URL is a deprecated fallback retained for one release. New
+      # auto-mode LLM calls resolve the supervisor-reported endpoint; this
+      # value preserves the legacy standalone `llm` profile service name.
+      OLLAMA_URL: http://ollama:11434
+      # OTLP HTTP endpoint the in-process exporter ships traces/metrics/logs
+      # to. Defaults to the bundled grafana/otel-lgtm sidecar (see
+      # lit-ledger-otel below). Override to point at an external collector
+      # and keep LIT_LEDGER_OTEL_BUNDLED=true so OTLP export stays enabled.
+      # Set LIT_LEDGER_OTEL_BUNDLED=false only for ring-buffer-only mode
+      # (no OTLP exporter).
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://lit-ledger-otel:4318
+      # Toggles the bundled-LGTM expectation. When "true" (the default) the
+      # app trusts the in-network collector at OTEL_EXPORTER_OTLP_ENDPOINT
+      # and surfaces "open in Grafana" deep links. When "false" the OTLP
+      # exporter is skipped; only the in-process ring buffer feeds the
+      # /admin/observability dashboard.
+      LIT_LEDGER_OTEL_BUNDLED: "true"
+    depends_on:
+      lit-ledger-supervisor:
+        condition: service_started
+      # Intentionally `service_started` (NOT service_healthy): observability
+      # must not gate the app. The bundled grafana/otel-lgtm image is ~1+ GB
+      # on first pull and a crash-looping LGTM container would otherwise
+      # block lit-ledger from coming up. The OTLP exporter is async/batched
+      # and the in-process ring buffer covers the gap before the collector
+      # is ready, so a few seconds of dropped initial telemetry does not
+      # affect app behavior. Operators who do not want the bundled stack
+      # but still want OTLP export should point OTEL_EXPORTER_OTLP_ENDPOINT
+      # at an external collector, keep LIT_LEDGER_OTEL_BUNDLED=true, and
+      # remove this depends_on entry. Set LIT_LEDGER_OTEL_BUNDLED=false
+      # only for ring-buffer-only mode.
+      lit-ledger-otel:
+        condition: service_started
+    networks:
+      - lit-ledger-deps
+    restart: unless-stopped
+
+  lit-ledger-dep-state-init:
+    image: alpine:3.25
+    container_name: lit-ledger-dep-state-init
+    command: ["/bin/sh", "/host-repo/scripts/dep-state-init.sh"]
+    environment:
+      LIT_LEDGER_REPO_ROOT: /host-repo
+      SUPERVISOR_OLLAMA_STORAGE_MODE: volume
+      LIT_LEDGER_OLLAMA_VOLUME_MOUNT: /ollama-data
+    volumes:
+      - ${LIT_LEDGER_REPO_ROOT:-..}:/host-repo
+      - ollama-data:/ollama-data
+    networks:
+      - lit-ledger-deps
+    restart: "no"
+
+  lit-ledger-supervisor:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.supervisor
+      args:
+        # Override per host with the actual docker daemon group id, e.g.
+        #   DOCKER_GID=$(getent group docker | cut -d: -f3) docker compose build
+        # 999 is the convention on Debian/Ubuntu/Alpine and is the build
+        # default in Dockerfile.supervisor.
+        DOCKER_GID: "${DOCKER_GID:-999}"
+        # MUST match the RUNTIME_GID passed to the lit-ledger service above.
+        # The supervisor chowns /run/lit-ledger to this gid so the main
+        # container's appuser (also in this gid) can reach the socket.
+        # Default 1100; enforced by scripts/lint-runtime-gid-shared.sh.
+        RUNTIME_GID: "${RUNTIME_GID:-1100}"
+    container_name: lit-ledger-supervisor
+    volumes:
+      # Read+write: the supervisor needs ContainerCreate / ContainerStop /
+      # NetworkCreate, none of which work on a read-only socket mount.
+      - /var/run/docker.sock:/var/run/docker.sock
+      - supervisor-socket:/run/lit-ledger
+      # IMPORTANT: do NOT bind-mount ./data/calibre-config or ./.dev/state/ollama
+      # into the supervisor container. The supervisor never reads those bytes;
+      # it only passes the HOST path to the host docker daemon as the bind
+      # source for the dep containers it creates. Mounting them here
+      # historically tricked operators into passing the in-container path
+      # back into SUPERVISOR_*_HOST_PATH (previously misconfigured as
+      # SUPERVISOR_*_PATH — see CHANGELOG), which the host docker daemon
+      # could not resolve. See SUPERVISOR_*_HOST_PATH below.
+    environment:
+      SUPERVISOR_SOCKET_PATH: /run/lit-ledger/supervisor.sock
+      SUPERVISOR_NETWORK_NAME: lit-ledger-deps
+      # Image-tag overrides. Defaults match Dockerfile.supervisor / the
+      # Go-side defaults in internal/supervisor/dockerspecs.go; bumping
+      # any of these is a deliberate operator action.
+      SUPERVISOR_IMAGE_CALIBRE: ${SUPERVISOR_IMAGE_CALIBRE:-linuxserver/calibre:9.20.0}
+      SUPERVISOR_IMAGE_OLLAMA: ${SUPERVISOR_IMAGE_OLLAMA:-ollama/ollama:0.40.21}
+      # Calibre persists on a repo-backed host bind so operators can inspect
+      # the LinuxServer /config tree directly. Ollama defaults to a Docker
+      # named volume so mutable model/runtime state stays out of git. The
+      # supervisor passes this path to the host Docker daemon, so it must be
+      # absolute. Set LIT_LEDGER_REPO_ROOT to the absolute repo root when
+      # invoking compose outside the repository root.
+      SUPERVISOR_CALIBRE_CONFIG_HOST_PATH: ${SUPERVISOR_CALIBRE_CONFIG_HOST_PATH:-${LIT_LEDGER_REPO_ROOT:-${PWD}}/data/calibre-config}
+      SUPERVISOR_OLLAMA_STORAGE_MODE: volume
+      SUPERVISOR_OLLAMA_DATA_VOLUME_NAME: ollama-data
+    depends_on:
+      lit-ledger-dep-state-init:
+        condition: service_completed_successfully
+    networks:
+      - lit-ledger-deps
+    restart: unless-stopped
+
+  lit-ledger-otel:
+    # Bundled "Grafana LGTM" — a single-image distribution of OTel Collector +
+    # Loki + Tempo + Mimir/Prometheus + Grafana with anonymous viewer. The
+    # main app ships traces/metrics/logs here over OTLP HTTP (port 4318) by
+    # default; provisioned dashboards live under ./otel/dashboards. Pin to a
+    # specific tag for reproducibility — DO NOT use `latest`. Bump after
+    # verifying compatibility against the upstream README at
+    # https://github.com/grafana/docker-otel-lgtm.
+    #
+    # NOT under a profile: the stack is on by default so a fresh
+    # `docker compose up` produces a working observability story end-to-end.
+    # Operators who do not want it running can `docker compose stop
+    # lit-ledger-otel`, scale it to 0, or set LIT_LEDGER_OTEL_BUNDLED=false
+    # on the lit-ledger service and point OTEL_EXPORTER_OTLP_ENDPOINT at an
+    # external collector.
+    image: grafana/otel-lgtm:0.42.0
+    container_name: lit-ledger-otel
+    # SECURITY: All published ports default-bind to 0.0.0.0. For typical
+    # self-hosted deployments, prefer binding to 127.0.0.1 (e.g.
+    # "127.0.0.1:3000:3000") and front Grafana with an authenticating
+    # reverse proxy if remote access is required. Grafana runs in
+    # anonymous-viewer mode out of the box; do NOT publish on a public
+    # interface without auth.
+    ports:
+      # Grafana UI. Anonymous Viewer (read-only) per
+      # GF_AUTH_ANONYMOUS_ORG_ROLE below — bind to 127.0.0.1 in any
+      # remotely-accessible deployment.
+      - "3000:3000"
+      # OTLP HTTP receiver — used by the main app by default. The app
+      # talks to the collector inside the lit-ledger-deps bridge network,
+      # not via the host port; this mapping exists so operators on the
+      # host can sanity-check OTLP ingest with a local curl/grpcurl.
+      - "4318:4318"
+      # NOTE: 4317 (OTLP gRPC) and 9090 (Prometheus query API) are
+      # intentionally NOT published. The Go app uses HTTP (4318) and
+      # operators who need ad-hoc PromQL can use Grafana's Explore tab
+      # (datasource UID `prometheus`) instead of hitting Prometheus
+      # directly. If a future external service must push gRPC OTLP,
+      # add the 4317 mapping back deliberately.
+    environment:
+      # Override the upstream image's default
+      # GF_AUTH_ANONYMOUS_ORG_ROLE=Admin — that default would let any
+      # caller who can reach :3000 modify dashboards, datasources, and
+      # users without logging in. Force read-only Viewer here.
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      # Persist Grafana state (dashboards-as-code reload from /etc/dashboards
+      # on every restart, but Grafana stores user prefs / alert state under
+      # /data per the upstream image's GF_PATHS_DATA=/data/grafana/data).
+      - otel-lgtm-data:/data
+      # Dashboard provider config. Mounted at the TOP LEVEL of Grafana's
+      # provisioning dashboards dir under a non-colliding filename — the
+      # provisioner reads that dir non-recursively, so any subdir mount
+      # (e.g. `.../dashboards/custom/`) is silently ignored. Datasource
+      # provisioning is intentionally NOT overridden; the upstream image
+      # already ships the Prometheus/Loki/Tempo/Pyroscope datasources
+      # with the stable UIDs `prometheus`, `loki`, `tempo`, `pyroscope`.
+      - ./otel/grafana-provisioning/dashboards/dashboards.yml:/otel-lgtm/grafana/conf/provisioning/dashboards/lit-ledger-dashboards.yaml:ro
+      # Dashboard JSON referenced by the dashboards provider config.
+      - ./otel/dashboards:/etc/dashboards:ro
+    healthcheck:
+      # Informational only: depends_on is `service_started` (see lit-ledger
+      # service), so this check does not gate app startup. Use wget rather
+      # than curl because the upstream grafana/otel-lgtm image bundles
+      # busybox wget but is not guaranteed to ship curl. Use a GET probe
+      # (`-O /dev/null`) rather than `--spider` (HEAD): upstream Grafana
+      # can return non-2xx to HEAD on /api/health while still being healthy,
+      # which causes false unhealthy states and flaky `docker compose --wait`.
+      test:
+        [
+          "CMD-SHELL",
+          "wget -q -O /dev/null http://localhost:3000/api/health || exit 1",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    networks:
+      - lit-ledger-deps
+    restart: unless-stopped
+
+  ollama:
+    # Pin to a specific Ollama release for reproducible local/dev environments.
+    # Bump this version deliberately after verifying compatibility. Kept
+    # under the `llm` profile for backward compat with operators who pull
+    # the model up manually; the auto-host path through the supervisor
+    # uses container_name lit-ledger-ollama from docker/docker-compose.dependencies.yml.
+    image: ollama/ollama:0.40.21
+    container_name: lit-ledger-ollama-standalone
+    labels:
+      managed-by: operator
+      lit-ledger.dep: ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-data:/root/.ollama
+    networks:
+      - lit-ledger-deps
+    restart: unless-stopped
+    profiles:
+      - llm
+
+networks:
+  lit-ledger-deps:
+    driver: bridge
+    name: lit-ledger-deps
+
+volumes:
+  # Persistent app data (SQLite DB + sidecars). Named (not a host bind) so it
+  # is seeded from the image's /app/data dir (already chowned to appuser) and
+  # is writable by the non-root container user with no operator setup. A
+  # `docker compose down` WITHOUT `-v` preserves it across restarts.
+  app-data:
+  ollama-data:
+  # Shared dir holding the supervisor unix socket. Named (not bind) so it is
+  # owned by the supervisor user inside the container and not affected by
+  # host-side permission drift. Both lit-ledger and lit-ledger-supervisor
+  # mount this volume at /run/lit-ledger.
+  supervisor-socket:
+  # Persistent state for the bundled Grafana LGTM container (Grafana user
+  # prefs, alert state, Prometheus/Loki/Tempo TSDBs). Named so a `docker
+  # compose down` without `-v` keeps observability history across restarts.
+  otel-lgtm-data:

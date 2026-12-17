@@ -1,0 +1,27 @@
+# Drives the book detail screens for the M3 captures. emulator-sign-in.sh
+# runs it right after catalog.yaml, so the preview APK is already signed in
+# to the stack and resting on the catalog screen, and the compose spec has
+# published the fixture EPUB onto Dune.
+appId: io.litledger.app
+name: Open a book's EPUB in an external reader
+---
+- extendedWaitUntil:
+    visible: "Your catalog"
+    timeout: 60000
+- assertVisible: "Dune"
+- tapOn: "Dune"
+- extendedWaitUntil:
+    visible: "Files"
+    timeout: 30000
+- assertVisible: "EPUB"
+- takeScreenshot: 08-book-detail
+- tapOn: "Open in reader"
+# The download streams the EPUB and hands the saved file to the system
+# share sheet. Android's resolver titles the sheet itself ("Sharing 1
+# file"), so the handoff is asserted by the sheet carrying the
+# downloaded file, not by a custom title.
+- extendedWaitUntil:
+    visible: "Sharing 1 file"
+    timeout: 30000
+- assertVisible: "Dune-.*"
+- takeScreenshot: 09-open-in-reader

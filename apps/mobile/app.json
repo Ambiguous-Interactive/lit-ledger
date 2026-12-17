@@ -1,0 +1,26 @@
+{
+  "expo": {
+    "name": "lit-ledger",
+    "slug": "lit-ledger",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "scheme": "litledger",
+    "userInterfaceStyle": "automatic",
+    "platforms": ["ios", "android"],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "io.litledger.app"
+    },
+    "android": {
+      "package": "io.litledger.app"
+    },
+    "plugins": [
+      "expo-router",
+      "./plugins/withLoopbackCleartext",
+      "expo-sharing"
+    ],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}

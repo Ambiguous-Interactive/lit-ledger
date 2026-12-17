@@ -1,0 +1,146 @@
+name: Weekly improvement review
+
+on:
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-improvement-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  capture:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      WEEKLY_BROWSER_SPECS: >-
+        a11y-regression.spec.ts library-seed-wizard.spec.ts library-responsive.spec.ts
+        book-to-contact-one-click.spec.ts weekly-persistence.spec.ts
+    outputs:
+      finished: ${{ steps.coverage.outputs.finished }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: "26"
+          cache: npm
+      - name: Set up project npm
+        uses: ./.github/actions/setup-npm
+      - run: python3 -m unittest discover -s scripts/weekly-review
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7
+        with:
+          go-version-file: go.mod
+      - run: npm ci
+      - run: npm run build:packages
+      - run: npm run build --workspace web
+      - run: npm exec --workspace web -- playwright install --with-deps chromium
+      - name: Build isolated SQLite server with embedded UI
+        run: go build -tags fts5 -o "$RUNNER_TEMP/weekly-server" ./cmd/server
+      - name: Exercise synthetic library journeys
+        env:
+          WEEKLY_SERVER_BINARY: ${{ runner.temp }}/weekly-server
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/weekly-tests.json
+          WEEKLY_BROWSER_REVIEW: "1"
+        run: |
+          read -ra specs <<< "$WEEKLY_BROWSER_SPECS"
+          npm run test:e2e --workspace web -- "${specs[@]}" --retries=0 --reporter=list,json
+      - name: Verify all selected tests ran
+        id: coverage
+        if: ${{ !cancelled() }}
+        run: |
+          read -ra specs <<< "$WEEKLY_BROWSER_SPECS"
+          python3 scripts/weekly-review/browser_coverage.py "$RUNNER_TEMP/weekly-tests.json" "${specs[@]}"
+          echo "finished=true" >> "$GITHUB_OUTPUT"
+      - name: Preserve browser evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: weekly-browser-${{ github.run_id }}
+          path: web/test-results/
+          overwrite: true
+          retention-days: 14
+          if-no-files-found: error
+
+  review:
+    needs: capture
+    outputs:
+      eligible: ${{ steps.result.outputs.eligible }}
+    if: ${{ !cancelled() && (needs.capture.result == 'success' || needs.capture.result == 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: weekly-browser-${{ github.run_id }}
+          path: web/test-results
+      - name: Review screen evidence
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_UI_REVIEW_MODEL: ${{ vars.OPENAI_UI_REVIEW_MODEL }}
+        run: python3 scripts/weekly-review/review.py
+
+      - name: Check review completeness
+        id: result
+        env:
+          COVERAGE: ${{ needs.capture.outputs.finished }}
+        run: |
+          python3 - <<'PYTHON'
+          import json, os, re
+          from pathlib import Path
+          report = json.loads(Path("weekly-review.json").read_text())
+          eligible = report.get("complete") is True and bool(report.get("model")) and os.environ["COVERAGE"] == "true"
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              if eligible:
+                  model = report["model"]
+                  if not re.fullmatch(r"[a-zA-Z0-9._-]{1,100}", model):
+                      raise ValueError("Invalid returned model ID")
+                  print(f"model={model}", file=output)
+              print(f"eligible={str(eligible).lower()}", file=output)
+          PYTHON
+      - name: Save review and usage
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: weekly-report-${{ github.run_id }}
+          path: weekly-review.json
+          overwrite: true
+          retention-days: 30
+      - name: Shadow report complete (${{ steps.result.outputs.model }})
+        if: steps.result.outputs.eligible == 'true' && vars.UI_REVIEW_PUBLISH_ENABLED != 'true'
+        run: echo 'Complete report-only pilot'
+
+  publish:
+    needs: review
+    if: ${{ !cancelled() && needs.review.result == 'success' && needs.review.outputs.eligible == 'true' && vars.UI_REVIEW_PUBLISH_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: weekly-report-${{ github.run_id }}
+      - name: Publish reviewed proposals
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          UI_REVIEW_APPROVAL: ${{ vars.UI_REVIEW_APPROVAL }}
+        run: python3 scripts/weekly-review/publish.py

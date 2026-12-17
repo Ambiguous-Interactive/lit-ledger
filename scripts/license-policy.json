@@ -1,0 +1,49 @@
+{
+  "description": "Dependency license policy for the artifacts Lit Ledger ships. scripts/check-licenses.mjs enforces it in the License Check CI job, which CI Success requires. A package passes when its license expression is satisfied by the allowed ids; anything else needs an exception for one artifact with a written reason. A package without a license reports NOASSERTION. An exception that matches nothing fails the gate, so remove it when its package leaves. The project's own license is project.license: LICENSE must be its text with a copyright line naming project.holder, and the root and every workspace package.json must declare it.",
+  "scope": [
+    "Go modules compiled into ./cmd/server and ./cmd/supervisor for every release target, from go-licenses report. The main module's root library is first-party and is skipped.",
+    "npm packages that every workspace ships: dependencies, optionalDependencies and peerDependencies, without devDependencies, resolved from package-lock.json by npm ls --omit=dev. Workspace links are first-party and are skipped. A package whose code ships in a bundle belongs in dependencies, even when only the bundler reads it.",
+    "The project's own license: LICENSE and the license field of the root package.json and of every workspace package.json listed in package-lock.json."
+  ],
+  "project": {
+    "license": "MIT-0",
+    "holder": "Ambiguous Interactive"
+  },
+  "allowed": [
+    { "id": "MIT" },
+    { "id": "MIT-0" },
+    { "id": "BSD-2-Clause" },
+    { "id": "BSD-3-Clause" },
+    { "id": "Apache-2.0" },
+    { "id": "ISC" },
+    { "id": "0BSD" },
+    { "id": "Unlicense" },
+    { "id": "CC0-1.0" },
+    { "id": "BlueOak-1.0.0" },
+    {
+      "id": "MPL-2.0",
+      "condition": "Only for files used unmodified. MPL-2.0 is file-level copyleft: shipping unmodified MPL files inside a larger work puts no terms on the rest of that work, but a changed MPL file must be published under MPL-2.0. Review the policy before patching an MPL-licensed package."
+    },
+    { "id": "Python-2.0" }
+  ],
+  "aggregation": [
+    {
+      "component": "Calibre",
+      "license": "GPL-3.0",
+      "reason": "Calibre runs as a separate program. The supervisor or Compose starts the linuxserver/calibre container, and the server calls the calibredb command or Calibre's HTTP endpoint. No Calibre code is linked into or bundled with a Lit Ledger artifact. The GPL FAQ treats programs that communicate through command-line arguments, pipes or sockets as separate works, so this is aggregation, not an exception: https://www.gnu.org/licenses/gpl-faq.html#MereAggregation"
+    },
+    {
+      "component": "Container base images",
+      "license": "GPL-2.0 (BusyBox) and other Alpine package licenses",
+      "reason": "The release images start from Alpine Linux. BusyBox and the other OS packages are separate programs in the same image, which is aggregation for the same reason. The gate checks the code compiled into the Lit Ledger binaries and bundles."
+    }
+  ],
+  "exceptions": [
+    {
+      "artifact": "npm:@lit-ledger/mobile",
+      "package": "caniuse-lite",
+      "license": "CC-BY-4.0",
+      "reason": "Browser-support data that browserslist reads at build time, reached through expo -> @expo/metro-config -> browserslist. The app bundle does not include it. CC-BY-4.0 asks only for attribution and has no copyleft terms."
+    }
+  ]
+}

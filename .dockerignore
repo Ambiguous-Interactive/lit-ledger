@@ -1,0 +1,11 @@
+.git
+.github
+.llm
+.devcontainer
+.githooks
+node_modules
+web/node_modules
+bin/
+data/
+*.md
+!README.md

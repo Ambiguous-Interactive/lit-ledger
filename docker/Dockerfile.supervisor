@@ -1,0 +1,140 @@
+# =============================================================================
+# docker/Dockerfile.supervisor
+#
+# Sidecar image for cmd/supervisor — the narrow Docker-daemon broker that
+# auto-hosts third-party deps (Calibre, Ollama) on behalf of lit-ledger.
+#
+# Topology (see Phase 4 plan, .llm/skills/supervisor-rpc-contract.md):
+#
+#   ┌──────────────────────┐    unix socket     ┌────────────────────────┐
+#   │ lit-ledger (no sock) │ ─── narrow RPC ──▶ │ lit-ledger-supervisor   │
+#   │ user: appuser        │                    │ user: supervisor         │
+#   │  (groups: runtime)   │                    │  (groups: runtime+docker)│
+#   │ docker socket: NO    │                    │ docker socket: YES       │
+#   └──────────────────────┘                    └────────────────────────┘
+#
+# Build/runtime invariants enforced by this image:
+#   - Static, CGO-disabled binary: no glibc/musl drift across stages.
+#   - Stage 2 runs as a NON-root user. Read access to /var/run/docker.sock
+#     comes from membership in a 'docker' group whose gid matches the host
+#     daemon's gid (passed via build arg DOCKER_GID, default 999 — the
+#     Linux convention on Debian/Ubuntu/Alpine derivatives).
+#   - The supervisor user's PRIMARY group is 'runtime' with an explicit gid
+#     set via build arg RUNTIME_GID (default 1100). The shared socket dir
+#     /run/lit-ledger is chowned supervisor:runtime mode 0o770 so the main
+#     lit-ledger image (which adds appuser to the SAME RUNTIME_GID) can
+#     traverse the directory and dial the socket. RUNTIME_GID MUST be
+#     identical in both Dockerfiles — enforced by
+#     scripts/lint-runtime-gid-shared.sh.
+#   - tini is PID 1 so SIGTERM/SIGINT propagate to the supervisor cleanly
+#     (Go's default signal handler is fine, but a reaper avoids zombie
+#     containers if the supervisor ever shells out — defense in depth).
+#   - No EXPOSE: the only ingress is the unix socket at
+#     /run/lit-ledger/supervisor.sock which the compose file mounts.
+#
+# To bump:
+#   - Go toolchain version: keep in sync with go.mod's `toolchain` directive.
+#   - Alpine runtime: pin to a current stable; bumping is a security review.
+#   - DOCKER_GID: override at build time on hosts where the docker daemon's
+#     group id differs (`--build-arg DOCKER_GID=$(getent group docker | cut -d: -f3)`).
+#   - RUNTIME_GID: override on hosts where 1100 collides with a host gid;
+#     MUST be passed identically to docker/Dockerfile and this file in the
+#     same compose build invocation.
+#   - RUNTIME_UID: override on hosts where the default supervisor uid (1100)
+#     collides. In dev-deps mode scripts/dev.sh passes the host uid so the
+#     bind-mounted /run/lit-ledger permissions align without root chown hacks.
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Stage 1: build the static supervisor binary.
+# -----------------------------------------------------------------------------
+# golang:1.27.5-alpine matches `toolchain go1.27.5` in go.mod.
+# Bump both together when upgrading the Go runtime.
+FROM golang:1.27.5-alpine AS builder
+
+WORKDIR /src
+
+# Cache the module graph independently of source so subsequent builds reuse
+# the dependency layer when only Go source changed.
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+
+# Static build:
+#   - CGO_ENABLED=0 — no libc dependency, runs on bare Alpine.
+#   - -trimpath — reproducible builds (no /src in stack traces).
+#   - -ldflags="-s -w" — strip debug symbols & DWARF; the supervisor never
+#     needs to surface its own stack via panic logs in production.
+ENV CGO_ENABLED=0 GOOS=linux
+RUN go build \
+    -trimpath \
+    -ldflags="-s -w" \
+    -o /out/lit-ledger-supervisor \
+    ./cmd/supervisor
+
+# -----------------------------------------------------------------------------
+# Stage 2: minimal runtime image. Non-root by construction.
+# -----------------------------------------------------------------------------
+FROM alpine:3.25
+
+# DOCKER_GID is the gid of the host's docker daemon group. 999 is the
+# convention on Debian/Ubuntu/Alpine; override per host when needed:
+#   docker build --build-arg DOCKER_GID=$(getent group docker | cut -d: -f3)
+ARG DOCKER_GID=999
+
+# RUNTIME_GID is the explicit gid of the shared 'runtime' group used by both
+# this image and the lit-ledger main image. The supervisor's chown of
+# /run/lit-ledger uses this gid so appuser (added to the SAME gid in
+# docker/Dockerfile) can traverse the 0o770 directory and dial the socket.
+# MUST match the value passed to docker/Dockerfile in the same build.
+# Enforced by scripts/lint-runtime-gid-shared.sh.
+ARG RUNTIME_GID=1100
+
+# RUNTIME_UID is the uid used by the supervisor runtime user. Production keeps
+# a stable default; dev-deps can override this to match the host uid so bind
+# mounts under ${LIT_LEDGER_REPO_ROOT}/.dev/run avoid ownership mismatches.
+ARG RUNTIME_UID=1100
+
+# tini = PID-1 reaper / signal forwarder. ca-certificates is required for the
+# Docker SDK's TLS calls to a remote daemon (not used in the default unix-
+# socket path, but harmless and useful when SUPERVISOR_DOCKER_HOST is set).
+RUN apk add --no-cache tini ca-certificates
+
+# Create the shared 'runtime' group with an explicit gid (RUNTIME_GID) so
+# both containers can pin the same numeric gid and share access to the
+# supervisor socket directory. The supervisor user's PRIMARY group is
+# 'runtime' — it owns /run/lit-ledger and the socket file inside it; the
+# lit-ledger main image's appuser joins the SAME numeric gid as a
+# supplementary group and inherits read+write access via the 0o770 dir
+# perms + 0o660 socket perms.
+#
+# A separate 'docker' group with the host daemon's gid (DOCKER_GID) grants
+# the supervisor read+write on the bind-mounted /var/run/docker.sock.
+RUN runtime_group="$(awk -F: -v gid="${RUNTIME_GID}" '$3 == gid { print $1; exit }' /etc/group)" \
+    && if [ -z "${runtime_group}" ]; then addgroup -g "${RUNTIME_GID}" runtime && runtime_group=runtime; fi \
+    && adduser -S -u "${RUNTIME_UID}" -G "${runtime_group}" supervisor \
+    && docker_group="$(awk -F: -v gid="${DOCKER_GID}" '$3 == gid { print $1; exit }' /etc/group)" \
+    && if [ -z "${docker_group}" ]; then addgroup -g "${DOCKER_GID}" docker && docker_group=docker; fi \
+    && addgroup supervisor "${docker_group}" \
+    && mkdir -p /run/lit-ledger \
+    && chown supervisor:"${runtime_group}" /run/lit-ledger \
+    && chmod 0770 /run/lit-ledger
+
+COPY --from=builder /out/lit-ledger-supervisor /usr/local/bin/lit-ledger-supervisor
+
+# Sensible defaults; compose file overrides the bind-paths to host-visible
+# locations (the binary's own envOr() defaults are inside /var/lib, which
+# is the right answer when the operator does not configure compose).
+ENV SUPERVISOR_SOCKET_PATH=/run/lit-ledger/supervisor.sock \
+    SUPERVISOR_NETWORK_NAME=lit-ledger-deps \
+    SUPERVISOR_IMAGE_CALIBRE=linuxserver/calibre:9.20.0 \
+    SUPERVISOR_IMAGE_OLLAMA=ollama/ollama:0.40.21
+
+USER supervisor
+
+# Drop into tini so SIGTERM (compose stop) is forwarded to the supervisor
+# and any orphaned children get reaped. The supervisor binary itself does
+# graceful shutdown via context cancellation on SIGINT/SIGTERM.
+ENTRYPOINT ["/sbin/tini", "--"]
+CMD ["/usr/local/bin/lit-ledger-supervisor"]

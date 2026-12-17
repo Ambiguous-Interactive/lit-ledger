@@ -1,0 +1,77 @@
+name: Mobile Preview Build
+
+# Builds the Android preview APK on a GitHub runner with expo prebuild and
+# Gradle, so no Expo account is needed (ADR 0011). The APK is signed with the
+# debug keystore that prebuild generates, which suits internal installs only.
+# The build takes about 31 minutes, so pull requests run it only when native
+# inputs change. CI's mobile bundle check covers JavaScript-only changes.
+on:
+  pull_request:
+    paths:
+      - "apps/mobile/app.json"
+      - "apps/mobile/package.json"
+      - "package-lock.json"
+      - ".github/workflows/mobile-preview.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: mobile-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  android-preview-apk:
+    name: Android preview APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+
+      - name: Set up project npm
+        uses: ./.github/actions/setup-npm
+
+      - name: Setup Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install workspace dependencies
+        run: npm ci
+
+      - name: Generate the Android project
+        working-directory: apps/mobile
+        env:
+          CI: "1"
+        run: npx expo prebuild --platform android --no-install
+
+      # arm64-v8a runs on phones, and x86_64 runs on the CI emulator.
+      - name: Build the preview APK
+        working-directory: apps/mobile/android
+        run: ./gradlew :app:assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a,x86_64
+
+      - name: Record the APK size
+        run: |
+          apk=apps/mobile/android/app/build/outputs/apk/release/app-release.apk
+          echo "Preview APK: $(stat -c %s "$apk") bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the preview APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: lit-ledger-android-preview
+          path: apps/mobile/android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 14

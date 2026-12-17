@@ -1,0 +1,27 @@
+name: OpenAI Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: openai-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: >-
+      ${{ !github.event.pull_request.draft &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.type != 'Bot' }}
+    uses: Ambiguous-Interactive/review-tools/.github/workflows/dispatch-coordinated-review.yml@b67ea0fcb1c571ff16e0d2a7f08b49aa729348c0
+    with:
+      coordinator-repository: Ambiguous-Interactive/review-coordinator
+      publish: true
+    secrets:
+      dispatch-app-id: ${{ secrets.AUTO_COMMIT_APP_ID }}
+      dispatch-app-private-key: ${{ secrets.AUTO_COMMIT_APP_PRIVATE_KEY }}
+    permissions: {}

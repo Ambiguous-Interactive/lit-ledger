@@ -1,0 +1,122 @@
+# If you prefer the allow list template instead of the deny list, see community template:
+# https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
+#
+# Binaries for programs and plugins
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binary, built with `go test -c`
+*.test
+
+# Code coverage profiles and other test artifacts
+*.out
+coverage.*
+*.coverprofile
+profile.cov
+
+# Dependency directories (remove the comment below to include it)
+# vendor/
+
+# Go workspace file
+go.work
+go.work.sum
+
+# env file
+.env
+.env.local
+
+# Editor/IDE
+# .idea/
+.vscode/
+
+# DevPod's temporary feature-build context.
+.devpod-internal/
+
+# Node.js
+node_modules/
+
+# TypeScript workspace build artifacts
+packages/*/dist/
+packages/*/*.tsbuildinfo
+*.tsbuildinfo
+
+# Build output
+bin/
+/server
+
+# Stray repo-root binaries left by `go build ./cmd/<name>` (which writes the
+# binary into the current directory by default). These are named exactly after
+# the cmd/* package and are easy to commit by accident. List them root-anchored
+# (leading `/`) and by exact name so we never shadow tracked source: there is no
+# tracked file with these names under cmd/ or anywhere else, and a blanket
+# `cmd/*`-style pattern is deliberately avoided so legitimate source under
+# cmd/ can never be hidden. Add a new line here whenever a cmd/* package is
+# added. (`/server` above and the root `/supervisor` build output below are
+# the same class of stray binary.)
+/generate-postgres-contract-step
+/generate-settings-registry
+/check-tool-registry
+
+# The root `supervisor` binary was a tracked 11.4 MB ELF build artifact
+# (ADR 0011 baseline). O5 (#370) untracked it; ignore the stray build
+# output `go build ./cmd/supervisor` leaves at the repo root.
+/supervisor
+
+# Local runtime database artifacts
+/data/*.db
+/data/*.db-shm
+/data/*.db-wal
+
+# PowerShell artifacts
+StartupProfileData-NonInteractive
+
+pre-commit.txt
+pre-push.txt
+pr-description.md
+
+# Defense-in-depth against stray lint-script logs at repo root.
+lint.log
+/npm-ci-install.log
+/npm-ci-install-diagnostics.json
+
+logs_*.zip
+dev.txt
+dev-launch-failures*.txt
+.tmp/
+.cache/
+ModuleAnalysisCache-*
+
+# Shell-lint contract sandboxes can contain intentionally broken shell
+# fixtures. Keep interrupted test artifacts out of changed-file preflights.
+/.tmp-shell-lint-*/
+/.tmp-preflight-shell-lint-*/
+/.tmp-shellcheck-disable-pair-*/
+/.tmp-shell-lint-missing-parent/
+/.tmp-shell-lint-volatile-missing/
+/scripts/.tmp-shell-lint-untracked-*/
+
+# Dev deps stack runtime state (supervisor unix socket created by
+# docker/docker-compose.dev-deps.yml when scripts/dev.sh runs in
+# `--with-deps` mode). The directory is recreated on every dev launch.
+.dev/run/
+.dev/state/ollama/
+/data/ollama/
+/data/calibre-config/**
+!/data/calibre-config/.gitkeep
+# Track shared Claude Code harness config (settings.json + hooks/) but keep
+# per-dev and ephemeral state out of git. Git's cascading ignore rule
+# requires that a parent directory not be ignored before its children can
+# be negated, so un-ignore the directory itself first and then re-ignore
+# per-file state that must stay local.
+.claude/*
+!.claude/settings.json
+!.claude/hooks/
+!.claude/hooks/**
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
+.claude/projects/
+.claude/history/
+logs-*

@@ -1,0 +1,34 @@
+-- 026_book_cover_generation.sql
+-- Additive cache-bust counter on `books`. The frontend cover URL
+-- (web/src/lib/cover-url.ts::coverBustValue) appends this column to
+-- the `?v=` query param so any apply path can force the browser to
+-- re-fetch the cover even when no other persisted column changed —
+-- specifically the no-op enrichment apply case where the merged
+-- result equals the existing row, but the operator (or the backend)
+-- still wants the cover image to refresh.
+--
+-- Before this column the bust value was `book.updated_at` alone.
+-- That worked when the merged result actually mutated a field
+-- (`books.updated_at` advances inside BookRepository.Update) but
+-- silently failed when ApplyMergedToBook short-circuited on no-op,
+-- leaving stale covers cached for up to an hour by the browser
+-- (cover endpoint returns `Cache-Control: private, max-age=3600`).
+--
+-- The bump is owned by the enrichment apply path
+-- (internal/services/enrichment_apply.go::ApplyMergedToBook), which
+-- ALWAYS issues `cover_generation = cover_generation + 1` inside
+-- the same transaction as the row update — even when `changed ==
+-- false`. The increment is per-book, monotonic, and unbounded
+-- (INTEGER in SQLite is 64-bit so realistic bump counts never
+-- overflow).
+--
+-- Default 0 keeps pre-migration rows valid: existing rows scan as
+-- generation 0, new rows start at 0, and the first apply moves
+-- them to 1. Frontend reader treats `coverGeneration === undefined`
+-- as 0 for backward-compat with pre-upgrade clients.
+--
+-- STRICT note: `books` is a STRICT table; INTEGER NOT NULL DEFAULT 0
+-- satisfies the strict-typing constraint without needing an
+-- explicit CHECK.
+
+ALTER TABLE books ADD COLUMN cover_generation INTEGER NOT NULL DEFAULT 0;

@@ -1,0 +1,215 @@
+/* Lit Ledger — design tokens
+ * Warm library palette by default. Themes: warm (default), paper, dusk.
+ */
+
+@import url('https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,300..700;1,6..72,400..600&family=Plus+Jakarta+Sans:wght@300..800&family=JetBrains+Mono:wght@400;500&display=swap');
+
+:root {
+  /* ── type ── */
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-serif: "Newsreader", "Iowan Old Style", Georgia, serif;
+  --font-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+
+  /* ── spacing (4px base) ── */
+  --s-1: 2px;
+  --s-2: 4px;
+  --s-3: 6px;
+  --s-4: 8px;
+  --s-5: 12px;
+  --s-6: 16px;
+  --s-7: 20px;
+  --s-8: 24px;
+  --s-9: 32px;
+  --s-10: 40px;
+  --s-11: 48px;
+  --s-12: 64px;
+
+  /* ── radii ── */
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 14px;
+  --r-xl: 20px;
+  --r-pill: 999px;
+
+  /* ── shadows (warm) ── */
+  --shadow-1: 0 1px 2px rgba(74, 48, 24, 0.05), 0 1px 1px rgba(74, 48, 24, 0.04);
+  --shadow-2: 0 4px 16px rgba(74, 48, 24, 0.07), 0 1px 3px rgba(74, 48, 24, 0.05);
+  --shadow-3: 0 16px 40px rgba(74, 48, 24, 0.12), 0 4px 12px rgba(74, 48, 24, 0.08);
+
+  /* ── motion ── */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 120ms;
+  --dur-base: 180ms;
+  --dur-slow: 320ms;
+
+  /* ── density (overridden by tweak) ── */
+  --row-h: 56px;
+  --pad-card: 24px;
+  --pad-cell: 14px 16px;
+}
+
+/* ── warm theme (default, matches the existing Lit Ledger screenshot) ── */
+:root,
+[data-theme="warm"] {
+  --bg-canvas: #faf1dd;
+  --bg-sidebar: #f4e6c8;
+  --bg-card: #fbf6e8;
+  --bg-elev: #ffffff;
+  --bg-hover: rgba(154, 82, 36, 0.08);
+  --bg-selected: #9a5224;
+  --bg-tint: #f1e3c4;
+
+  --fg-1: #3b2618;
+  --fg-2: #6b4a2d;
+  --fg-3: #805936;
+  --fg-4: #b39676;
+  --fg-onaccent: #fbf6e8;
+
+  --border: #e6d4b2;
+  --border-strong: #d4be93;
+  --border-subtle: #ede0c3;
+
+  --accent: #9a5224;
+  --accent-hover: #864618;
+  --accent-pressed: #6e380f;
+  --accent-soft: #e9d4be;
+
+  --ok-500: #608554;
+  --ok-bg: #d8e3cc;
+  --warn-500: #b58517;
+  --warn-bg: #f0dca8;
+  --error-500: #b3402b;
+  --error-bg: #f0d2c6;
+  --info-500: #5c7aab;
+  --info-bg: #d4dcea;
+}
+
+/* ── paper (cleaner, near-white) ── */
+[data-theme="paper"] {
+  --bg-canvas: #f9f5ed;
+  --bg-sidebar: #f1eadb;
+  --bg-card: #ffffff;
+  --bg-elev: #ffffff;
+  --bg-hover: rgba(106, 64, 30, 0.06);
+  --bg-selected: #9a5224;
+  --bg-tint: #f1eadb;
+
+  --fg-1: #2b1f14;
+  --fg-2: #5d4631;
+  --fg-3: #7a614b;
+  --fg-4: #b5a18a;
+  --fg-onaccent: #fffaf0;
+
+  --border: #e7dcc7;
+  --border-strong: #cdbb9a;
+  --border-subtle: #efe6d3;
+
+  --accent: #9a5224;
+  --accent-hover: #864618;
+  --accent-pressed: #6e380f;
+  --accent-soft: #ecdcc7;
+
+  --ok-500: #557a48;
+  --ok-bg: #dde7d2;
+  --warn-500: #a87a13;
+  --warn-bg: #f3e0aa;
+  --error-500: #b3402b;
+  --error-bg: #f5d8ca;
+  --info-500: #4f6e9f;
+  --info-bg: #d8dfed;
+}
+
+/* ── dusk (warm dark — coffee + leather) ── */
+[data-theme="dusk"] {
+  --bg-canvas: #1f1812;
+  --bg-sidebar: #1a130d;
+  --bg-card: #261d15;
+  --bg-elev: #2e231a;
+  --bg-hover: rgba(231, 184, 132, 0.06);
+  --bg-selected: #9a5224;
+  --bg-tint: #2d2218;
+
+  --fg-1: #f3e6cf;
+  --fg-2: #c9b495;
+  --fg-3: #a89173;
+  --fg-4: #6c5a44;
+  --fg-onaccent: #fbf6e8;
+
+  --border: #3a2c1f;
+  --border-strong: #4d3a2a;
+  --border-subtle: #2b2017;
+
+  --accent: #c4742f;
+  --accent-hover: #d68440;
+  --accent-pressed: #a85e1d;
+  --accent-soft: #3a2515;
+
+  --ok-500: #8aa978;
+  --ok-bg: rgba(138, 169, 120, 0.16);
+  --warn-500: #e0b657;
+  --warn-bg: rgba(224, 182, 87, 0.16);
+  --error-500: #d8624a;
+  --error-bg: rgba(216, 98, 74, 0.16);
+  --info-500: #8aa3cf;
+  --info-bg: rgba(138, 163, 207, 0.16);
+}
+
+/* ── density variants (applied by tweak) ── */
+[data-density="compact"] {
+  --row-h: 44px;
+  --pad-card: 18px;
+  --pad-cell: 9px 14px;
+}
+[data-density="comfortable"] {
+  --row-h: 56px;
+  --pad-card: 24px;
+  --pad-cell: 14px 16px;
+}
+[data-density="spacious"] {
+  --row-h: 68px;
+  --pad-card: 32px;
+  --pad-cell: 18px 20px;
+}
+
+/* ── reset / base ── */
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--fg-1);
+  background: #efe7d4;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* ── prototype root: theme inherits inside each prototype ── */
+.ll-root {
+  background: var(--bg-canvas);
+  color: var(--fg-1);
+  font-family: var(--font-sans);
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  position: relative;
+}
+
+/* ── utility ── */
+.ll-mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.ll-serif { font-family: var(--font-serif); font-feature-settings: "ss01" on; }
+.ll-eyebrow {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--fg-3);
+  font-weight: 600;
+}
+.ll-scroll {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+.ll-scroll::-webkit-scrollbar { width: 6px; }
+.ll-scroll::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 3px; }

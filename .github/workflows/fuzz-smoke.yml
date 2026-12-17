@@ -1,0 +1,59 @@
+name: Fuzz Smoke
+
+# Weekly low-effort fuzz pass: every `func Fuzz*` under internal/ + cmd/
+# gets a short -fuzztime budget so newly added targets surface crashes
+# without anyone remembering to wire them into CI. Discovery is grep-based
+# in scripts/run-fuzz-smoke.sh — adding `func FuzzNewThing(f *testing.F)`
+# to a package is the only step required to be picked up here.
+#
+# Cadence: Sundays at 04:00 UTC + manual workflow_dispatch.
+
+on:
+  schedule:
+    - cron: "0 4 * * 0"
+  workflow_dispatch:
+
+concurrency:
+  group: fuzz-smoke-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  fuzz-smoke:
+    name: Fuzz Smoke (every Fuzz* target, 10s budget)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Diagnostics (fuzz-smoke toolchain)
+        run: |
+          echo "PATH=$PATH"
+          command -v go
+          go version
+          go env GOOS GOARCH
+
+      - name: Run fuzz smoke
+        env:
+          FUZZ_FAILURES_DIR: ${{ github.workspace }}/fuzz-failures
+        run: bash scripts/run-fuzz-smoke.sh -fuzztime=10s
+
+      - name: Upload fuzz failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-failures
+          path: fuzz-failures/
+          retention-days: 14
+          if-no-files-found: ignore

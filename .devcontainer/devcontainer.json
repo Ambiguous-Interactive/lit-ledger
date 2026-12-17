@@ -1,0 +1,218 @@
+{
+  // ============================================================================
+  // Lit Ledger — Dev Container Configuration
+  // Book/digital/physical library management system
+  // Languages: Go · Python · Shell · SQL · Markdown
+  // ============================================================================
+  "name": "lit-ledger-dev",
+  // Build from a local Dockerfile instead of using the image directly.
+  // The Dockerfile removes the broken Yarn apt repository that ships inside
+  // mcr.microsoft.com/devcontainers/go:2.3.7-1.27-bookworm and causes GPG
+  // verification failures (NO_PUBKEY 62D54FD4003F6525) during feature installs.
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+  "remoteUser": "vscode",
+  "updateRemoteUserUID": true,
+  "remoteEnv": {
+    "PATH": "/home/vscode/.local/bin:${containerEnv:PATH}",
+    "NPM_CONFIG_CACHE": "/home/vscode/.npm"
+    // NOTE: do not export NPM_CONFIG_PREFIX here. The user-owned npm prefix
+    // (/home/vscode/.local) is configured in ~/.npmrc by on-create.sh.
+    // Exporting the variable globally breaks node version managers (nvm
+    // refuses to initialize) and overrides the npm user config.
+  },
+  // --------------------------------------------------------------------------
+  // Features — languages, runtimes, and CLI tools
+  // --------------------------------------------------------------------------
+  // Python comes from the Bookworm base image. The Python Feature adds
+  // Microsoft-only Pylance metadata that VSCodium cannot install from Open VSX.
+  // Node.js is installed at a fixed /usr/local path by the Dockerfile (the
+  // nvm-based node feature is incompatible with the user-owned npm prefix
+  // configured in ~/.npmrc and leaves non-interactive shells without node).
+  "features": {
+    "ghcr.io/devcontainers/features/github-cli:1": {},
+    "ghcr.io/devcontainers/features/powershell:2": {}
+  },
+  // --------------------------------------------------------------------------
+  // Persistent volume mounts — survive container rebuilds
+  // --------------------------------------------------------------------------
+  "mounts": [
+    "source=lit-ledger-gomod,target=/home/vscode/go/pkg/mod,type=volume",
+    "source=lit-ledger-gobuild,target=/home/vscode/.cache/go-build,type=volume",
+    // Keep npm dependency trees and Vite/Vitest caches off Windows-backed
+    // workspace mounts. The 9p mount can block under metadata-heavy test
+    // startup; native Docker volumes keep Vitest and TypeScript reliable.
+    "source=lit-ledger-node-modules,target=${containerWorkspaceFolder}/node_modules,type=volume",
+    "source=lit-ledger-web-node-modules,target=${containerWorkspaceFolder}/web/node_modules,type=volume",
+    "source=lit-ledger-api-client-node-modules,target=${containerWorkspaceFolder}/packages/api-client/node_modules,type=volume",
+    "source=lit-ledger-domain-node-modules,target=${containerWorkspaceFolder}/packages/domain/node_modules,type=volume",
+    "source=lit-ledger-mobile-node-modules,target=${containerWorkspaceFolder}/apps/mobile/node_modules,type=volume"
+  ],
+  // --------------------------------------------------------------------------
+  // Lifecycle commands
+  // --------------------------------------------------------------------------
+  "onCreateCommand": "bash .devcontainer/on-create.sh",
+  "postCreateCommand": "bash .devcontainer/post-create.sh",
+  "postStartCommand": "bash .devcontainer/post-start.sh",
+  "waitFor": "postCreateCommand",
+  // --------------------------------------------------------------------------
+  // VS Code customizations
+  // --------------------------------------------------------------------------
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "golang.go",
+        "ms-python.python",
+        "charliermarsh.ruff",
+        "timonwong.shellcheck",
+        "foxundermoon.shell-format",
+        "yzhang.markdown-all-in-one",
+        "davidanson.vscode-markdownlint",
+        "mtxr.sqltools",
+        "mtxr.sqltools-driver-sqlite",
+        "redhat.vscode-yaml",
+        "tamasfe.even-better-toml",
+        "anthropic.claude-code",
+        "openai.chatgpt",
+        "github.vscode-github-actions",
+        "github.vscode-pull-request-github",
+        "eamodio.gitlens",
+        "catppuccin.catppuccin-vsc",
+        "pkief.material-icon-theme",
+        "oderwat.indent-rainbow",
+        "streetsidesoftware.code-spell-checker",
+        "ms-vscode.makefile-tools",
+        "ms-azuretools.vscode-containers"
+      ],
+      "settings": {
+        // ---- Theme & Appearance ----
+        "workbench.colorTheme": "Catppuccin Mocha",
+        "workbench.iconTheme": "material-icon-theme",
+        "editor.guides.bracketPairs": "active",
+        "editor.smoothScrolling": true,
+        "workbench.list.smoothScrolling": true,
+        "editor.cursorBlinking": "smooth",
+        "editor.cursorSmoothCaretAnimation": "on",
+        "editor.stickyScroll.enabled": true,
+        // ---- Font ----
+        "editor.fontSize": 14,
+        "editor.lineHeight": 1.5,
+        // ---- Minimap ----
+        "editor.minimap.enabled": true,
+        "editor.minimap.maxColumn": 80,
+        "editor.minimap.renderCharacters": false,
+        // ---- Editor Behavior ----
+        "editor.formatOnSave": true,
+        "editor.formatOnPaste": false,
+        "editor.tabSize": 4,
+        "editor.renderWhitespace": "boundary",
+        "editor.wordWrap": "off",
+        "files.trimTrailingWhitespace": true,
+        "files.insertFinalNewline": true,
+        "files.trimFinalNewlines": true,
+        // ---- Performance — file watcher exclusions ----
+        "files.watcherExclude": {
+          "**/vendor/**": true,
+          "**/node_modules/**": true,
+          "**/__pycache__/**": true,
+          "**/.git/objects/**": true,
+          "**/.git/subtree-cache/**": true,
+          "**/data/**/*.db": true,
+          "**/data/**/*.sqlite": true,
+          "**/data/**/*.sqlite3": true
+        },
+        "search.exclude": {
+          "**/vendor/**": true,
+          "**/node_modules/**": true,
+          "**/__pycache__/**": true,
+          "**/data/**/*.db": true,
+          "**/data/**/*.sqlite": true,
+          "**/data/**/*.sqlite3": true
+        },
+        // ---- Terminal ----
+        "terminal.integrated.defaultProfile.linux": "bash",
+        "terminal.integrated.fontSize": 13,
+        "terminal.integrated.scrollback": 10000,
+        "terminal.integrated.smoothScrolling": true,
+        "terminal.integrated.enablePersistentSessions": false,
+        // ---- Go ----
+        "go.useLanguageServer": true,
+        "go.lintTool": "golangci-lint",
+        "go.lintOnSave": "workspace",
+        "go.testFlags": ["-v"],
+        "[go]": {
+          "editor.defaultFormatter": "golang.go",
+          "editor.formatOnSave": true,
+          "editor.codeActionsOnSave": {
+            "source.organizeImports": "explicit"
+          },
+          "editor.tabSize": 4,
+          "editor.insertSpaces": false
+        },
+        // ---- Python ----
+        "python.analysis.typeCheckingMode": "basic",
+        "python.analysis.autoImportCompletions": true,
+        "[python]": {
+          "editor.defaultFormatter": "charliermarsh.ruff",
+          "editor.formatOnSave": true,
+          "editor.tabSize": 4,
+          "editor.insertSpaces": true
+        },
+        // ---- Markdown ----
+        "[markdown]": {
+          "editor.wordWrap": "on",
+          "editor.quickSuggestions": {
+            "other": true,
+            "comments": false,
+            "strings": false
+          },
+          "editor.tabSize": 2,
+          "files.trimTrailingWhitespace": false
+        },
+        // ---- Shell ----
+        "[shellscript]": {
+          "editor.defaultFormatter": "foxundermoon.shell-format",
+          "editor.formatOnSave": true,
+          "editor.tabSize": 2
+        },
+        // ---- YAML ----
+        "[yaml]": {
+          "editor.defaultFormatter": "redhat.vscode-yaml",
+          "editor.tabSize": 2,
+          "editor.insertSpaces": true
+        },
+        // ---- SQL ----
+        "[sql]": {
+          "editor.tabSize": 2,
+          "editor.insertSpaces": true
+        },
+        // ---- Spell Checker ----
+        "cSpell.words": [
+          "devcontainer",
+          "golangci",
+          "gopls",
+          "goimports",
+          "shfmt",
+          "staticcheck",
+          "pylance",
+          "ruff",
+          "mypy",
+          "pytest",
+          "sqlite",
+          "sqltools",
+          "isbn",
+          "barcode",
+          "catalog",
+          "bookshelf",
+          "patron",
+          "metadata",
+          "borrower",
+          "overdue",
+          "dewey",
+          "catppuccin"
+        ]
+      }
+    }
+  }
+}

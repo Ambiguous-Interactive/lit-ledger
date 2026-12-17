@@ -1,0 +1,305 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# =============================================================================
+# Fast pre-commit hook for lit-ledger
+# Runs only fast staged guards and prints explicit guidance for full gates.
+# Full safety gates live in npm run preflight:all-early, make agent-workflow-checks,
+# make dev-reliability, backend lint/test, and CI.
+# =============================================================================
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+readonly REPO_ROOT
+
+# shellcheck source=scripts/hook-change-categories.sh
+source "$REPO_ROOT/scripts/hook-change-categories.sh"
+
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+NC='\033[0m'
+
+# Honor NO_COLOR (per https://no-color.org): suppress ANSI when set non-empty.
+if [[ -n "${NO_COLOR:-}" ]]; then
+    RED=''
+    GREEN=''
+    YELLOW=''
+    BLUE=''
+    NC=''
+fi
+
+# ASCII markers chosen to avoid Windows console UTF-8 mojibake. Modern
+# terminals render ANSI color even when the locale is not UTF-8, but the
+# CP1252 decode of multibyte UTF-8 glyphs reliably corrupts the line, so
+# the markers themselves stay 7-bit ASCII.
+step_pass() { echo -e "${GREEN}[OK]${NC} $1"; }
+step_fail() { echo -e "${RED}[FAIL]${NC} $1"; }
+step_info() { echo -e "${BLUE}-->${NC} $1"; }
+step_warn() { echo -e "${YELLOW}[!]${NC} $1"; }
+
+exit_code=0
+staged_files=()
+staged_existing_files=()
+hook_worktree_targets=()
+
+while IFS= read -r -d '' file; do
+    staged_files+=("$file")
+done < <(git -C "$REPO_ROOT" diff --cached --name-only -z --diff-filter=ACMRD)
+
+if [[ ${#staged_files[@]} -eq 0 ]]; then
+    step_info "No staged files, skipping pre-commit checks"
+    exit 0
+fi
+
+echo "============================================================"
+echo "Pre-commit hook: ${#staged_files[@]} file(s) staged"
+echo "============================================================"
+
+for f in "${staged_files[@]}"; do
+    if [[ -f "$REPO_ROOT/$f" ]]; then
+        staged_existing_files+=("$f")
+    fi
+done
+
+append_hook_worktree_target() {
+    hook_append_unique hook_worktree_targets "$1"
+}
+
+assert_no_partial_hook_targets() {
+    local f
+    for f in "${hook_worktree_targets[@]+"${hook_worktree_targets[@]}"}"; do
+        if ! git -C "$REPO_ROOT" diff --quiet -- ":(literal)$f"; then
+            step_fail "Hook target has unstaged changes: $f"
+            echo ""
+            echo "Fully stage this file before retrying."
+            echo "The hook will not lint, guard, or rewrite a partially staged file."
+            return 1
+        fi
+    done
+    return 0
+}
+
+run_shell_syntax_check() {
+    local f
+    local failed=0
+
+    for f in "${shell_files[@]+"${shell_files[@]}"}"; do
+        if ! bash -n -- "$REPO_ROOT/$f"; then
+            failed=1
+        fi
+    done
+
+    return "$failed"
+}
+
+run_staged_skill_size_check() {
+    local max_lines=300
+    local violations=0
+    local f blob_sha line_count
+
+    for f in "${skill_files[@]+"${skill_files[@]}"}"; do
+        blob_sha="$(git -C "$REPO_ROOT" ls-files --stage -- ":(literal)$f" | awk 'NR == 1 {print $2}')"
+        if [[ -z "$blob_sha" ]]; then
+            continue
+        fi
+
+        if ! line_count="$(git -C "$REPO_ROOT" cat-file blob "$blob_sha" | awk 'END {print NR + 0}')"; then
+            echo "Unable to count staged lines for $f" >&2
+            return 1
+        fi
+
+        echo "[skill-size] $f: $line_count lines"
+        if (( line_count > max_lines )); then
+            echo "ERROR: $f has $line_count lines; maximum is $max_lines" >&2
+            violations=1
+        fi
+    done
+
+    return "$violations"
+}
+
+dev_reliability_changed=false
+llm_files_staged=false
+workflow_files_staged=false
+classify_hook_files dev_reliability_changed llm_files_staged workflow_files_staged "${staged_files[@]}"
+: "$dev_reliability_changed" "$llm_files_staged"
+
+# The Postgres contract-step run body in ci.yml is a generated mirror of the
+# internal/db test set. Compute the trigger here so the hook can print explicit
+# full-gate guidance without running generator/compiler work.
+postgres_contract_step_active=false
+if hook_should_run_postgres_contract_step "${staged_files[@]}"; then
+    postgres_contract_step_active=true
+fi
+
+go_paths_staged=false
+frontend_files_staged=false
+prettier_files=()
+shell_files=()
+skill_files=()
+
+for f in "${staged_files[@]}"; do
+    if hook_is_any_go_path "$f"; then
+        go_paths_staged=true
+    fi
+    if hook_is_frontend_source_path "$f"; then
+        frontend_files_staged=true
+    fi
+    case "$f" in
+        .llm/skills/*|.llm/skills-index.md|.llm/context.md)
+            skill_files+=("$f")
+            ;;
+    esac
+done
+
+for f in "${staged_existing_files[@]}"; do
+    if hook_is_prettier_path "$f"; then
+        prettier_files+=("$f")
+    fi
+    if hook_is_shell_path "$f"; then
+        shell_files+=("$f")
+        append_hook_worktree_target "$f"
+    fi
+done
+
+if ! assert_no_partial_hook_targets; then
+    exit 1
+fi
+
+# -------------------------------------------------------------------------
+# Step 0: Staged executable-bit guard
+# -------------------------------------------------------------------------
+step_info "Step 0: Staged shebang executable-bit guard"
+if (cd "$REPO_ROOT" && bash scripts/exec-bit-contracts.test.sh --staged --fix 2>&1); then
+    step_pass "Step 0: Staged shebang executable-bit guard passed"
+else
+    step_fail "Step 0: Staged shebang executable-bit guard failed"
+    exit 1
+fi
+
+# -------------------------------------------------------------------------
+# Step 1: Go formatting
+# -------------------------------------------------------------------------
+if [[ "$go_paths_staged" == true ]]; then
+    step_info "Step 1: Go formatting deferred to preflight"
+    step_warn "Run 'gofmt'/'goimports' or 'npm run preflight:all-early' before handoff"
+else
+    step_info "Step 1: No staged Go files to format"
+fi
+
+# -------------------------------------------------------------------------
+# Step 2: Go compiler gates
+# -------------------------------------------------------------------------
+if [[ "$go_paths_staged" == true ]]; then
+    step_info "Step 2: Go compiler checks are deferred to full gates"
+    step_warn "Run 'npm run check:agent-workflow' for backend lint/test before handoff"
+else
+    step_info "Step 2: No staged Go files for compiler-gate guidance"
+fi
+
+# -------------------------------------------------------------------------
+# Step 3: Changed-path source guardrails
+# -------------------------------------------------------------------------
+step_info "Step 3: Source guardrails deferred to preflight"
+step_warn "Run 'npm run preflight:agent-workflow' or 'npm run check:agent-workflow' before handoff"
+
+# -------------------------------------------------------------------------
+# Step 4: go.mod directive validation
+# -------------------------------------------------------------------------
+step_info "Step 4: go.mod directive validation deferred to full gates"
+
+# -------------------------------------------------------------------------
+# Step 4b: Postgres contract-step mirror guidance
+# -------------------------------------------------------------------------
+if [[ "$postgres_contract_step_active" == true ]]; then
+    step_info "Step 4b: Postgres contract step mirror check deferred to full gates"
+    step_warn "Run 'make lint-postgres-contract-step-mirror' or 'npm run check:agent-workflow' before handoff"
+else
+    step_info "Step 4b: Postgres contract step mirror guidance not triggered"
+fi
+
+# -------------------------------------------------------------------------
+# Step 4c: Workflow linting gate
+# -------------------------------------------------------------------------
+if $workflow_files_staged; then
+    step_info "Step 4c: Workflow YAML and GitHub Actions lint deferred to preflight"
+    step_warn "Run 'npm run preflight:workflow-lint' or 'npm run preflight:all-early' before handoff"
+else
+    step_info "Step 4c: Workflow lint not triggered"
+fi
+
+# -------------------------------------------------------------------------
+# Step 5: Prettier formatting
+# -------------------------------------------------------------------------
+if [[ ${#prettier_files[@]} -gt 0 ]]; then
+    step_info "Step 5: Prettier formatting deferred to preflight"
+    step_warn "Run 'npx prettier --write -- <files>' or 'npm run preflight:all-early' before handoff"
+else
+    step_info "Step 5: No Prettier-eligible files staged"
+fi
+
+# -------------------------------------------------------------------------
+# Step 6: Shell script linting
+# -------------------------------------------------------------------------
+if [[ ${#shell_files[@]} -gt 0 ]]; then
+    step_info "Step 6: Fast shell syntax check for staged shell scripts/hooks..."
+    if run_shell_syntax_check 2>&1; then
+        step_pass "shell syntax check passed"
+        step_warn "Run 'npm run preflight:shell-lint' or 'npm run preflight:all-early' before handoff"
+    else
+        step_fail "shell syntax check found issues"
+        exit_code=1
+    fi
+else
+    step_info "Step 6: No shell scripts or hooks staged"
+fi
+
+# -------------------------------------------------------------------------
+# Step 7: Frontend compiler/type-aware linting
+# -------------------------------------------------------------------------
+if [[ "$frontend_files_staged" == true ]]; then
+    step_info "Step 7: Frontend ESLint/type-aware checks are deferred to full gates"
+    step_warn "Run 'npm run lint --workspace web' or 'npm run check:agent-workflow' before handoff"
+else
+    step_info "Step 7: No frontend TS/TSX files staged"
+fi
+
+# -------------------------------------------------------------------------
+# Step 8: LLM instructions validation
+# -------------------------------------------------------------------------
+if $llm_files_staged; then
+    step_info "Step 8: LLM instruction lint deferred to full gates"
+    step_warn "Run the explicit LLM lint gate or 'npm run check:agent-workflow' before handoff"
+else
+    step_info "Step 8: No .llm files staged"
+fi
+
+# -------------------------------------------------------------------------
+# Step 9: LLM instruction file size enforcement
+# -------------------------------------------------------------------------
+if [[ ${#skill_files[@]} -gt 0 ]]; then
+    step_info "Step 9: Fast staged skill/context file size check"
+    if run_staged_skill_size_check; then
+        step_pass "Step 9: Fast staged skill/context file size check passed"
+    else
+        step_fail "Step 9: Fast staged skill/context file size check failed"
+        exit_code=1
+    fi
+else
+    step_info "Step 9: No skill/context files staged"
+fi
+
+# -------------------------------------------------------------------------
+# Summary
+# -------------------------------------------------------------------------
+echo ""
+echo "============================================================"
+if [[ $exit_code -eq 0 ]]; then
+    step_pass "All pre-commit checks passed!"
+else
+    step_fail "Some pre-commit checks failed -- commit blocked"
+fi
+echo "============================================================"
+
+exit "$exit_code"
