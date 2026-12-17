@@ -2,11 +2,12 @@
 // PLAN.md checkbox-consistency linter. See HELP below for full docs.
 // Style mirrors scripts/check-permission-matrix.mjs.
 import { appendFile, readFile, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { cliArgs } from "./lib/cli-argv.mjs";
 import { isMainModule } from "./lib/esm-entrypoint.mjs";
+import { exportNotApplicableMessage, isPublicExportRun } from "./lib/public-export-context.mjs";
 
 const HELP = `Usage: check-plan-checkbox-consistency.mjs [--strict] [--report=PATH] [--file=PATH]
 
@@ -170,6 +171,46 @@ async function main(argv = cliArgs()) {
     raw = await readFile(targetPath, "utf8");
   } catch (err) {
     const code = err && err.code ? err.code : "EIO";
+    if (
+      code === "ENOENT" &&
+      isPublicExportRun() &&
+      targetPath === resolve(repoRoot, "PLAN.md")
+    ) {
+      // The public export tree excludes the guarded file (O6a, #373); a
+      // missing repo-root PLAN.md there is the expected shape, not a
+      // broken input. The exemption covers that canonical target only:
+      // a missing custom --file input stays an error even when its
+      // basename is PLAN.md.
+      process.stderr.write(
+        `${exportNotApplicableMessage(basename(targetPath))}\n`,
+      );
+      if (args.report) {
+        // The CLI promises a report for every successful run, including
+        // this one; a consumer must not read a stale file from an
+        // earlier run. Writing failure keeps the exit 2.
+        try {
+          await writeReport(
+            args.report,
+            relPath,
+            [],
+            {
+              A: 0,
+              B: 0,
+              C: 0,
+              D: 0,
+            },
+            args.strict,
+          );
+        } catch (err) {
+          const reportCode = err && err.code ? err.code : "EIO";
+          process.stderr.write(
+            `error: cannot write report file '${args.report}': ${reportCode}\n`,
+          );
+          process.exit(2);
+        }
+      }
+      process.exit(0);
+    }
     process.stderr.write(
       `error: cannot read input file '${targetPath}': ${code}\n`,
     );

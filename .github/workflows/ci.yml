@@ -979,14 +979,36 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      # O7 (#376): in the public repo the tracked .public-export.json marks
+      # this checkout AS the export tree — there is no source left to
+      # export, so the reconstruction skips instead of failing on the
+      # manifest's intentionally absent entries. The decision lives in
+      # scripts/ci-select-export-context.sh: export context needs the
+      # repository's root commit to BE the fresh export commit, which a
+      # pull request cannot forge by adding the file.
+      - name: Select public-export context when the provenance file is present
+        run: bash scripts/ci-select-export-context.sh
 
       - name: Export the public tree
+        if: ${{ env.LIT_LEDGER_PUBLIC_EXPORT != '1' }}
         run: scripts/export-public-tree.sh "$RUNNER_TEMP/export"
 
+      # The Docker image build is this repository's PR-time Docker gate,
+      # so it runs in both contexts: a source checkout builds the fresh
+      # export, and an export-tree checkout already IS the verified
+      # export, so it builds from the workspace itself.
       - name: Build the export's Docker image
-        run: scripts/build-export-docker-image.sh "$RUNNER_TEMP/export"
+        run: |
+          if [[ "${LIT_LEDGER_PUBLIC_EXPORT:-}" == "1" ]]; then
+            scripts/build-export-docker-image.sh "$GITHUB_WORKSPACE"
+          else
+            scripts/build-export-docker-image.sh "$RUNNER_TEMP/export"
+          fi
 
       - name: Record export provenance
+        if: ${{ env.LIT_LEDGER_PUBLIC_EXPORT != '1' }}
         run: |
           {
             echo '## Public export provenance'
