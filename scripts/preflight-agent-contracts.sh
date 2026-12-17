@@ -31,12 +31,14 @@ readonly DEP_IMAGE_TAGS_MIRROR_SCRIPT="$REPO_ROOT/scripts/lint-dep-image-tags-mi
 readonly RULESET_CONTRACT_SCRIPT="$REPO_ROOT/scripts/ruleset-contracts.test.sh"
 readonly RULESET_STATUS_CHECKS_TEST_SCRIPT="$REPO_ROOT/scripts/ruleset-status-checks.test.sh"
 readonly APPLY_RULESETS_TEST_SCRIPT="$REPO_ROOT/scripts/apply-rulesets.test.sh"
+readonly PUBLISH_PUBLIC_REPO_TEST_SCRIPT="$REPO_ROOT/scripts/cutover/publish-public-repo.test.sh"
 readonly EDITOR_SAFETY_CONTRACT_SCRIPT="$REPO_ROOT/scripts/editor-safety-contracts.test.sh"
 readonly EXEC_BIT_CONTRACT_SCRIPT="$REPO_ROOT/scripts/exec-bit-contracts.test.sh"
 readonly EXEC_BIT_BEHAVIOR_SCRIPT="$REPO_ROOT/scripts/exec-bit-contracts-unit.test.sh"
 readonly PUBLIC_EXPORT_CONTRACT_SCRIPT="$REPO_ROOT/scripts/public-export-contracts.test.sh"
 readonly PUBLIC_EXPORT_BEHAVIOR_SCRIPT="$REPO_ROOT/scripts/public-export-contracts-unit.test.sh"
 readonly PUBLIC_EXPORT_TREE_BEHAVIOR_SCRIPT="$REPO_ROOT/scripts/export-public-tree.test.sh"
+readonly CI_SELECT_EXPORT_CONTEXT_TEST_SCRIPT="$REPO_ROOT/scripts/ci-select-export-context.test.sh"
 
 append_unique_path() {
     local candidate="$1"
@@ -546,6 +548,9 @@ is_ruleset_contract_path() {
         scripts/apply-rulesets.sh|scripts/apply-rulesets.test.sh)
             return 0
             ;;
+        scripts/cutover/*)
+            return 0
+            ;;
         scripts/ruleset-contracts.test.sh|scripts/ruleset-status-checks.test.sh|scripts/check-live-required-check.mjs|scripts/check-live-required-check.test.mjs)
             return 0
             ;;
@@ -597,6 +602,11 @@ is_public_export_contract_path() {
         # The export builder and its behavior fixtures share the manifest
         # contract's path set: a change to either re-runs the export gates.
         scripts/export-public-tree.sh|scripts/export-public-tree.test.sh)
+            return 0
+            ;;
+        # The CI context selector decides when the export-only guardrail
+        # exceptions apply, so a change to it or its test re-runs them.
+        scripts/ci-select-export-context.sh|scripts/ci-select-export-context.test.sh)
             return 0
             ;;
         # Ignore rules and git attributes change what the index tracks and
@@ -947,12 +957,14 @@ main() {
     run_contract_if_needed "$run_ruleset_contracts" "$RULESET_CONTRACT_SCRIPT" "ruleset contracts"
     run_contract_if_needed "$run_ruleset_contracts" "$RULESET_STATUS_CHECKS_TEST_SCRIPT" "ruleset status-check parser tests"
     run_contract_if_needed "$run_ruleset_contracts" "$APPLY_RULESETS_TEST_SCRIPT" "apply-rulesets tests"
+    run_contract_if_needed "$run_ruleset_contracts" "$PUBLISH_PUBLIC_REPO_TEST_SCRIPT" "publish-public-repo cutover tests"
     run_contract_if_needed "$run_editor_safety_contracts" "$EDITOR_SAFETY_CONTRACT_SCRIPT" "editor safety contracts"
     run_contract_if_needed "$run_exec_bit_contracts" "$EXEC_BIT_CONTRACT_SCRIPT" "exec-bit contracts"
     run_contract_if_needed "$run_exec_bit_contracts" "$EXEC_BIT_BEHAVIOR_SCRIPT" "exec-bit contract behavior"
     run_contract_if_needed "$run_public_export_contracts" "$PUBLIC_EXPORT_CONTRACT_SCRIPT" "public-export contracts"
     run_contract_if_needed "$run_public_export_contracts" "$PUBLIC_EXPORT_BEHAVIOR_SCRIPT" "public-export contract behavior"
     run_contract_if_needed "$run_public_export_contracts" "$PUBLIC_EXPORT_TREE_BEHAVIOR_SCRIPT" "public-export tree builder behavior"
+    run_contract_if_needed "$run_public_export_contracts" "$CI_SELECT_EXPORT_CONTEXT_TEST_SCRIPT" "CI export-context selection tests"
     run_make_target_if_needed "$run_esm_entrypoint_contracts" "test-esm-entrypoint-contracts" "ESM entrypoint contracts"
     run_npm_script_if_needed "$run_mobile_unused_exports" "check:mobile-unused-exports" "mobile unused export check"
     run_npm_script_if_needed "$run_mobile_unused_exports" "test:mobile-unused-exports" "mobile unused export guard tests"

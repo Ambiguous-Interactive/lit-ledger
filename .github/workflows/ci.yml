@@ -79,6 +79,15 @@ jobs:
         with:
           fetch-depth: 0
 
+      # O7 (#376): inside the public repo (the export tree), the tracked
+      # .public-export.json marks the export context, and the changelog
+      # single-commit skip requires its signal. The decision lives in
+      # scripts/ci-select-export-context.sh: export context needs the
+      # repository's root commit to BE the fresh export commit, which a
+      # pull request cannot forge by adding the file.
+      - name: Select public-export context when the provenance file is present
+        run: bash scripts/ci-select-export-context.sh
+
       - name: Enforce changelog policy
         run: bash scripts/check-changelog.sh
 
@@ -91,6 +100,17 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # O7 (#376): inside the public repo there is no PLAN.md (the manifest
+      # excludes it), so the strict PLAN contracts need the export-context
+      # signal to treat it as not applicable. The decision lives in
+      # scripts/ci-select-export-context.sh: export context needs the
+      # repository's root commit to BE the fresh export commit, which a
+      # pull request cannot forge by adding the file.
+      - name: Select public-export context when the provenance file is present
+        run: bash scripts/ci-select-export-context.sh
 
       - name: Setup Node.js
         uses: actions/setup-node@v7.2.0
