@@ -77,6 +77,10 @@ web/dist/.gitkeep
     Empty placeholder; zero bytes cannot hold a credential.
 web/e2e/.gitkeep
     Empty placeholder; zero bytes cannot hold a credential.
+web/e2e/compose/fixtures/dune.epub
+    Hand-built one-page EPUB fixture for the Mobile E2E compose stack
+    (M3, #375); a 1,383-byte zip whose four tiny XML files carry only
+    sample text, so gitleaks reads the archive only as binary.
 web/node_modules/
     Created in the export gate suite by npm ci for the web workspace;
     never tracked content.

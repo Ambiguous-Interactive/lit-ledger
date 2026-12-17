@@ -30,7 +30,6 @@ item's whole gate passes, delete its line here in the PR that lands it, and
 the tracker shows it checked. Split an item that cannot fit one session into
 lettered items in place. `[owner]` items wait on the list below.
 
-- [ ] **M3** Mobile book detail; open in an external reader (#375).
 - [ ] **O7** Scripted zero-touch cutover to the public repo, fresh commit (#376).
 - [ ] **C1** Create and bootstrap private `lit-ledger-cloud` via the API (#377).
 - [ ] **C0** Own AWS OIDC deploy role, provisioned from signal-fish-cloud (#390).

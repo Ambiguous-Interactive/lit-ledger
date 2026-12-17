@@ -1,7 +1,13 @@
 import { ApiError, getAuthMe } from "@lit-ledger/api-client";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { createSessionApiOptions } from "./sessionApi";
+
+// Stand in for Expo's streaming fetch, the session layer's default
+// transport, so no test reaches the network.
+const expoFetch = vi.hoisted(() => vi.fn<typeof globalThis.fetch>());
+
+vi.mock("expo/fetch", () => ({ fetch: expoFetch }));
 
 const baseUrl = "https://library.example.com";
 
@@ -18,6 +24,28 @@ function recordingFetch(status: number, body: unknown) {
 }
 
 describe("createSessionApiOptions", () => {
+  it("defaults the transport to Expo's streaming fetch", async () => {
+    expoFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ data: { ok: true } }), { status: 200 }),
+    );
+    const expired: string[] = [];
+
+    await getAuthMe(
+      createSessionApiOptions({
+        baseUrl,
+        token: "token-a",
+        onUnauthorized: (token) => expired.push(token),
+      }),
+    );
+
+    expect(expoFetch).toHaveBeenCalledTimes(1);
+    expect(String(expoFetch.mock.calls[0][0])).toBe(`${baseUrl}/api/auth/me`);
+    expect(
+      new Headers(expoFetch.mock.calls[0][1]?.headers).get("Authorization"),
+    ).toBe("Bearer token-a");
+    expect(expired).toEqual([]);
+  });
+
   it("sends the session's bearer token to the session's server", async () => {
     const { fetch, requests } = recordingFetch(200, { data: { ok: true } });
     const expired: string[] = [];

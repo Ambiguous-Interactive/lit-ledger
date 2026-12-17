@@ -14,7 +14,11 @@
     "android": {
       "package": "io.litledger.app"
     },
-    "plugins": ["expo-router", "./plugins/withLoopbackCleartext"],
+    "plugins": [
+      "expo-router",
+      "./plugins/withLoopbackCleartext",
+      "expo-sharing"
+    ],
     "experiments": {
       "typedRoutes": true
     }

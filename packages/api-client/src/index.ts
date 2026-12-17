@@ -4,6 +4,7 @@
 import type {
   AuthMeResponse,
   AuthStatusResponse,
+  BookDetailResponse,
   BootstrapAdminRequest,
   BootstrapAdminResponse,
   CalibreCopyRepairResponse,
@@ -94,6 +95,7 @@ export const apiPaths = [
   "/api/book-epub-asset-download",
   "/api/book-epub-assets",
   "/api/books",
+  "/api/books/{id}",
   "/api/calibre/copy-repair",
   "/api/collection-books",
   "/api/collections",
@@ -361,6 +363,17 @@ export function listBooks(
       limit: query.limit,
       offset: query.offset,
     }),
+    options,
+  );
+}
+
+export function getBook(
+  id: number,
+  options: ApiClientOptions = {},
+): Promise<BookDetailResponse> {
+  return requestJson<BookDetailResponse>(
+    "GET",
+    withPath("/api/books/{id}", { id: id }),
     options,
   );
 }
@@ -848,7 +861,7 @@ function apiUrl(baseUrl: string | undefined, path: string): string {
 }
 
 function withQuery(
-  path: ApiPath,
+  path: string,
   query: Record<string, string | number | undefined>,
 ): string {
   const params = new URLSearchParams();
@@ -859,6 +872,19 @@ function withQuery(
   }
   const encoded = params.toString();
   return encoded === "" ? path : `${path}?${encoded}`;
+}
+
+function withPath(
+  path: ApiPath,
+  values: Record<string, string | number>,
+): string {
+  return path.replace(/{([^}/]+)}/g, (_segment: string, name: string) => {
+    const value = values[name];
+    if (value === undefined) {
+      throw new Error(`Missing value for path parameter {${name}} in ${path}`);
+    }
+    return encodeURIComponent(String(value));
+  });
 }
 
 interface HeaderForEachLike {

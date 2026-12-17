@@ -1,4 +1,5 @@
 import { ApiError } from "@lit-ledger/api-client";
+import { useRouter } from "expo-router";
 import { useQueryClient } from "@tanstack/react-query";
 import * as React from "react";
 import {
@@ -27,6 +28,7 @@ import { useBooks, useBookSearch, useLibraries } from "./catalogApi";
 export default function CatalogScreen(): React.JSX.Element {
   const theme = useTheme();
   const styles = React.useMemo(() => createStyles(theme), [theme]);
+  const router = useRouter();
   const { logout } = useMobileAuth();
   const { data: principal } = useCurrentPrincipal();
 
@@ -84,6 +86,13 @@ export default function CatalogScreen(): React.JSX.Element {
   const onClearSearch = () => {
     setSearchText("");
     setSubmittedSearch("");
+  };
+
+  const openBook = (bookId: number) => {
+    router.push({
+      pathname: "/book/[id]",
+      params: { id: String(bookId) },
+    });
   };
 
   const bookRows = catalog.data
@@ -289,9 +298,15 @@ export default function CatalogScreen(): React.JSX.Element {
       {bookRows.length > 0 ? (
         <View>
           {bookRows.map((book) => (
-            <View
+            <Pressable
               key={book.id}
-              style={styles.bookRow}
+              accessibilityRole="button"
+              accessibilityLabel={`Open ${book.title}`}
+              onPress={() => openBook(book.id)}
+              style={({ pressed }) => [
+                styles.bookRow,
+                pressed ? styles.pressedButton : null,
+              ]}
               testID={`book-${String(book.id)}`}
             >
               <View style={styles.bookCover}>
@@ -311,7 +326,7 @@ export default function CatalogScreen(): React.JSX.Element {
                   {selectedLibraryId === null ? " · every library" : ""}
                 </Text>
               </View>
-            </View>
+            </Pressable>
           ))}
           {catalog.hasNextPage ? (
             <Pressable

@@ -12,6 +12,11 @@ import { ThemeProvider } from "../theme/ThemeProvider";
 import CatalogScreen from "./CatalogScreen";
 
 const secureStore = vi.hoisted(() => new Map<string, string>());
+const router = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn() }));
+
+vi.mock("expo-router", () => ({
+  useRouter: () => router,
+}));
 
 vi.mock("expo-secure-store", () => ({
   getItemAsync: async (key: string) => secureStore.get(key) ?? null,
@@ -267,6 +272,8 @@ beforeEach(() => {
   secureStore.clear();
   replies = new Map();
   requests = [];
+  router.push.mockReset();
+  router.back.mockReset();
   // The provider validates the stored session with /api/auth/me on mount.
   reply("/api/auth/me", { status: 200, body: { data: principal } });
   vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
@@ -338,6 +345,29 @@ describe("catalog screen", () => {
     );
     // Two pages cover the whole catalog, so the affordance disappears.
     expect(visibleText()).not.toContain("Load more books");
+  });
+
+  it("opens a book's detail route from its catalog row", async () => {
+    storeSession("token-a");
+    reply("/api/libraries", {
+      status: 200,
+      body: {
+        data: [library(5, "Family Shelf")],
+        meta: { total: 1, limit: 20, offset: 0 },
+      },
+    });
+    reply("/api/books", listReply([book(1, "Dune")], 1));
+
+    await renderCatalog();
+    await vi.waitFor(() => {
+      expect(visibleText()).toContain("Dune");
+    });
+
+    await press("book-1");
+    expect(router.push).toHaveBeenCalledWith({
+      pathname: "/book/[id]",
+      params: { id: "1" },
+    });
   });
 
   it("scopes the list and the search to the selected library", async () => {

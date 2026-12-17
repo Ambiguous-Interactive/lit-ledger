@@ -442,6 +442,66 @@ export interface ListBooksResponse {
   meta: ListMeta;
 }
 
+/** Resolved publisher display object on the book detail surface. */
+export interface BookPublisherSummary {
+  id: number;
+  name: string;
+}
+
+/** Resolved series display object on the book detail surface. */
+export interface BookSeriesSummary {
+  id: number;
+  name: string;
+  sortName?: string;
+  position?: number;
+}
+
+/** One Calibre-observed file-format copy of a book on the detail surface. */
+export interface BookFormatPayload {
+  id: number;
+  bookId: number;
+  format: string;
+  relativePath?: string;
+  sizeBytes?: number;
+  createdAt: string;
+}
+
+/** One cross-source edition row on the book detail surface. */
+export interface EditionPayload {
+  id: number;
+  bookId: number;
+  format: string;
+  isPhysical: boolean;
+  isbn?: string;
+  pages?: number;
+  dimensions?: string;
+  weight?: string;
+  notes?: string;
+  sourceId?: string;
+  externalId?: string;
+  createdAt?: string;
+}
+
+/**
+ * Wire shape of one book on the detail surface (`GET /api/books/{id}`).
+ * Extends the list payload with the library id, the operator-facing cover
+ * path, and the resolved publisher / series / format / edition surfaces.
+ * Mirrors the server's `bookDetailDTO`, which embeds the Book model.
+ */
+export interface BookDetailPayload extends BookPayload {
+  libraryId: number;
+  coverImagePath?: string;
+  publisher?: BookPublisherSummary;
+  series?: BookSeriesSummary;
+  formats?: BookFormatPayload[];
+  editions?: EditionPayload[];
+  calibreDownloadFormats?: string[];
+}
+
+export interface BookDetailResponse {
+  data: BookDetailPayload;
+}
+
 export interface ReserveUploadSessionRequest {
   fileName: string;
   sizeBytes: number;

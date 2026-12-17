@@ -5,5 +5,8 @@ import { defineConfig } from "vitest/config";
 // workspace root's React instead, so tests resolve it the way Metro does.
 export default defineConfig({
   resolve: { dedupe: ["react", "react-dom"] },
-  test: { server: { deps: { inline: ["@tanstack/react-query"] } } },
+  test: {
+    server: { deps: { inline: ["@tanstack/react-query"] } },
+    setupFiles: ["./vitest.setup.ts"],
+  },
 });

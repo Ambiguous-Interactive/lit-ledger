@@ -1901,6 +1901,44 @@ paths:
           description: The named library has no active membership for the caller.
         "500":
           description: Internal server error while listing books.
+  /api/books/{id}:
+    get:
+      operationId: getBook
+      summary: Fetch one visible book with its detail surfaces.
+      description: >
+        Instance admins can fetch every book. Other authenticated principals
+        can fetch only books whose library grants them an active membership.
+        The detail payload carries the resolved publisher and series display
+        objects, the Calibre-observed format set, and the cross-source
+        edition list, and reports hasCover so clients can render the cover
+        placeholder without round-tripping the cover endpoint. Filesystem
+        cover paths are operator-facing fields consumed by the admin edit
+        flow; clients that only render covers use hasCover and the cover
+        endpoint instead.
+      tags:
+        - books
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: The visible book's detail payload.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BookDetailResponse"
+        "400":
+          description: Invalid book ID.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The book was not found or is outside the caller's scope.
+        "500":
+          description: Internal server error while fetching the book.
   /api/search:
     get:
       operationId: searchBooks
@@ -3147,6 +3185,193 @@ components:
             $ref: "#/components/schemas/BookPayload"
         meta:
           $ref: "#/components/schemas/ListMeta"
+    BookDetailPayload:
+      type: object
+      additionalProperties: false
+      description: >
+        The GET /api/books/{id} payload. It carries every list-payload field
+        plus the library id, the operator-facing cover path, and the resolved
+        publisher / series / format / edition surfaces, mirroring the
+        server's bookDetailDTO, which embeds the Book model. Flattened rather
+        than allOf-extended because BookPayload is closed.
+      required:
+        - id
+        - libraryId
+        - title
+        - source
+        - mediaType
+        - createdAt
+        - updatedAt
+        - hasCover
+        - coverGeneration
+      properties:
+        id:
+          type: integer
+          format: int64
+        libraryId:
+          type: integer
+          format: int64
+        title:
+          type: string
+        subtitle:
+          type: string
+        description:
+          type: string
+        pageCount:
+          type: integer
+        language:
+          type: string
+        publicationDate:
+          type: string
+        summary:
+          type: string
+        rating:
+          type: number
+        coverImagePath:
+          type: string
+        coverImageUrl:
+          type: string
+        publisherId:
+          type: integer
+          format: int64
+        seriesId:
+          type: integer
+          format: int64
+        seriesPosition:
+          type: number
+        source:
+          type: string
+        mediaType:
+          type: string
+          enum:
+            - unknown
+            - digital
+            - physical
+            - both
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        hasCover:
+          type: boolean
+        coverGeneration:
+          type: integer
+          format: int64
+        publisher:
+          $ref: "#/components/schemas/BookPublisherSummary"
+        series:
+          $ref: "#/components/schemas/BookSeriesSummary"
+        formats:
+          type: array
+          items:
+            $ref: "#/components/schemas/BookFormatPayload"
+        editions:
+          type: array
+          items:
+            $ref: "#/components/schemas/EditionPayload"
+        calibreDownloadFormats:
+          type: array
+          items:
+            type: string
+    BookDetailResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/BookDetailPayload"
+    BookPublisherSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+    BookSeriesSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        sortName:
+          type: string
+        position:
+          type: number
+    BookFormatPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - bookId
+        - format
+        - createdAt
+      properties:
+        id:
+          type: integer
+          format: int64
+        bookId:
+          type: integer
+          format: int64
+        format:
+          type: string
+        relativePath:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+        createdAt:
+          type: string
+          format: date-time
+    EditionPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - bookId
+        - format
+        - isPhysical
+      properties:
+        id:
+          type: integer
+          format: int64
+        bookId:
+          type: integer
+          format: int64
+        format:
+          type: string
+        isPhysical:
+          type: boolean
+        isbn:
+          type: string
+        pages:
+          type: integer
+        dimensions:
+          type: string
+        weight:
+          type: string
+        notes:
+          type: string
+        sourceId:
+          type: string
+        externalId:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
     CreateLibraryRequest:
       type: object
       additionalProperties: false

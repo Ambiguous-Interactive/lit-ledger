@@ -1,0 +1,17 @@
+# Test-only clamd stand-in for the end-to-end stack in
+# docker/docker-compose.oidc-test.yml. It answers every malware scan with a
+# clean verdict, so never deploy it. The builder tracks go.mod's toolchain
+# like docker/Dockerfile; the pin is checked by scripts/go-mod-version.test.sh.
+FROM golang:1.27.5-alpine AS builder
+
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY cmd/clamd-clean/ ./cmd/clamd-clean/
+ENV CGO_ENABLED=0
+RUN go build -trimpath -ldflags="-s -w" -o /out/clamd-clean ./cmd/clamd-clean
+
+FROM scratch
+COPY --from=builder /out/clamd-clean /clamd-clean
+# Runs as root so it can open the shared volume's socket directory to the
+# server's unprivileged user; see cmd/clamd-clean/main.go.
+ENTRYPOINT ["/clamd-clean"]

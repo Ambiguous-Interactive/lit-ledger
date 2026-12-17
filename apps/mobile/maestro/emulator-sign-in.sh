@@ -69,5 +69,8 @@ started=$(date +%s)
   maestro test --format junit --output "$out/maestro-report-catalog.xml" \
     --test-output-dir "$out/maestro" --debug-output "$out/maestro-debug" \
     "$maestro_dir/catalog.yaml"
+  maestro test --format junit --output "$out/maestro-report-book-detail.xml" \
+    --test-output-dir "$out/maestro" --debug-output "$out/maestro-debug" \
+    "$maestro_dir/book-detail.yaml"
 )
 summary "Maestro sign-in and catalog flows: $(($(date +%s) - started))s"

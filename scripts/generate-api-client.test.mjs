@@ -5,9 +5,11 @@ import assert from "node:assert/strict";
 import {
   VOID_RESPONSE_TYPE,
   normalizeLineEndings,
+  operationPathParameters,
   operationQueryParameters,
   operationRows,
   operationResponseType,
+  requestPathSource,
   successResponseStatus,
 } from "./generate-api-client.mjs";
 
@@ -238,8 +240,112 @@ test("operationRows rejects path-level parameters with operation-level diagnosti
           },
         },
       }),
-    /only supports operation-level header and query parameters/,
+    /only supports operation-level header, query and path parameters/,
   );
+});
+
+test("operationPathParameters maps required integer and string path params", () => {
+  assert.deepEqual(
+    operationPathParameters("/api/books/{id}/formats/{format}", "get", {
+      parameters: [
+        {
+          name: "id",
+          in: "path",
+          required: true,
+          schema: { type: "integer" },
+        },
+        {
+          name: "format",
+          in: "path",
+          required: true,
+          schema: { type: "string" },
+        },
+      ],
+    }),
+    [
+      { name: "id", variableName: "id", tsType: "number" },
+      { name: "format", variableName: "format", tsType: "string" },
+    ],
+  );
+});
+
+test("operationPathParameters rejects optional, mistyped and orphaned path params", () => {
+  const optional = {
+    paths: ["/api/books/{id}"],
+    parameters: [
+      { name: "id", in: "path", required: false, schema: { type: "integer" } },
+    ],
+  };
+  assert.throws(
+    () =>
+      operationPathParameters(optional.paths[0], "get", {
+        parameters: optional.parameters,
+      }),
+    /path parameters are always required/,
+  );
+  assert.throws(
+    () =>
+      operationPathParameters("/api/books/{id}", "get", {
+        parameters: [
+          {
+            name: "id",
+            in: "path",
+            required: true,
+            schema: { type: "boolean" },
+          },
+        ],
+      }),
+    /only supports integer and string query parameters/,
+  );
+  assert.throws(
+    () =>
+      operationPathParameters("/api/books/{bookId}", "get", {
+        parameters: [
+          {
+            name: "id",
+            in: "path",
+            required: true,
+            schema: { type: "integer" },
+          },
+        ],
+      }),
+    /path template does not contain/,
+  );
+});
+
+test("operationRows supports an operation-level path parameter end to end", () => {
+  const rows = operationRows({
+    paths: {
+      "/api/books/{id}": {
+        get: {
+          operationId: "getBook",
+          parameters: [
+            {
+              name: "id",
+              in: "path",
+              required: true,
+              schema: { type: "integer" },
+            },
+          ],
+          responses: {
+            200: jsonResponse("#/components/schemas/BookDetailResponse"),
+          },
+        },
+      },
+    },
+  });
+  assert.deepEqual(rows, [
+    {
+      method: "GET",
+      functionName: "getBook",
+      path: "/api/books/{id}",
+      pathParameters: [{ name: "id", variableName: "id", tsType: "number" }],
+      headerParameters: [],
+      queryParameters: [],
+      requestType: undefined,
+      responseType: "BookDetailResponse",
+    },
+  ]);
 });
 
 // normalizeLineEndings is the autocrlf-immunity helper that the --check
@@ -306,5 +412,20 @@ test("normalizeLineEndings: lone CR (classic Mac line endings) collapses to LF",
   assert.equal(
     normalizeLineEndings(mixedBody),
     "header\nbody1\nbody2\nfooter\n",
+  );
+});
+
+test("requestPathSource composes withPath into withQuery for path+query operations", () => {
+  // `withPath` substitutes the path parameters and returns a plain string,
+  // so the emitted `withQuery` accepts one: a required path id plus an
+  // optional query language must type-check without a literal path.
+  const source = requestPathSource({
+    path: "/api/books/{id}/translations",
+    pathParameters: [{ name: "id", variableName: "id" }],
+    queryParameters: [{ name: "language", variableName: "language" }],
+  });
+  assert.equal(
+    source,
+    'withQuery(withPath("/api/books/{id}/translations", { "id": id }), { "language": query.language })',
   );
 });

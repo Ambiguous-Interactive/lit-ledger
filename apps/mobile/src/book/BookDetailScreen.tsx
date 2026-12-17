@@ -1,0 +1,556 @@
+import { ApiError } from "@lit-ledger/api-client";
+import type { BookDetailPayload, LibraryEPUBAsset } from "@lit-ledger/domain";
+import { useRouter } from "expo-router";
+import * as React from "react";
+import {
+  ActivityIndicator,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
+
+import { useSessionApi } from "../data/MobileQueryProvider";
+import { useTheme } from "../theme/ThemeProvider";
+import type { Theme } from "../theme/tokens";
+import {
+  downloadAndShareEpub,
+  EpubDownloadError,
+  type EpubDownloadFailure,
+  type EpubDownloadProgress,
+} from "./downloadEpub";
+import { useBook, useBookEpubAssets } from "./bookApi";
+import { openEpubSink, openEpubWithReader } from "./shareEpub";
+
+/**
+ * A book's detail screen (M3): the cover placeholder, the metadata, and the
+ * clean published files the server lists for it. Downloading an EPUB streams
+ * the bytes with the session's bearer token and hands the saved file to the
+ * system share or open sheet, where an external reader picks it up.
+ */
+export default function BookDetailScreen({
+  bookId,
+}: {
+  bookId: number;
+}): React.JSX.Element {
+  const theme = useTheme();
+  const styles = React.useMemo(() => createStyles(theme), [theme]);
+  const router = useRouter();
+  const { options } = useSessionApi();
+  const book = useBook(bookId);
+  const assets = useBookEpubAssets(bookId);
+
+  // A cold deep link to this route starts with no navigation history, where
+  // router.back would do nothing; back then lands on the catalog instead.
+  const onBack = React.useCallback(() => {
+    if (router.canGoBack()) {
+      router.back();
+      return;
+    }
+    router.navigate("/catalog");
+  }, [router]);
+
+  interface DownloadState {
+    status: "idle" | "downloading" | "shared" | "error";
+    assetId: string | null;
+    progress: EpubDownloadProgress | null;
+    failure: EpubDownloadFailure | null;
+  }
+  const [download, setDownload] = React.useState<DownloadState>({
+    status: "idle",
+    assetId: null,
+    progress: null,
+    failure: null,
+  });
+
+  const onOpenInReader = (asset: LibraryEPUBAsset) => {
+    if (download.status === "downloading") {
+      return;
+    }
+    const title = book.data?.title;
+    setDownload({
+      status: "downloading",
+      assetId: asset.id,
+      progress: { receivedBytes: 0, totalBytes: asset.sizeBytes },
+      failure: null,
+    });
+    void downloadAndShareEpub({
+      assetId: asset.id,
+      fileName: epubFileName(title, asset.id),
+      options,
+      saveEpub: openEpubSink,
+      openEpub: openEpubWithReader,
+      onProgress: (progress) => {
+        setDownload((current) =>
+          current.status === "downloading" && current.assetId === asset.id
+            ? { ...current, progress }
+            : current,
+        );
+      },
+    })
+      .then(() => {
+        setDownload((current) =>
+          current.assetId === asset.id
+            ? { ...current, status: "shared", progress: null }
+            : current,
+        );
+      })
+      .catch((caught: unknown) => {
+        setDownload((current) =>
+          current.assetId === asset.id
+            ? {
+                ...current,
+                status: "error",
+                progress: null,
+                failure:
+                  caught instanceof EpubDownloadError ? caught.kind : "failed",
+              }
+            : current,
+        );
+      });
+  };
+
+  if (book.isPending) {
+    return (
+      <ScreenShell styles={styles} onBack={onBack}>
+        <View style={styles.stateRow}>
+          <ActivityIndicator size="small" color={theme.colors.accent} />
+          <Text style={styles.stateText}>Loading book</Text>
+        </View>
+      </ScreenShell>
+    );
+  }
+
+  if (book.isError) {
+    const notFound =
+      book.error instanceof ApiError && book.error.status === 404;
+    return (
+      <ScreenShell styles={styles} onBack={onBack}>
+        <View style={styles.statePanel}>
+          <Text accessibilityRole="alert" style={styles.errorText}>
+            {notFound
+              ? "That book isn't available on this server."
+              : "Couldn't load this book."}
+          </Text>
+          {notFound ? null : (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => void book.refetch()}
+              style={styles.retryButton}
+              testID="book-detail-retry"
+            >
+              <Text style={styles.retryButtonText}>Retry</Text>
+            </Pressable>
+          )}
+        </View>
+      </ScreenShell>
+    );
+  }
+
+  const detail = book.data;
+  const assetRows = assets.data ?? [];
+  const activeDownload =
+    download.status !== "idle" && download.assetId !== null ? download : null;
+  const downloading = activeDownload?.status === "downloading";
+  const failure =
+    activeDownload?.status === "error" ? activeDownload.failure : null;
+
+  return (
+    <ScreenShell styles={styles} onBack={onBack}>
+      <View style={styles.header}>
+        <View style={styles.coverRow}>
+          <View style={styles.cover}>
+            <Text style={styles.coverText}>
+              {detail.title.slice(0, 1).toUpperCase()}
+            </Text>
+          </View>
+          <View style={styles.headerText}>
+            <Text style={styles.title}>{detail.title}</Text>
+            {detail.subtitle ? (
+              <Text style={styles.subtitle}>{detail.subtitle}</Text>
+            ) : null}
+            <Text style={styles.meta}>
+              {mediaTypeLabel(detail.mediaType)}
+              {detail.publisher ? ` · ${detail.publisher.name}` : ""}
+            </Text>
+          </View>
+        </View>
+        {detail.series ? (
+          <Text style={styles.meta}>{seriesLabel(detail.series)}</Text>
+        ) : null}
+        <Text style={styles.meta}>{factsLabel(detail)}</Text>
+        {detail.description ? (
+          <Text style={styles.description}>{detail.description}</Text>
+        ) : null}
+        {detail.summary ? (
+          <Text style={styles.description}>{detail.summary}</Text>
+        ) : null}
+      </View>
+
+      <View style={styles.filesSection}>
+        <Text style={styles.filesHeading}>Files</Text>
+        {assets.isPending ? (
+          <View style={styles.stateRow}>
+            <ActivityIndicator size="small" color={theme.colors.accent} />
+            <Text style={styles.stateText}>Loading files</Text>
+          </View>
+        ) : null}
+        {assets.isError ? (
+          <View style={styles.stateRow}>
+            <Text accessibilityRole="alert" style={styles.errorText}>
+              Couldn&apos;t load the files for this book.
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => void assets.refetch()}
+              style={styles.retryInlineButton}
+              testID="book-files-retry"
+            >
+              <Text style={styles.retryButtonText}>Retry</Text>
+            </Pressable>
+          </View>
+        ) : null}
+        {assets.isSuccess && assetRows.length === 0 ? (
+          <Text style={styles.stateText}>
+            No clean files yet. Published uploads appear here.
+          </Text>
+        ) : null}
+        {assetRows.map((asset) => (
+          <View key={asset.id} style={styles.fileRow}>
+            <View style={styles.fileText}>
+              <Text style={styles.fileTitle}>{asset.format.toUpperCase()}</Text>
+              <Text style={styles.meta}>
+                {formatBytes(asset.sizeBytes)} · published{" "}
+                {publishedLabel(asset.publishedAt)}
+              </Text>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Open ${asset.format.toUpperCase()} in reader`}
+              disabled={downloading}
+              onPress={() => onOpenInReader(asset)}
+              style={({ pressed }) => [
+                styles.openButton,
+                pressed ? styles.pressedButton : null,
+              ]}
+              testID={`book-file-open-${asset.id}`}
+            >
+              <Text style={styles.openButtonText}>Open in reader</Text>
+            </Pressable>
+          </View>
+        ))}
+        {downloading ? (
+          <View style={styles.stateRow} testID="book-file-progress">
+            <ActivityIndicator size="small" color={theme.colors.accent} />
+            <Text style={styles.stateText}>
+              {downloadProgressLabel(activeDownload?.progress ?? null)}
+            </Text>
+          </View>
+        ) : null}
+        {failure ? (
+          <Text
+            accessibilityRole="alert"
+            style={styles.errorText}
+            testID="book-file-error"
+          >
+            {failure === "unavailable"
+              ? "That file isn't available on this server."
+              : "The download failed. Please try again."}
+          </Text>
+        ) : null}
+        {failure && activeDownload?.assetId ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              const asset = assetRows.find(
+                (candidate) => candidate.id === activeDownload.assetId,
+              );
+              if (asset) {
+                onOpenInReader(asset);
+              }
+            }}
+            style={styles.retryInlineButton}
+            testID={`book-file-retry-${activeDownload.assetId}`}
+          >
+            <Text style={styles.retryButtonText}>Retry</Text>
+          </Pressable>
+        ) : null}
+      </View>
+    </ScreenShell>
+  );
+}
+
+function ScreenShell({
+  children,
+  styles,
+  onBack,
+}: {
+  children: React.ReactNode;
+  styles: ReturnType<typeof createStyles>;
+  onBack: () => void;
+}): React.JSX.Element {
+  return (
+    <ScrollView
+      contentContainerStyle={styles.container}
+      keyboardShouldPersistTaps="handled"
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Back to catalog"
+        onPress={onBack}
+        style={({ pressed }) => [
+          styles.backButton,
+          pressed ? styles.pressedButton : null,
+        ]}
+        testID="book-detail-back"
+      >
+        <Text style={styles.backButtonText}>‹ Back to catalog</Text>
+      </Pressable>
+      {children}
+    </ScrollView>
+  );
+}
+
+/**
+ * The share sheet's file name for a book's EPUB. The asset id and a
+ * per-download token keep concurrent downloads — two books with the same
+ * title, or the same asset opened twice — from overwriting each other's
+ * cache file. The title part is cut to a byte budget so the whole name
+ * stays inside a filename component's 255-byte limit on every platform.
+ */
+function epubFileName(title: string | undefined, assetId: string): string {
+  const cleaned = (title ?? "").replace(/[/\\:*?"<>|]/g, "").trim();
+  const token = Math.random().toString(36).slice(2, 8);
+  const name = truncateToUtf8Bytes(cleaned || "book", 234);
+  return `${name}-${assetId.slice(0, 8)}-${token}.epub`;
+}
+
+/** Cuts a string at a UTF-8 byte budget without splitting a code point. */
+function truncateToUtf8Bytes(value: string, budget: number): string {
+  let bytes = 0;
+  let end = 0;
+  for (const char of value) {
+    const codePoint = char.codePointAt(0) ?? 0;
+    const size =
+      codePoint > 0xffff ? 4 : codePoint > 0x7ff ? 3 : codePoint > 0x7f ? 2 : 1;
+    if (bytes + size > budget) {
+      break;
+    }
+    bytes += size;
+    end += char.length;
+  }
+  return value.slice(0, end);
+}
+
+function mediaTypeLabel(mediaType: BookDetailPayload["mediaType"]): string {
+  return mediaType === "unknown" ? "book" : `${mediaType} book`;
+}
+
+function seriesLabel(series: NonNullable<BookDetailPayload["series"]>): string {
+  const position = series.position;
+  return `${series.name}${
+    position === undefined || position === null
+      ? " · series"
+      : ` · book ${position} in the series`
+  }`;
+}
+
+function factsLabel(detail: BookDetailPayload): string {
+  const facts: string[] = [];
+  if (detail.pageCount !== undefined) {
+    facts.push(`${detail.pageCount} pages`);
+  }
+  if (detail.language) {
+    facts.push(detail.language);
+  }
+  if (detail.publicationDate) {
+    facts.push(detail.publicationDate);
+  }
+  return facts.length > 0 ? facts.join(" · ") : "No catalog facts yet.";
+}
+
+function downloadProgressLabel(progress: EpubDownloadProgress | null): string {
+  if (progress === null) {
+    return "Downloading…";
+  }
+  const { receivedBytes, totalBytes } = progress;
+  if (totalBytes === null || totalBytes <= 0) {
+    return `Downloading… ${formatBytes(receivedBytes)}`;
+  }
+  const percent = Math.min(100, Math.floor((receivedBytes / totalBytes) * 100));
+  return `Downloading… ${String(percent)}%`;
+}
+
+function formatBytes(sizeBytes: number): string {
+  if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) {
+    return "unknown size";
+  }
+  const units = ["B", "KB", "MB", "GB"];
+  let value = sizeBytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  const rounded = unit === 0 ? String(value) : value.toFixed(1);
+  return `${rounded} ${units[unit]}`;
+}
+
+function publishedLabel(publishedAt: string): string {
+  const date = new Date(publishedAt);
+  return Number.isNaN(date.getTime())
+    ? "unknown date"
+    : date.toISOString().slice(0, 10);
+}
+
+function createStyles(theme: Theme) {
+  const { colors, radii, spacing, typography } = theme;
+  return StyleSheet.create({
+    container: {
+      flexGrow: 1,
+      paddingHorizontal: 24,
+      paddingVertical: 48,
+      backgroundColor: colors.bgCanvas,
+      gap: 16,
+    },
+    backButton: {
+      alignSelf: "flex-start",
+      minHeight: 36,
+      paddingHorizontal: 12,
+      borderRadius: radii.md,
+      borderWidth: 1,
+      borderColor: colors.borderStrong,
+      backgroundColor: colors.bgElev,
+    },
+    backButtonText: {
+      ...typography.label,
+      color: colors.fg1,
+    },
+    header: {
+      gap: 8,
+    },
+    coverRow: {
+      flexDirection: "row",
+      gap: 14,
+    },
+    cover: {
+      width: 72,
+      height: 100,
+      borderRadius: radii.sm,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: colors.bgSidebar,
+    },
+    coverText: {
+      ...typography.heading,
+      color: colors.accent,
+    },
+    headerText: {
+      flex: 1,
+      gap: 4,
+    },
+    title: {
+      ...typography.title,
+      color: colors.fg1,
+    },
+    subtitle: {
+      ...typography.body,
+      color: colors.fg2,
+    },
+    meta: {
+      ...typography.caption,
+      color: colors.fg3,
+    },
+    description: {
+      ...typography.body,
+      color: colors.fg2,
+    },
+    filesSection: {
+      gap: 10,
+    },
+    filesHeading: {
+      ...typography.heading,
+      color: colors.fg1,
+    },
+    fileRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 12,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: radii.md,
+      padding: 12,
+      backgroundColor: colors.bgCard,
+      ...theme.elevation.sm,
+    },
+    fileText: {
+      flex: 1,
+      gap: 2,
+    },
+    fileTitle: {
+      ...typography.label,
+      color: colors.fg1,
+    },
+    openButton: {
+      alignItems: "center",
+      justifyContent: "center",
+      minHeight: 44,
+      paddingHorizontal: 14,
+      borderRadius: radii.md,
+      backgroundColor: colors.accent,
+    },
+    openButtonText: {
+      ...typography.label,
+      color: colors.fgOnAccent,
+    },
+    stateRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 12,
+      paddingVertical: 8,
+    },
+    stateText: {
+      ...typography.body,
+      color: colors.fg2,
+    },
+    statePanel: {
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: radii.md,
+      padding: spacing.cardPadding,
+      gap: 12,
+      backgroundColor: colors.bgCard,
+      ...theme.elevation.sm,
+    },
+    errorText: {
+      ...typography.caption,
+      color: colors.error500,
+    },
+    retryButton: {
+      alignItems: "center",
+      justifyContent: "center",
+      minHeight: 44,
+      borderRadius: radii.md,
+      borderWidth: 1,
+      borderColor: colors.borderStrong,
+      backgroundColor: colors.bgElev,
+    },
+    retryInlineButton: {
+      alignSelf: "flex-start",
+      minHeight: 36,
+      paddingHorizontal: 12,
+      borderRadius: radii.md,
+      borderWidth: 1,
+      borderColor: colors.borderStrong,
+      backgroundColor: colors.bgElev,
+    },
+    retryButtonText: {
+      ...typography.label,
+      color: colors.fg1,
+    },
+    pressedButton: {
+      opacity: 0.82,
+    },
+  });
+}

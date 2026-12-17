@@ -15,7 +15,9 @@
 #
 # The stack leaves out the supervisor and the bundled telemetry from
 # docker-compose.yml: sign-in needs neither. Both ports bind to loopback
-# because the issuer has no passwords.
+# because the issuer has no passwords. A clean-verdict clamd stand-in
+# (cmd/clamd-clean) lets the background scan worker clear the staged EPUB
+# the spec publishes, without a full ClamAV daemon.
 # =============================================================================
 
 name: lit-ledger-oidc-test
@@ -35,6 +37,17 @@ services:
       timeout: 5s
       retries: 15
 
+  clamd-clean:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.clamd-clean
+    # Answers every malware scan with a clean verdict so the server's scan
+    # worker clears staged EPUB uploads (the M3 flow publishes one). A full
+    # ClamAV daemon is out of scope for a sign-in test stack.
+    command: ["-socket", "/run/clamd-clean/clamd.sock"]
+    volumes:
+      - clamd-clean-sock:/run/clamd-clean
+
   lit-ledger:
     build:
       context: ..
@@ -46,6 +59,11 @@ services:
       OIDC_REDIRECT_URL: http://localhost:8080/auth/callback
       # The official app's redirect. S6 (#374) makes it the server default.
       OIDC_NATIVE_REDIRECT_URLS: litledger:///auth/callback
+      # The clean-verdict scan stand-in above; failed scans retry, so the
+      # server tolerates the sidecar not being up yet.
+      STORAGE_CLAMD_SOCKET: /run/clamd-clean/clamd.sock
+    volumes:
+      - clamd-clean-sock:/run/clamd-clean:ro
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8080/api/health"]
       interval: 2s
@@ -54,3 +72,6 @@ services:
     depends_on:
       oidc-test-issuer:
         condition: service_healthy
+
+volumes:
+  clamd-clean-sock:

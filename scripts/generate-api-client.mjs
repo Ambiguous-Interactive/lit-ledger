@@ -125,6 +125,44 @@ const parameterVariableName = (name) => {
   return variableName;
 };
 
+export const operationPathParameters = (path, method, operation) => {
+  const label = `${method.toUpperCase()} ${path}`;
+  const parameters = operation?.parameters ?? [];
+  if (!Array.isArray(parameters)) {
+    throw new Error(`${label} parameters must be an array when present`);
+  }
+
+  return parameters
+    .filter((parameter) => parameter?.in === "path")
+    .map((parameter) => {
+      if (parameter.required !== true) {
+        throw new Error(
+          `${label} uses an optional path parameter, but path parameters are always required`,
+        );
+      }
+      const schemaType = parameter?.schema?.type;
+      if (schemaType !== "integer" && schemaType !== "string") {
+        throw new Error(
+          `${label} uses an unsupported path parameter type, but the generator only supports ${SUPPORTED_QUERY_PARAMETER_DESCRIPTION}`,
+        );
+      }
+      if (typeof parameter.name !== "string" || parameter.name.trim() === "") {
+        throw new Error(`${label} path parameter must define a name`);
+      }
+      if (!path.includes(`{${parameter.name}}`)) {
+        throw new Error(
+          `${label} declares path parameter {${parameter.name}}, which the path template does not contain`,
+        );
+      }
+
+      return {
+        name: parameter.name,
+        variableName: parameterVariableName(parameter.name),
+        tsType: schemaType === "integer" ? "number" : "string",
+      };
+    });
+};
+
 const operationHeaderParameters = (path, method, operation) => {
   const label = `${method.toUpperCase()} ${path}`;
   const parameters = operation?.parameters ?? [];
@@ -193,10 +231,10 @@ const assertSupportedParameters = (path, method, operation) => {
   }
 
   for (const parameter of parameters) {
+    if (parameter?.in === "path" || parameter?.in === "query") {
+      continue;
+    }
     if (parameter?.in !== "header") {
-      if (parameter?.in === "query") {
-        continue;
-      }
       throw new Error(`${label} uses an unsupported parameter location`);
     }
   }
@@ -208,7 +246,7 @@ const ensureSupportedOperationShape = (path, method, pathItem, operation) => {
   const label = `${method.toUpperCase()} ${path}`;
   if (Array.isArray(pathItem?.parameters) && pathItem.parameters.length > 0) {
     throw new Error(
-      `${label} uses path-level parameters, but the generator only supports operation-level header and query parameters`,
+      `${label} uses path-level parameters, but the generator only supports operation-level header, query and path parameters`,
     );
   }
   assertSupportedParameters(path, method, operation);
@@ -257,6 +295,11 @@ export const operationRows = (document) => {
         method: normalizedMethod.toUpperCase(),
         functionName: operation.operationId,
         path,
+        pathParameters: operationPathParameters(
+          path,
+          normalizedMethod,
+          operation,
+        ),
         headerParameters: operationHeaderParameters(
           path,
           normalizedMethod,
@@ -304,6 +347,36 @@ const assertSchemaDomainParity = (document, domainSource) => {
   }
 };
 
+/**
+ * The request-path expression for an operation: a string literal for
+ * query-only routes, `withPath(...)` when path parameters need
+ * substitution, composed into `withQuery(...)` when the operation also
+ * takes a query. `withPath` returns a plain string, so the generated
+ * `withQuery` accepts one instead of only the `ApiPath` literal union.
+ */
+export const requestPathSource = (row) => {
+  let path = JSON.stringify(row.path);
+  if (row.pathParameters.length > 0) {
+    const pathFields = row.pathParameters
+      .map(
+        (parameter) =>
+          `${JSON.stringify(parameter.name)}: ${parameter.variableName}`,
+      )
+      .join(", ");
+    path = `withPath(${path}, { ${pathFields} })`;
+  }
+  if (row.queryParameters.length === 0) {
+    return path;
+  }
+  const queryFields = row.queryParameters
+    .map(
+      (parameter) =>
+        `${JSON.stringify(parameter.name)}: query.${parameter.variableName}`,
+    )
+    .join(", ");
+  return `withQuery(${path}, { ${queryFields} })`;
+};
+
 const renderClient = (rows) => {
   const importedTypes = [
     ...new Set(
@@ -329,6 +402,9 @@ const renderClient = (rows) => {
     .join("\n");
   const functionArgs = (row) => {
     const args = [];
+    for (const parameter of row.pathParameters) {
+      args.push(`${parameter.variableName}: ${parameter.tsType}`);
+    }
     if (row.requestType) {
       args.push(`body: ${row.requestType}`);
     }
@@ -363,18 +439,6 @@ const renderClient = (rows) => {
       .join(", ");
     return `withHeaders(options, { ${headers} })`;
   };
-  const requestPath = (row) => {
-    if (row.queryParameters.length === 0) {
-      return JSON.stringify(row.path);
-    }
-    const queryFields = row.queryParameters
-      .map(
-        (parameter) =>
-          `${JSON.stringify(parameter.name)}: query.${parameter.variableName}`,
-      )
-      .join(", ");
-    return `withQuery(${JSON.stringify(row.path)}, { ${queryFields} })`;
-  };
   const functions = rows
     .map((row) => {
       const request =
@@ -383,7 +447,7 @@ const renderClient = (rows) => {
           : `requestJson<${row.responseType}>`;
       const args = [
         JSON.stringify(row.method),
-        requestPath(row),
+        requestPathSource(row),
         requestOptions(row),
       ];
       if (row.requestType === BINARY_REQUEST_TYPE)
@@ -484,7 +548,7 @@ function apiUrl(baseUrl: string | undefined, path: string): string {
 }
 
 function withQuery(
-  path: ApiPath,
+  path: string,
   query: Record<string, string | number | undefined>,
 ): string {
   const params = new URLSearchParams();
@@ -495,6 +559,19 @@ function withQuery(
   }
   const encoded = params.toString();
   return encoded === "" ? path : \`\${path}?\${encoded}\`;
+}
+
+function withPath(
+  path: ApiPath,
+  values: Record<string, string | number>,
+): string {
+  return path.replace(/\{([^}/]+)\}/g, (_segment: string, name: string) => {
+    const value = values[name];
+    if (value === undefined) {
+      throw new Error(\`Missing value for path parameter {\${name}} in \${path}\`);
+    }
+    return encodeURIComponent(String(value));
+  });
 }
 
 interface HeaderForEachLike {

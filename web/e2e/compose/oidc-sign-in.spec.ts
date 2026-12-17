@@ -5,6 +5,9 @@ import {
   type APIResponse,
   type Page,
 } from "@playwright/test";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 
 // Runs against docker/docker-compose.oidc-test.yml through
 // playwright.compose.config.ts. The test user's identity comes from the
@@ -101,9 +104,12 @@ test("an invited reader signs in through the test issuer on the web and the way 
 
   // Seed the catalog the mobile catalog screens browse and the Maestro
   // captures photograph (M2). The admin session owns the default library,
-  // so the seeded rows are visible to the invited reader.
+  // so the seeded rows are visible to the invited reader. Dune also carries
+  // a clean published EPUB (M3) that the book detail screen lists and the
+  // Maestro flow hands to an external reader.
+  let duneId: number | undefined;
   for (const title of ["Dune", "Hyperion", "Ilium"]) {
-    await readData<{ id: number }>(
+    const created = await readData<{ id: number }>(
       await request.post("/api/books", {
         headers: bearer(admin.sessionToken),
         data: {
@@ -115,7 +121,12 @@ test("an invited reader signs in through the test issuer on the web and the way 
       }),
       201,
     );
+    if (title === "Dune") {
+      duneId = created.id;
+    }
   }
+  expect(duneId, "the Dune seed row must exist").toBeDefined();
+  await publishDuneEPUB(request, admin.sessionToken, libraryId, duneId ?? 0);
 
   // Web: the reader accepts the invitation with single sign-on. Redeeming it
   // links the issuer's subject to the new account.
@@ -186,4 +197,100 @@ test("an invited reader signs in through the test issuer on the web and the way 
     200,
   );
   expect(nativeMe.user.email).toBe(READER_EMAIL);
+
+  // The invited reader sees the clean published copy on Dune (M3). The
+  // server only lists published attachments, so the copy the Maestro flow
+  // opens in an external reader is clean and authorized. readData already
+  // unwraps the response envelope, so this is the asset list itself.
+  const readerAssets = await readData<{ id: string }[]>(
+    await request.get(`/api/book-epub-assets?bookId=${String(duneId)}`, {
+      headers: bearer(native.sessionToken),
+    }),
+    200,
+  );
+  expect(readerAssets.length).toBeGreaterThan(0);
 });
+
+/**
+ * Publishes the fixture EPUB onto Dune through the private intake: reserve a
+ * session, stage the bytes, wait for the validation and scan workers, save
+ * the edition choice, and publish. Mirrors smokeEPUBIntake in
+ * cmd/server/server_smoke_test.go.
+ */
+async function publishDuneEPUB(
+  request: APIRequestContext,
+  adminToken: string,
+  libraryId: number,
+  bookId: number,
+): Promise<void> {
+  const epub = await readFile(new URL("./fixtures/dune.epub", import.meta.url));
+  const scope = `?libraryId=${String(libraryId)}&uploadId=${randomUUID()}`;
+
+  await readData(
+    await request.put(`/api/upload-sessions${scope}`, {
+      headers: bearer(adminToken),
+      data: {
+        fileName: "Dune.epub",
+        sizeBytes: epub.length,
+        sha256: createHash("sha256").update(epub).digest("hex"),
+      },
+    }),
+    200,
+  );
+  const staged = await request.put(`/api/upload-session-content${scope}`, {
+    headers: {
+      ...bearer(adminToken),
+      "content-type": "application/octet-stream",
+    },
+    data: epub,
+  });
+  expect(staged.status(), await staged.text()).toBe(200);
+
+  // The scan and validation workers run asynchronously; wait until the
+  // staged copy is clean and its metadata is parsed before the review.
+  interface Session {
+    status: string;
+    scanStatus?: string;
+    validationError?: string;
+    epubMetadata?: unknown;
+  }
+  let session: Session | undefined;
+  for (const deadline = Date.now() + 60_000; ;) {
+    session = await readData<Session>(
+      await request.get(`/api/upload-sessions${scope}`, {
+        headers: bearer(adminToken),
+      }),
+      200,
+    );
+    if (
+      session.status === "uploaded" &&
+      session.scanStatus === "clean" &&
+      session.epubMetadata !== undefined
+    ) {
+      break;
+    }
+    if (Date.now() > deadline) {
+      throw new Error(
+        `the upload session never became clean: ${JSON.stringify(session)}`,
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+
+  const review = { bookId, newEdition: true };
+  await readData(
+    await request.put(`/api/upload-session-review${scope}`, {
+      headers: bearer(adminToken),
+      data: review,
+    }),
+    200,
+  );
+  const published = await readData<{ id: string; publishedAt: string }>(
+    await request.post(`/api/upload-session-publication${scope}`, {
+      headers: bearer(adminToken),
+      data: review,
+    }),
+    200,
+  );
+  expect(published.publishedAt).toBeTruthy();
+}
