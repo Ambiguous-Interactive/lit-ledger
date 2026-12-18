@@ -84,6 +84,16 @@ func TestReadingProgressRoundTrip(t *testing.T) {
 			name: "locator above the character bound",
 			body: fmt.Sprintf(`{"percentage":0.5,"locator":"%s"}`, strings.Repeat("あ", 4097)),
 		},
+		{
+			// An embedded NUL would make Postgres reject the TEXT write with
+			// a database error (500); validation refuses it as a 400.
+			name: "locator with an embedded NUL",
+			body: `{"percentage":0.5,"locator":"x\u0000y"}`,
+		},
+		{
+			name: "device with an embedded NUL",
+			body: `{"percentage":0.5,"device":"desk\u0000top"}`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := doRequestWithHeaders(t, e, http.MethodPut, pathA, tc.body, bearer(alice.Token))

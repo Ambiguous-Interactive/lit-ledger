@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
@@ -239,6 +240,22 @@ func (s *UserContentService) SetReadingProgressForPrincipal(ctx context.Context,
 	// bound the same fields with SQL length(), which counts characters in
 	// both dialects, so a locator of 2,049 Japanese characters is valid
 	// exactly when the database will also accept it.
+	// Embedded NULs are rejected before the write: PostgreSQL refuses NUL in
+	// TEXT with a database error (500) and SQLite's length() stops at one,
+	// so a NUL that survived validation would turn a client mistake into a
+	// server error.
+	if progress.Locator != nil && strings.ContainsRune(*progress.Locator, '\x00') {
+		return nil, &ValidationError{Field: clientValidationField("locator"), Message: "must not contain NUL characters"}
+	}
+	if progress.AssetID != nil && strings.ContainsRune(*progress.AssetID, '\x00') {
+		return nil, &ValidationError{Field: clientValidationField("assetId"), Message: "must not contain NUL characters"}
+	}
+	if strings.ContainsRune(progress.Device, '\x00') {
+		return nil, &ValidationError{Field: clientValidationField("device"), Message: "must not contain NUL characters"}
+	}
+	if strings.ContainsRune(progress.DeviceID, '\x00') {
+		return nil, &ValidationError{Field: clientValidationField("deviceId"), Message: "must not contain NUL characters"}
+	}
 	if progress.Locator != nil && (utf8.RuneCountInString(*progress.Locator) < 1 || utf8.RuneCountInString(*progress.Locator) > 4096) {
 		return nil, &ValidationError{Field: "locator", Message: "must be between 1 and 4096 characters"}
 	}
