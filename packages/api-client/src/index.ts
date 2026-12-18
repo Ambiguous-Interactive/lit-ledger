@@ -40,6 +40,7 @@ import type {
   OidcStartResponse,
   ProfileExportResponse,
   ProfileResponse,
+  ReadingProgressResponse,
   ReadingStatusResponse,
   RecoverySessionResponse,
   RedeemInvitationRequest,
@@ -49,6 +50,7 @@ import type {
   RevokeInvitationRequest,
   RevokeInvitationResponse,
   ServerInfoResponse,
+  SetReadingProgressRequest,
   SetReadingStatusRequest,
   SystemStatusResponse,
   UpdateCollectionRequest,
@@ -98,6 +100,7 @@ export const apiPaths = [
   "/api/book-epub-assets",
   "/api/books",
   "/api/books/{id}",
+  "/api/books/{id}/progress",
   "/api/books/{id}/reading-status",
   "/api/calibre/copy-repair",
   "/api/collection-books",
@@ -378,6 +381,41 @@ export function getBook(
     "GET",
     withPath("/api/books/{id}", { id: id }),
     options,
+  );
+}
+
+export function deleteReadingProgress(
+  id: number,
+  options: ApiClientOptions = {},
+): Promise<void> {
+  return requestJson<void>(
+    "DELETE",
+    withPath("/api/books/{id}/progress", { id: id }),
+    options,
+  );
+}
+
+export function getReadingProgress(
+  id: number,
+  options: ApiClientOptions = {},
+): Promise<ReadingProgressResponse> {
+  return requestJson<ReadingProgressResponse>(
+    "GET",
+    withPath("/api/books/{id}/progress", { id: id }),
+    options,
+  );
+}
+
+export function setReadingProgress(
+  id: number,
+  body: SetReadingProgressRequest,
+  options: ApiClientOptions = {},
+): Promise<ReadingProgressResponse> {
+  return requestJson<ReadingProgressResponse>(
+    "PUT",
+    withPath("/api/books/{id}/progress", { id: id }),
+    options,
+    body,
   );
 }
 

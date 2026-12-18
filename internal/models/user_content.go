@@ -29,6 +29,21 @@ type ReadingStatus struct {
 	UpdatedAt  UnixTime  `json:"updatedAt"`
 }
 
+// ReadingProgress tracks where a user stopped reading a book: the fraction
+// through the work, the published asset version the position was recorded
+// against, and the device that reported it. One row per (user, book); the
+// asset locator is client-neutral data any progress client can carry.
+type ReadingProgress struct {
+	ID         int64    `json:"id"`
+	BookID     int64    `json:"bookId"`
+	AssetID    *string  `json:"assetId,omitempty"`
+	Locator    *string  `json:"locator,omitempty"`
+	Percentage float64  `json:"percentage"`
+	Device     string   `json:"device"`
+	DeviceID   string   `json:"deviceId"`
+	UpdatedAt  UnixTime `json:"updatedAt"`
+}
+
 // PersonalRecommendation represents a book recommendation made to a contact.
 type PersonalRecommendation struct {
 	ID        int64    `json:"id"`

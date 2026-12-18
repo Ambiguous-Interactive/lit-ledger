@@ -361,11 +361,13 @@ func TestUserContentPrincipalMutationsPreserveVisibilityAndValidation(t *testing
 	reviewRepo := db.NewUserReviewRepository(database)
 	statusRepo := db.NewReadingStatusRepository(database)
 	personalRecRepo := db.NewPersonalRecommendationRepository(database)
+	progressRepo := db.NewReadingProgressRepository(database)
 	svc := NewUserContentService(
 		ratingRepo,
 		reviewRepo,
 		statusRepo,
 		personalRecRepo,
+		progressRepo,
 		db.NewBookRepository(database),
 		db.NewContactRepository(database),
 	)

@@ -136,6 +136,18 @@ func runServerSmoke(t *testing.T, dialectName string, env []string) {
 	}, http.StatusCreated)
 	member := smokeString(t, redeemed, "sessionToken")
 	client.do(http.MethodGet, bookPath, member, nil, http.StatusOK)
+	// The member records in-app reading progress first: the client-neutral
+	// update lands with its device metadata, and the first update flips the
+	// work-level status to "reading" so the household tracker follows.
+	client.do(http.MethodPut, bookPath+"/progress", member, map[string]any{
+		"percentage": 0.42,
+		"device":     "phone",
+		"deviceId":   "smoke-device-1",
+	}, http.StatusOK)
+	progress := client.do(http.MethodGet, bookPath+"/progress", member, nil, http.StatusOK)
+	if smokeString(t, progress, "device") != "phone" {
+		t.Errorf("member GET /api/books/%d/progress returned device %q, want phone", book, smokeString(t, progress, "device"))
+	}
 	client.do(http.MethodPut, bookPath+"/reading-status", member, map[string]any{"status": "read"}, http.StatusOK)
 	if statuses := client.list("/api/reading-status", member); len(statuses) != 1 {
 		t.Errorf("member GET /api/reading-status returned %d rows, want 1", len(statuses))

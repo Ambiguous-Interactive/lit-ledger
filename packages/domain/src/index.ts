@@ -766,6 +766,32 @@ export interface SetReadingStatusRequest {
   status: ReadingStatusValue;
 }
 
+export interface ReadingProgressPayload {
+  id: number;
+  bookId: number;
+  assetId?: string;
+  locator?: string;
+  percentage: number;
+  device: string;
+  deviceId: string;
+  updatedAt: string;
+}
+
+export type ReadingProgressResponse = ItemResponse<ReadingProgressPayload>;
+
+export interface SetReadingProgressRequest {
+  /** Required fraction through the work, from 0 (just opened) to 1 (finished). */
+  percentage: number;
+  /** The 36-character published asset identifier the position was recorded against. */
+  assetId?: string;
+  /** The client's private position string inside that asset version. */
+  locator?: string;
+  /** Reporting client label; defaults to "unknown". */
+  device?: string;
+  /** Reporting client device identifier; defaults to "unknown". */
+  deviceId?: string;
+}
+
 export interface ProfileExportPayload {
   exportedAt: string;
   profile: ProfilePayload;

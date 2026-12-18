@@ -366,6 +366,26 @@ func TestUserContentSurfacesRequireVisibleBooks(t *testing.T) {
 	assertBookAuthzBookIDList(t, e, "/api/reading-status?status=reading", bearer(alice.Token), []int64{bookA})
 	assertBookAuthzBookIDList(t, e, fmt.Sprintf("/api/contacts/%d/personal-recommendations", contactID), bearer(alice.Token), []int64{bookA})
 
+	progressRepo := db.NewReadingProgressRepository(database)
+	if err := progressRepo.Upsert(ctx, alice.UserID, &models.ReadingProgress{BookID: bookA, Percentage: 0.25, Device: "visible", DeviceID: "visible-1"}); err != nil {
+		t.Fatalf("upserting visible reading progress: %v", err)
+	}
+	if err := progressRepo.Upsert(ctx, alice.UserID, &models.ReadingProgress{BookID: bookB, Percentage: 0.75, Device: "hidden", DeviceID: "hidden-1"}); err != nil {
+		t.Fatalf("upserting hidden reading progress: %v", err)
+	}
+	rec = doRequestWithHeaders(t, e, http.MethodGet, fmt.Sprintf("/api/books/%d/progress", bookA), "", bearer(alice.Token))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("visible progress status = %d, want 200. body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doRequestWithHeaders(t, e, http.MethodGet, fmt.Sprintf("/api/books/%d/progress", bookB), "", bearer(alice.Token))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("hidden progress status = %d, want 404. body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doRequestWithHeaders(t, e, http.MethodPut, fmt.Sprintf("/api/books/%d/progress", bookB), `{"percentage":0.5}`, bearer(alice.Token))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("hidden progress write status = %d, want 404. body=%s", rec.Code, rec.Body.String())
+	}
+
 	rec = doRequestWithHeaders(t, e, http.MethodGet, "/api/reading-status/counts", "", bearer(alice.Token))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("reading status counts status = %d, want 200. body=%s", rec.Code, rec.Body.String())

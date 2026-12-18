@@ -18,12 +18,13 @@ var validReadingStatuses = map[string]bool{
 }
 
 // UserContentService manages user-generated content: ratings, reviews,
-// reading statuses, and personal recommendations.
+// reading statuses, reading progress, and personal recommendations.
 type UserContentService struct {
 	ratingRepo      *db.UserRatingRepository
 	reviewRepo      *db.UserReviewRepository
 	statusRepo      *db.ReadingStatusRepository
 	personalRecRepo *db.PersonalRecommendationRepository
+	progressRepo    *db.ReadingProgressRepository
 	bookRepo        *db.BookRepository
 	contactRepo     *db.ContactRepository
 }
@@ -34,6 +35,7 @@ func NewUserContentService(
 	reviewRepo *db.UserReviewRepository,
 	statusRepo *db.ReadingStatusRepository,
 	personalRecRepo *db.PersonalRecommendationRepository,
+	progressRepo *db.ReadingProgressRepository,
 	bookRepo *db.BookRepository,
 	contactRepo *db.ContactRepository,
 ) *UserContentService {
@@ -42,6 +44,7 @@ func NewUserContentService(
 		reviewRepo:      reviewRepo,
 		statusRepo:      statusRepo,
 		personalRecRepo: personalRecRepo,
+		progressRepo:    progressRepo,
 		bookRepo:        bookRepo,
 		contactRepo:     contactRepo,
 	}
@@ -216,6 +219,73 @@ func (s *UserContentService) DeleteReadingStatusForPrincipal(ctx context.Context
 		return err
 	}
 	return s.statusRepo.Delete(ctx, userID, bookID)
+}
+
+// SetReadingProgressForPrincipal validates and upserts the caller's reading
+// progress only when the principal can view the target book. Percentage is
+// required and must lie in [0,1]; the optional asset ID must be the 36-char
+// published-asset identifier, and the optional locator and device fields are
+// length-bounded the same way the device protocol bounds them.
+func (s *UserContentService) SetReadingProgressForPrincipal(ctx context.Context, principal *AuthPrincipal, bookID int64, progress *models.ReadingProgress) (*models.ReadingProgress, error) {
+	userID, _, err := userContentScopeForPrincipal(principal)
+	if err != nil {
+		return nil, err
+	}
+	if progress.Percentage < 0 || progress.Percentage > 1 {
+		return nil, &ValidationError{Field: "percentage", Message: "must be between 0 and 1"}
+	}
+	if progress.Locator != nil && (len(*progress.Locator) < 1 || len(*progress.Locator) > 4096) {
+		return nil, &ValidationError{Field: "locator", Message: "must be between 1 and 4096 characters"}
+	}
+	if progress.AssetID != nil && len(*progress.AssetID) != 36 {
+		return nil, &ValidationError{Field: "assetId", Message: "must be the 36-character published asset identifier"}
+	}
+	if progress.Device != "" && len(progress.Device) > 255 {
+		return nil, &ValidationError{Field: "device", Message: "must be at most 255 characters"}
+	}
+	if progress.DeviceID != "" && len(progress.DeviceID) > 255 {
+		return nil, &ValidationError{Field: "deviceId", Message: "must be at most 255 characters"}
+	}
+	if err := s.requireBookVisibleForPrincipal(ctx, principal, bookID); err != nil {
+		return nil, err
+	}
+	progress.BookID = bookID
+	if progress.Device == "" {
+		progress.Device = "unknown"
+	}
+	if progress.DeviceID == "" {
+		progress.DeviceID = "unknown"
+	}
+	if err := s.progressRepo.Upsert(ctx, userID, progress); err != nil {
+		return nil, fmt.Errorf("upserting reading progress: %w", err)
+	}
+	return s.progressRepo.GetByBookID(ctx, userID, bookID)
+}
+
+// GetReadingProgressForPrincipal retrieves reading progress only when the
+// principal can view the target book.
+func (s *UserContentService) GetReadingProgressForPrincipal(ctx context.Context, principal *AuthPrincipal, bookID int64) (*models.ReadingProgress, error) {
+	userID, _, err := userContentScopeForPrincipal(principal)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireBookVisibleForPrincipal(ctx, principal, bookID); err != nil {
+		return nil, err
+	}
+	return s.progressRepo.GetByBookID(ctx, userID, bookID)
+}
+
+// DeleteReadingProgressForPrincipal removes reading progress only when the
+// principal can view the target book.
+func (s *UserContentService) DeleteReadingProgressForPrincipal(ctx context.Context, principal *AuthPrincipal, bookID int64) error {
+	userID, _, err := userContentScopeForPrincipal(principal)
+	if err != nil {
+		return err
+	}
+	if err := s.requireBookVisibleForPrincipal(ctx, principal, bookID); err != nil {
+		return err
+	}
+	return s.progressRepo.Delete(ctx, userID, bookID)
 }
 
 // ListReadingStatusesForPrincipal returns user-owned reading statuses, scoped

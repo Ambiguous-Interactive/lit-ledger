@@ -2040,6 +2040,114 @@ paths:
           description: The book was not found, is outside the caller's scope, or carries no reading status to remove.
         "500":
           description: Internal server error while removing the reading status.
+  /api/books/{id}/progress:
+    get:
+      operationId: getReadingProgress
+      summary: Fetch the caller's reading progress for one visible book.
+      description: >
+        Returns the authenticated principal's own reading progress for the
+        book: the fraction through the work, the published asset version the
+        position was recorded against, and the device that reported it.
+        Instance admins can fetch every book; other authenticated principals
+        only books whose library grants them an active membership. The
+        response is 404 when no progress is recorded for the book.
+      tags:
+        - books
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: The caller's reading progress for the book.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadingProgressResponse"
+        "400":
+          description: Invalid book ID.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The book was not found, is outside the caller's scope, or carries no reading progress.
+        "500":
+          description: Internal server error while fetching the reading progress.
+    put:
+      operationId: setReadingProgress
+      summary: Create or update the caller's reading progress for one visible book.
+      description: >
+        Upserts the authenticated principal's own reading progress for the
+        book: percentage is required and lies in [0,1]; assetId names the
+        published asset version the position was recorded against; locator
+        is the client's private position string; device and deviceId carry
+        the reporting client and default to "unknown". The first progress
+        update also records the work-level reading status "reading" for the
+        book when the caller has no status yet; an existing status is never
+        overwritten. The whole write is last-write-wins: updatedAt carries
+        the last-read time. Instance admins can set every book; other
+        authenticated principals only books whose library grants them an
+        active membership.
+      tags:
+        - books
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetReadingProgressRequest"
+      responses:
+        "200":
+          description: The stored reading progress after the change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadingProgressResponse"
+        "400":
+          description: Invalid book ID, request body, or progress field.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The book was not found or is outside the caller's scope.
+        "500":
+          description: Internal server error while storing the reading progress.
+    delete:
+      operationId: deleteReadingProgress
+      summary: Remove the caller's reading progress for one visible book.
+      description: >
+        Deletes the authenticated principal's own reading progress for the
+        book. Instance admins can clear every book; other authenticated
+        principals only books whose library grants them an active membership.
+        Clearing a book with no recorded progress responds 404.
+      tags:
+        - books
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "204":
+          description: The recorded reading progress was removed.
+        "400":
+          description: Invalid book ID.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The book was not found, is outside the caller's scope, or carries no reading progress to remove.
+        "500":
+          description: Internal server error while removing the reading progress.
   /api/search:
     get:
       operationId: searchBooks
@@ -4164,6 +4272,81 @@ components:
             - reading
             - read
             - abandoned
+    ReadingProgressPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - bookId
+        - percentage
+        - device
+        - deviceId
+        - updatedAt
+      properties:
+        id:
+          type: integer
+          format: int64
+        bookId:
+          type: integer
+          format: int64
+        assetId:
+          type: string
+          description: The 36-character published asset version the position was recorded against, when known.
+        locator:
+          type: string
+          description: The client's private position string inside that asset version.
+        percentage:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+        device:
+          type: string
+          description: Reporting client label; "unknown" when the update carried none.
+        deviceId:
+          type: string
+          description: Reporting client device identifier; "unknown" when the update carried none.
+        updatedAt:
+          type: string
+          format: date-time
+          description: The last-read time.
+    ReadingProgressResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/ReadingProgressPayload"
+    SetReadingProgressRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - percentage
+      properties:
+        percentage:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+        assetId:
+          type: string
+          minLength: 36
+          maxLength: 36
+          description: The 36-character published asset identifier the position was recorded against.
+        locator:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: The client's private position string inside that asset version.
+        device:
+          type: string
+          maxLength: 255
+          description: Reporting client label; defaults to "unknown".
+        deviceId:
+          type: string
+          maxLength: 255
+          description: Reporting client device identifier; defaults to "unknown".
     ProfileExportPayload:
       type: object
       additionalProperties: false
