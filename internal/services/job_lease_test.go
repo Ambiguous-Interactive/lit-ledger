@@ -33,16 +33,52 @@ func newJobLeaseTestRepository(t *testing.T) *db.JobLeaseRepository {
 }
 
 func TestEnrichmentJobServiceLeaseLossLeavesJobForSuccessor(t *testing.T) {
-	// Block the enricher mid-apply so a book is provably in flight when the
-	// lease dies, then close the lease store: the run's renewal fails, the
-	// worker must stop dispatching, cancel the admitted books' apply
-	// context, and — critically — leave the job row running and every book
-	// row pending for the successor instead of writing a cancellation or
-	// skips. The enricher returns only after it observed its apply context
-	// cancelled, so the lease-loss recording skip is exercised
-	// deterministically rather than by timing.
-	enricher := &leaseLossEnricher{}
+	// Table over the two ways an apply can end when the lease dies: cut off
+	// by the cancelled context, or completing its write anyway after the
+	// context was cancelled. Both must leave the row pending — recording
+	// either outcome would race the successor, which re-selects the same
+	// still-pending book.
+	for _, tc := range []struct {
+		name            string
+		outcomeOnCancel error
+	}{
+		{name: "apply cut off by the cancelled context", outcomeOnCancel: context.Canceled},
+		{name: "apply write completes despite the cancellation", outcomeOnCancel: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			enricher := &leaseLossEnricher{outcomeOnCancel: tc.outcomeOnCancel}
+			runLeaseLossScenario(t, enricher)
+
+			repo := enricher.repo
+			repo.mu.Lock()
+			defer repo.mu.Unlock()
+			job := repo.jobs[1]
+			if job == nil {
+				t.Fatal("the job row vanished")
+			}
+			if job.Status != models.EnrichmentJobStatusRunning {
+				t.Fatalf("job status = %q, want running: a lost lease must not write a terminal status", job.Status)
+			}
+			for bookID, book := range repo.books[1] {
+				if book.Status != models.EnrichmentJobBookStatusPending {
+					t.Errorf("book %d status = %q, want pending: a lost lease must not record outcomes or skips", bookID, book.Status)
+				}
+			}
+			if len(repo.books[1]) != 3 {
+				t.Fatalf("job has %d book rows, want 3", len(repo.books[1]))
+			}
+		})
+	}
+}
+
+// runLeaseLossScenario parks every admitted apply mid-flight, kills the
+// lease store, waits for the loss to cancel the applies, releases them, and
+// waits for the worker to settle. The enricher keeps the repo handle so the
+// caller can assert on the job and book rows.
+func runLeaseLossScenario(t *testing.T, enricher *leaseLossEnricher) {
+	t.Helper()
 	svc, repo := newTestEnrichmentServiceWithEnricher(t, []int64{1, 2, 3}, enricher)
+	enricher.repo = repo
 
 	d := dialect.NewSQLite()
 	leaseStore, err := db.NewDBWithDialect(d, filepath.Join(t.TempDir(), "lease-loss.db"), 1)
@@ -85,35 +121,21 @@ func TestEnrichmentJobServiceLeaseLossLeavesJobForSuccessor(t *testing.T) {
 	})
 	enricher.releaseAll()
 	waitFor(t, 2*time.Second, func() bool { return enricher.settled() >= enricher.admitted() && enricher.admitted() >= 1 })
-
-	repo.mu.Lock()
-	defer repo.mu.Unlock()
-	job := repo.jobs[1]
-	if job == nil {
-		t.Fatal("the job row vanished")
-	}
-	if job.Status != models.EnrichmentJobStatusRunning {
-		t.Fatalf("job status = %q, want running: a lost lease must not write a terminal status", job.Status)
-	}
-	for bookID, book := range repo.books[1] {
-		if book.Status != models.EnrichmentJobBookStatusPending {
-			t.Errorf("book %d status = %q, want pending: a lost lease must not record outcomes or skips", bookID, book.Status)
-		}
-	}
-	if len(repo.books[1]) != 3 {
-		t.Fatalf("job has %d book rows, want 3", len(repo.books[1]))
-	}
 }
 
 // leaseLossEnricher is an enrichmentBookEnricher whose applies park until
-// the test releases them, then answer with their apply context's error so
-// the run exercises exactly the lease-loss recording skip.
+// the test releases them, then answer with their apply context's state so
+// the run exercises exactly the lease-loss recording skip. outcomeOnCancel
+// selects what the apply reports after the context was cancelled: a
+// context error (apply cut off) or nil (the write completed anyway).
 type leaseLossEnricher struct {
-	mu       sync.Mutex
-	admits   int
-	applyCtx context.Context
-	release  chan struct{}
-	settledN int
+	mu              sync.Mutex
+	admits          int
+	applyCtx        context.Context
+	release         chan struct{}
+	settledN        int
+	outcomeOnCancel error
+	repo            *fakeEnrichmentRepo
 }
 
 func (e *leaseLossEnricher) EnrichAndApplyBook(ctx context.Context, _ int64, _ BulkApplyPolicy) (any, error) {
@@ -127,8 +149,8 @@ func (e *leaseLossEnricher) EnrichAndApplyBook(ctx context.Context, _ int64, _ B
 	e.mu.Lock()
 	e.settledN++
 	e.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	if ctx.Err() != nil {
+		return nil, e.outcomeOnCancel
 	}
 	return nil, nil
 }

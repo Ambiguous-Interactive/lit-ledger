@@ -1148,11 +1148,13 @@ dispatch:
 // so operators can filter the per-book table by confidence skips.
 // Unverified ISBNs and conflicting editions are skipped for manual review.
 //
-// The leaseLost probe guards the lease-loss boundary: when a book's apply
-// was cut off by a lost lease, its row stays pending so the successor
-// re-selects it. Recording this process's cancellation-flavored failure
-// would remove the book from the successor's pending set and strand the
-// book half-processed.
+// The leaseLost probe guards the lease-loss boundary: when this process
+// lost the job lease, its apply and its outcome are both stale — the
+// successor re-selects the book. This covers an apply cut off by the loss
+// (the row stays pending instead of being stranded failed) AND an apply
+// whose write completed despite the cancellation: recording a success here
+// would race the successor, which is re-selecting the same still-pending
+// book, so the outcome is deliberately left unwritten.
 //
 // After the audit row lands, processOne reads the parent job's running
 // counters from the repo and emits a TopicJobs ActionProgress event
@@ -1161,10 +1163,10 @@ dispatch:
 // counters reflect this call's outcome.
 func (s *EnrichmentJobService) processOne(ctx context.Context, jobID, bookID int64, policy BulkApplyPolicy, leaseLost func() bool) bool {
 	_, enrichErr := s.enrichmentSvc.EnrichAndApplyBook(ctx, bookID, policy)
-	if enrichErr != nil && ctx.Err() != nil && leaseLost != nil && leaseLost() {
-		// The apply stopped because this process lost the job lease, not
-		// because the book failed. Leave the pending row untouched so the
-		// new holder re-selects it.
+	if leaseLost != nil && leaseLost() && (enrichErr != nil || ctx.Err() != nil) {
+		// This process lost the job lease mid-run: leave the pending row
+		// untouched so the new holder re-selects the book, whatever the
+		// apply's outcome looked like on this side.
 		s.logger.WarnContext(ctx, "enrichment job service: book apply stopped by lease loss; leaving it pending",
 			"jobID", jobID, "bookID", bookID)
 		return true

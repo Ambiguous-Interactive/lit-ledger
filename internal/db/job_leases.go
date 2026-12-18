@@ -5,25 +5,29 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db/dialect"
 )
 
 // acquireJobLeaseHeadSQL is the single source of truth for the
 // exclusive-lease acquire statement's INSERT head. The conditional upsert is
 // the whole locking protocol: INSERT when no row exists yet, and
 // ON CONFLICT overwrite the row only when the stored lease has expired, so
-// an unexpired holder can never lose the lease to a racing acquirer.
-// `excluded` and the `WHERE` tail are valid in both SQLite (3.24+) and
-// Postgres (9.5+), keeping one portable statement.
+// an unexpired holder can never lose the lease to a racing acquirer. The %s
+// tokens are the lease clock expressions — see leaseClock. `excluded` and
+// the `WHERE` tail are valid in both SQLite (3.24+) and Postgres (9.5+),
+// keeping one portable statement shape.
 const acquireJobLeaseHeadSQL = `
 INSERT INTO job_leases (job_name, owner_token, expires_at)
-VALUES (?, ?, ?)
+VALUES (?, ?, %s + ?)
 `
 
 // renewJobLeaseSQL extends only the caller's own lease; a stolen or released
-// lease no longer matches owner_token, so the write affects zero rows.
+// lease no longer matches owner_token, so the write affects zero rows. The
+// %s token is the lease clock expression.
 const renewJobLeaseSQL = `
 UPDATE job_leases
-SET expires_at = ?
+SET expires_at = %s + ?
 WHERE job_name = ? AND owner_token = ?`
 
 // releaseJobLeaseSQL deletes only the caller's own lease; rows held by
@@ -31,6 +35,44 @@ WHERE job_name = ? AND owner_token = ?`
 const releaseJobLeaseSQL = `
 DELETE FROM job_leases
 WHERE job_name = ? AND owner_token = ?`
+
+// leaseClock reads the lease clock in unix milliseconds. On Postgres the
+// database's clock is authoritative: the deploy topology is multi-host, and
+// two containers comparing one row's expiry with their own host clocks
+// could disagree by their skew — a fast clock would steal a live lease and
+// double-run the job. SQLite is the single-node dialect by contract, so the
+// shared host clock is the only clock and binds as a parameter.
+//
+// expiryArgs returns the bound values for an "expires_at = clock + ttl"
+// operand: SQLite binds now and ttl separately, Postgres binds only the ttl
+// (the expression supplies now). compareArgs returns the extra "now" value
+// the conditional acquire's WHERE tail needs on SQLite; on Postgres the
+// expression supplies it.
+type leaseClock struct {
+	nowExpr string
+}
+
+func newLeaseClock(d dialect.Dialect) leaseClock {
+	if d.Name() == dialect.NamePostgres {
+		return leaseClock{nowExpr: "(extract(epoch from now()) * 1000)::bigint"}
+	}
+	return leaseClock{nowExpr: "?"}
+}
+
+func (c leaseClock) expiryArgs(d dialect.Dialect, ttl time.Duration) []any {
+	if d.Name() == dialect.NamePostgres {
+		return []any{ttl.Milliseconds()}
+	}
+	now := time.Now().UnixMilli()
+	return []any{now, ttl.Milliseconds()}
+}
+
+func (c leaseClock) compareArgs(d dialect.Dialect) []any {
+	if d.Name() == dialect.NamePostgres {
+		return nil
+	}
+	return []any{time.Now().UnixMilli()}
+}
 
 // JobLeaseRepository hands out exclusive, TTL-bounded leases for background
 // jobs. During a rolling deploy the old and the new container both run
@@ -66,20 +108,24 @@ func validateLeaseArgs(jobName, ownerToken string, ttl time.Duration) error {
 // TryAcquire grants the named job's lease to ownerToken for ttl when it is
 // free or held by an expired lease, and reports whether the caller now owns
 // it. A live (unexpired) holder always wins: acquired=false means another
-// process owns the job and this caller must skip its run.
+// process owns the job and this caller must skip its run. Expiry is judged
+// by the database's clock on Postgres (see leaseClock) so host clock skew
+// cannot steal a live lease.
 func (r *JobLeaseRepository) TryAcquire(ctx context.Context, jobName, ownerToken string, ttl time.Duration) (bool, error) {
 	if err := validateLeaseArgs(jobName, ownerToken, ttl); err != nil {
 		return false, err
 	}
-	now := time.Now().UnixMilli()
-	query := r.db.Dialect().RewritePlaceholders(
-		acquireJobLeaseHeadSQL + r.db.Dialect().OnConflictDoUpdate(
+	d := r.db.Dialect()
+	clock := newLeaseClock(d)
+	query := d.RewritePlaceholders(
+		fmt.Sprintf(acquireJobLeaseHeadSQL, clock.nowExpr) + r.db.Dialect().OnConflictDoUpdate(
 			" (job_name)",
-			"owner_token = excluded.owner_token, expires_at = excluded.expires_at WHERE job_leases.expires_at <= ?",
+			"owner_token = excluded.owner_token, expires_at = excluded.expires_at WHERE job_leases.expires_at <= "+clock.nowExpr,
 		),
 	)
+	args := append([]any{jobName, ownerToken}, append(clock.expiryArgs(d, ttl), clock.compareArgs(d)...)...)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; every value is still bound as a parameter
-	result, err := r.db.Writer().ExecContext(ctx, query, jobName, ownerToken, now+ttl.Milliseconds(), now)
+	result, err := r.db.Writer().ExecContext(ctx, query, args...)
 	if err != nil {
 		return false, fmt.Errorf("acquiring job lease %q: %w", jobName, err)
 	}
@@ -90,17 +136,20 @@ func (r *JobLeaseRepository) TryAcquire(ctx context.Context, jobName, ownerToken
 	return affected == 1, nil
 }
 
-// Renew extends the caller's lease to now+ttl and reports whether it still
-// belongs to ownerToken. renewed=false means the lease was lost (stolen
-// after expiry, or released); the caller must stop the job run.
+// Renew extends the caller's lease to clockNow+ttl and reports whether it
+// still belongs to ownerToken. renewed=false means the lease was lost
+// (stolen after expiry, or released); the caller must stop the job run.
+// Expiry is judged by the database's clock on Postgres (see leaseClock).
 func (r *JobLeaseRepository) Renew(ctx context.Context, jobName, ownerToken string, ttl time.Duration) (bool, error) {
 	if err := validateLeaseArgs(jobName, ownerToken, ttl); err != nil {
 		return false, err
 	}
-	now := time.Now().UnixMilli()
-	query := r.db.Dialect().RewritePlaceholders(renewJobLeaseSQL)
+	d := r.db.Dialect()
+	clock := newLeaseClock(d)
+	query := d.RewritePlaceholders(fmt.Sprintf(renewJobLeaseSQL, clock.nowExpr))
+	args := append(clock.expiryArgs(d, ttl), jobName, ownerToken)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; every value is still bound as a parameter
-	result, err := r.db.Writer().ExecContext(ctx, query, now+ttl.Milliseconds(), jobName, ownerToken)
+	result, err := r.db.Writer().ExecContext(ctx, query, args...)
 	if err != nil {
 		return false, fmt.Errorf("renewing job lease %q: %w", jobName, err)
 	}

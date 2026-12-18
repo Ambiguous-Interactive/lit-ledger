@@ -113,11 +113,21 @@ func (g *jobLeaseGuard) runExclusiveRenewing(ctx context.Context, jobName string
 			case <-workCtx.Done():
 				return
 			case <-renewTicker.C:
-				renewed, renewErr := g.leases.Renew(workCtx, jobName, g.ownerToken, ttl)
+				// Bound every renewal call to a fraction of the TTL: a
+				// renewal that hangs until the lease expires must lose
+				// here and stop the pass, not return success against a
+				// lease the successor already stole.
+				renewBudget := ttl / 3
+				if renewBudget <= 0 {
+					renewBudget = time.Second
+				}
+				renewCtx, cancelRenew := context.WithTimeout(workCtx, renewBudget)
+				renewed, renewErr := g.leases.Renew(renewCtx, jobName, g.ownerToken, ttl)
+				cancelRenew()
 				if renewErr != nil || !renewed {
-					// Renewal failed (database refused) or the lease was
-					// stolen: this process may no longer run the job, so
-					// stop the pass at its next context boundary.
+					// Renewal failed (database refused or too slow), or the
+					// lease was stolen: this process may no longer run the
+					// job, so stop the pass at its next context boundary.
 					g.logger.Warn("job lease lost mid-run; stopping the work",
 						slog.String("job", jobName))
 					cancelWork()
@@ -174,14 +184,22 @@ func (g *jobLeaseGuard) acquireJobLease(ctx context.Context, jobName string, ttl
 }
 
 // renew extends the session's lease; false means it was lost (stolen after
-// the TTL or the DB refused the write) and the caller must stop the work.
-// A leaseless session always reports renewal so the caller's behavior is
-// unchanged.
+// the TTL, the DB refused, or the renewal could not complete within a
+// fraction of the TTL) and the caller must stop the work. A leaseless
+// session always reports renewal so the caller's behavior is unchanged.
 func (s *jobLeaseSession) renew(ctx context.Context) bool {
 	if s == nil || s.guard == nil {
 		return true
 	}
-	renewed, err := s.guard.leases.Renew(ctx, s.jobName, s.guard.ownerToken, s.ttl)
+	// A renewal call that outlives the lease is indistinguishable from a
+	// loss by the time it returns, so bound it well inside the TTL.
+	budget := s.ttl / 3
+	if budget <= 0 {
+		budget = time.Second
+	}
+	renewCtx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	renewed, err := s.guard.leases.Renew(renewCtx, s.jobName, s.guard.ownerToken, s.ttl)
 	if err != nil {
 		s.guard.logger.Warn("renewing job lease; stopping the run",
 			slog.String("job", s.jobName), slog.Any("error", err))
