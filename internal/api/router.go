@@ -978,12 +978,13 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 		e.GET("/api/otel/events/export", otelHandler.ExportEvents)
 	}
 
-	// User content routes (ratings, reviews, reading status, personal recommendations)
+	// User content routes (ratings, reviews, reading status, reading progress, personal recommendations)
 	ratingRepo := db.NewUserRatingRepository(database)
 	reviewRepo := db.NewUserReviewRepository(database)
 	statusRepo := db.NewReadingStatusRepository(database)
 	personalRecRepo := db.NewPersonalRecommendationRepository(database)
-	userContentSvc := services.NewUserContentService(ratingRepo, reviewRepo, statusRepo, personalRecRepo, bookRepo, contactRepo)
+	progressRepo := db.NewReadingProgressRepository(database)
+	userContentSvc := services.NewUserContentService(ratingRepo, reviewRepo, statusRepo, personalRecRepo, progressRepo, bookRepo, contactRepo)
 	userContent := NewUserContentHandler(userContentSvc)
 
 	e.GET("/api/books/:id/rating", userContent.GetRating)
@@ -1001,6 +1002,10 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.DELETE("/api/books/:id/reading-status", userContent.DeleteReadingStatus)
 	e.GET("/api/reading-status", userContent.ListReadingStatuses)
 	e.GET("/api/reading-status/counts", userContent.ReadingStatusCounts)
+
+	e.GET("/api/books/:id/progress", userContent.GetReadingProgress)
+	e.PUT("/api/books/:id/progress", userContent.SetReadingProgress)
+	e.DELETE("/api/books/:id/progress", userContent.DeleteReadingProgress)
 
 	e.POST("/api/books/:id/recommend", userContent.RecommendToContact)
 	e.GET("/api/personal-recommendations/:id", userContent.GetPersonalRecommendation)

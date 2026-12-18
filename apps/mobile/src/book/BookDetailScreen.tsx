@@ -28,7 +28,9 @@ import {
 import {
   useBook,
   useBookEpubAssets,
+  useClearReadingProgress,
   useClearReadingStatus,
+  useReadingProgress,
   useReadingStatus,
   useSetReadingStatus,
 } from "./bookApi";
@@ -198,6 +200,7 @@ export default function BookDetailScreen({
           <Text style={styles.description}>{detail.summary}</Text>
         ) : null}
         <ReadingStatusControl bookId={bookId} styles={styles} />
+        <ReadingProgressControl bookId={bookId} styles={styles} />
       </View>
 
       <View style={styles.filesSection}>
@@ -451,6 +454,117 @@ function ReadingStatusControl({
           testID="book-status-save-error"
         >
           {saveFailure}
+        </Text>
+      )}
+    </View>
+  );
+}
+
+/** Formats a 0–1 fraction as the whole percent a reader has reached. */
+function progressPercentLabel(percentage: number): string {
+  const percent = Math.round(percentage * 100);
+  return `${String(Math.min(100, Math.max(0, percent)))}%`;
+}
+
+/**
+ * The reading-progress control. Until the position read settles it shows
+ * a loading note, and a failed read is distinct from an empty one: it
+ * offers a retry instead of pretending no position is recorded. Once read,
+ * one row shows how far through the work the reader is and the device
+ * that reported it, plus a clear affordance — no recorded position means
+ * no row at all. While a clear is in flight the row's controls disable,
+ * so a double press cannot interleave two writes; a failed clear surfaces
+ * a note and leaves the row in place for a retry. There is no manual
+ * position editor in the app yet: another device produces the recorded
+ * position.
+ */
+function ReadingProgressControl({
+  bookId,
+  styles,
+}: {
+  bookId: number;
+  styles: ReturnType<typeof createStyles>;
+}): React.JSX.Element | null {
+  const progress = useReadingProgress(bookId);
+  const clearProgress = useClearReadingProgress(bookId);
+  const busy = clearProgress.isPending;
+
+  if (progress.data === undefined) {
+    if (progress.isError) {
+      return (
+        <View style={styles.progressControl} testID="book-progress-control">
+          <Text
+            accessibilityRole="alert"
+            style={styles.progressError}
+            testID="book-progress-error"
+          >
+            Couldn&apos;t load reading progress.
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => void progress.refetch()}
+            style={({ pressed }) => [
+              styles.progressChoice,
+              pressed ? styles.pressedButton : null,
+            ]}
+            testID="book-progress-retry"
+          >
+            <Text style={styles.progressChoiceText}>Retry</Text>
+          </Pressable>
+        </View>
+      );
+    }
+    return (
+      <View style={styles.progressControl} testID="book-progress-control">
+        <Text style={styles.stateText} testID="book-progress-loading">
+          Loading progress…
+        </Text>
+      </View>
+    );
+  }
+
+  const recorded = progress.data;
+  if (recorded === null) {
+    return null;
+  }
+
+  const clearFailure = clearProgress.isError
+    ? "Couldn't clear reading progress."
+    : null;
+
+  return (
+    <View style={styles.progressControl} testID="book-progress-control">
+      <View
+        accessibilityState={{ disabled: busy }}
+        style={styles.progressRow}
+        testID="book-progress-row"
+      >
+        <View style={styles.progressText}>
+          <Text style={styles.progressValue}>
+            {progressPercentLabel(recorded.percentage)}
+          </Text>
+          <Text style={styles.progressMeta}>{recorded.device}</Text>
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          disabled={busy}
+          onPress={() => clearProgress.mutate()}
+          style={({ pressed }) => [
+            styles.progressClear,
+            pressed ? styles.pressedButton : null,
+          ]}
+          testID="book-progress-clear"
+        >
+          <Text style={styles.progressClearText}>Clear</Text>
+        </Pressable>
+      </View>
+      {clearFailure === null ? null : (
+        <Text
+          accessibilityRole="alert"
+          style={styles.progressError}
+          testID="book-progress-clear-error"
+        >
+          {clearFailure}
         </Text>
       )}
     </View>
@@ -739,6 +853,59 @@ function createStyles(theme: Theme) {
       color: colors.fg1,
     },
     statusError: {
+      ...typography.caption,
+      color: colors.error500,
+    },
+    progressControl: {
+      gap: 8,
+    },
+    progressRow: {
+      flexDirection: "row",
+      flexWrap: "wrap",
+      alignItems: "center",
+      gap: 8,
+    },
+    progressText: {
+      flex: 1,
+      gap: 2,
+    },
+    progressValue: {
+      ...typography.label,
+      color: colors.fg1,
+    },
+    progressMeta: {
+      ...typography.caption,
+      color: colors.fg3,
+    },
+    progressChoice: {
+      minHeight: 36,
+      paddingHorizontal: 12,
+      borderRadius: radii.md,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.bgElev,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    progressChoiceText: {
+      ...typography.label,
+      color: colors.fg2,
+    },
+    progressClear: {
+      minHeight: 36,
+      paddingHorizontal: 12,
+      borderRadius: radii.md,
+      borderWidth: 1,
+      borderColor: colors.borderStrong,
+      backgroundColor: colors.bgElev,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    progressClearText: {
+      ...typography.label,
+      color: colors.fg1,
+    },
+    progressError: {
       ...typography.caption,
       color: colors.error500,
     },

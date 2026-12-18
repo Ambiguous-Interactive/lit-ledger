@@ -597,6 +597,17 @@ func NewReadingStatusRepository(db *DB) *ReadingStatusRepository {
 	return &ReadingStatusRepository{db: db}
 }
 
+// ensureReadingStatusSQL records a work-level "reading" status for a book
+// without ever overwriting an existing one (ON CONFLICT DO NOTHING keeps the
+// recorded status and its stamps). It is the shared side-write for the two
+// progress paths — the KOReader device protocol (SaveKOReaderPosition) and
+// the session-authenticated progress API (ReadingProgressRepository.Upsert)
+// — so the "first progress starts the status, later progress never moves
+// it" rule cannot drift between them. Bound parameters, in order: book_id,
+// user_id, started_at, updated_at.
+const ensureReadingStatusSQL = `INSERT INTO reading_status (book_id, user_id, status, started_at, updated_at)
+			VALUES (?, ?, 'reading', ?, ?) `
+
 // Upsert inserts or updates a reading status for a book scoped to the given user.
 // It auto-sets started_at when status is "reading" and finished_at when status is
 // "read" or "abandoned". On conflict, existing non-null started_at/finished_at

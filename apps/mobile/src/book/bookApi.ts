@@ -1,7 +1,9 @@
 import {
   ApiError,
+  deleteReadingProgress,
   deleteReadingStatus,
   getBook,
+  getReadingProgress,
   getReadingStatus,
   listBookEPUBAssets,
   setReadingStatus,
@@ -58,6 +60,28 @@ export function useReadingStatus(bookId: number) {
   });
 }
 
+/**
+ * The principal's most recently reported reading position for one book, or
+ * null while none is recorded: the server answers 404 for the
+ * never-recorded case, which is the empty state rather than an error.
+ */
+export function useReadingProgress(bookId: number) {
+  const { scope, options } = useSessionApi();
+  return useQuery({
+    queryKey: [...scope, "book", bookId, "progress"],
+    queryFn: async () => {
+      try {
+        return (await getReadingProgress(bookId, options)).data;
+      } catch (caught) {
+        if (caught instanceof ApiError && caught.status === 404) {
+          return null;
+        }
+        throw caught;
+      }
+    },
+  });
+}
+
 /** Records or changes the principal's reading status for one book. */
 export function useSetReadingStatus(bookId: number) {
   const { scope, options } = useSessionApi();
@@ -96,6 +120,36 @@ export function useClearReadingStatus(bookId: number) {
       );
       void queryClient.invalidateQueries({
         queryKey: [...scope, "book", bookId, "reading-status"],
+      });
+    },
+  });
+}
+
+/** Removes the principal's reading progress for one book. */
+export function useClearReadingProgress(bookId: number) {
+  const { scope, options } = useSessionApi();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async () => {
+      try {
+        await deleteReadingProgress(bookId, options);
+      } catch (caught) {
+        // Another client may have cleared the position already, and a
+        // DELETE whose response was lost retries into the same 404. Either
+        // way the position is gone, so 404 completes the clear like
+        // success; every other error stays a failure.
+        if (caught instanceof ApiError && caught.status === 404) {
+          return;
+        }
+        throw caught;
+      }
+    },
+    onSuccess: () => {
+      // Install null before revalidating: if that read fails, the control
+      // still shows the cleared empty state rather than the old position.
+      queryClient.setQueryData([...scope, "book", bookId, "progress"], null);
+      void queryClient.invalidateQueries({
+        queryKey: [...scope, "book", bookId, "progress"],
       });
     },
   });

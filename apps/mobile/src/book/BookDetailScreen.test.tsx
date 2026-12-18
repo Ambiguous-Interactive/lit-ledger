@@ -157,10 +157,17 @@ interface StatusRequest {
   body: unknown;
 }
 
+/** One captured reading-progress API call, method plus parsed JSON body. */
+interface ProgressRequest {
+  method: string;
+  body: unknown;
+}
+
 let replies: Map<string, Reply[]>;
 let methodReplies: Map<string, Reply[]>;
 let requests: string[];
 let statusRequests: StatusRequest[];
+let progressRequests: ProgressRequest[];
 let root: Root;
 let container: HTMLElement;
 /** The chunks the fake sink captured before finish(). */
@@ -183,6 +190,22 @@ function recordStatusRequest(
     return;
   }
   statusRequests.push({
+    method: init?.method ?? "GET",
+    body:
+      typeof init?.body === "string"
+        ? (JSON.parse(init.body) as unknown)
+        : undefined,
+  });
+}
+
+function recordProgressRequest(
+  path: string,
+  init: RequestInit | undefined,
+): void {
+  if (!path.endsWith("/progress")) {
+    return;
+  }
+  progressRequests.push({
     method: init?.method ?? "GET",
     body:
       typeof init?.body === "string"
@@ -249,6 +272,29 @@ function noStatusReply(): Reply {
   };
 }
 
+function progressReply(percentage: number, device = "sidecar tablet"): Reply {
+  return {
+    status: 200,
+    body: {
+      data: {
+        id: 43,
+        bookId: 1,
+        percentage,
+        device,
+        deviceId: "device-9",
+        updatedAt: "2026-12-15T12:00:00Z",
+      },
+    },
+  };
+}
+
+function noProgressReply(): Reply {
+  return {
+    status: 404,
+    body: { error: { code: 404, message: "no reading progress recorded" } },
+  };
+}
+
 function statusButton(status: ReadingStatusValue): HTMLButtonElement | null {
   return document.querySelector<HTMLButtonElement>(
     `[data-testid="book-status-${status}"]`,
@@ -281,6 +327,34 @@ async function renderBookWithStatus(
       ).not.toBeNull();
       expect(
         document.querySelector('[data-testid="book-status-loading"]'),
+      ).toBeNull();
+    },
+    { timeout },
+  );
+}
+
+/**
+ * Renders the detail screen and waits for the progress read to settle. The
+ * settled control is either a row or nothing at all — no recorded progress
+ * renders no control — so settledness is the loading note's absence.
+ */
+async function renderBookWithProgress(
+  initial: Reply,
+  { timeout = 1_000 }: { timeout?: number } = {},
+): Promise<void> {
+  storeSession("token-a");
+  reply("/api/books/1", detail({}));
+  reply("/api/book-epub-assets", assets([]));
+  reply("/api/books/1/progress", initial);
+  await renderDetail();
+  await vi.waitFor(
+    () => {
+      // The settled control is either a row or nothing at all — no
+      // recorded progress renders no control — so settledness is the read
+      // having fired and the loading note being gone.
+      expect(progressRequests.length).toBeGreaterThan(0);
+      expect(
+        document.querySelector('[data-testid="book-progress-loading"]'),
       ).toBeNull();
     },
     { timeout },
@@ -370,6 +444,7 @@ beforeEach(() => {
   methodReplies = new Map();
   requests = [];
   statusRequests = [];
+  progressRequests = [];
   sinkChunks = [];
   router.back.mockReset();
   router.canGoBack.mockReset().mockReturnValue(true);
@@ -396,12 +471,16 @@ beforeEach(() => {
   // Books default to no reading status recorded; the detail screen's status
   // query reads this until a test queues a different answer.
   reply("/api/books/1/reading-status", noStatusReply());
+  // Books default to no reading progress recorded; the detail screen's
+  // progress query reads this until a test queues a different answer.
+  reply("/api/books/1/progress", noProgressReply());
   vi.stubGlobal(
     "fetch",
     async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input));
       requests.push(`${url.pathname}${url.search}`);
       recordStatusRequest(url.pathname, init);
+      recordProgressRequest(url.pathname, init);
       const methodKey = `${init?.method ?? "GET"} ${url.pathname}`;
       const queue =
         methodReplies.get(methodKey) ?? replies.get(url.pathname) ?? [];
@@ -1001,6 +1080,260 @@ describe("book detail reading status", () => {
     });
     expect(
       document.querySelector('[data-testid="book-status-loading"]'),
+    ).toBeNull();
+  });
+});
+
+describe("book detail reading progress", () => {
+  it("renders no progress row when nothing is recorded", async () => {
+    await renderBookWithProgress(noProgressReply());
+
+    expect(
+      document.querySelector('[data-testid="book-progress-row"]'),
+    ).toBeNull();
+    expect(
+      document.querySelector('[data-testid="book-progress-clear"]'),
+    ).toBeNull();
+    expect(progressRequests).toEqual([{ method: "GET", body: undefined }]);
+  });
+
+  it("renders the recorded percentage, its device and the clear affordance", async () => {
+    await renderBookWithProgress(progressReply(0.421, "sidecar tablet"));
+
+    expect(visibleText()).toContain("42%");
+    expect(visibleText()).toContain("sidecar tablet");
+    expect(
+      document.querySelector('[data-testid="book-progress-row"]'),
+    ).not.toBeNull();
+    expect(
+      document.querySelector('[data-testid="book-progress-clear"]'),
+    ).not.toBeNull();
+    expect(progressRequests).toEqual([{ method: "GET", body: undefined }]);
+  });
+
+  it("clears the recorded progress", async () => {
+    await renderBookWithProgress(progressReply(0.421, "sidecar tablet"));
+
+    // The DELETE succeeds with no body while the follow-up GET from the
+    // invalidation reports no progress recorded any more.
+    replyMethod("DELETE", "/api/books/1/progress", {
+      status: 200,
+      body: {},
+    });
+    reply("/api/books/1/progress", noProgressReply());
+    await press("book-progress-clear");
+
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('[data-testid="book-progress-row"]'),
+      ).toBeNull();
+    });
+    expect(progressRequests).toContainEqual({
+      method: "DELETE",
+      body: undefined,
+    });
+    expect(
+      document.querySelector('[data-testid="book-progress-clear"]'),
+    ).toBeNull();
+  });
+
+  it("treats a 404 clear as already cleared", async () => {
+    await renderBookWithProgress(progressReply(0.421, "sidecar tablet"));
+
+    // Another client cleared the position first: the DELETE answers 404,
+    // and the follow-up GET from the invalidation agrees the position is
+    // gone. That is a completed clear, not a failure.
+    replyMethod("DELETE", "/api/books/1/progress", {
+      status: 404,
+      body: { error: { code: 404, message: "resource not found" } },
+    });
+    reply("/api/books/1/progress", noProgressReply());
+    await press("book-progress-clear");
+
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('[data-testid="book-progress-row"]'),
+      ).toBeNull();
+    });
+    expect(visibleText()).not.toContain("Couldn't clear reading progress.");
+    expect(progressRequests).toContainEqual({
+      method: "DELETE",
+      body: undefined,
+    });
+  });
+
+  it("keeps the recorded progress on the screen when clearing fails", async () => {
+    await renderBookWithProgress(progressReply(0.421, "sidecar tablet"));
+
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/progress") && init?.method === "DELETE") {
+          recordProgressRequest(url.pathname, init);
+          return new Response(
+            JSON.stringify({ error: { code: 500, message: "clear failed" } }),
+            { status: 500 },
+          );
+        }
+        return baseFetch(input, init);
+      },
+    );
+
+    await press("book-progress-clear");
+
+    // The failed write keeps the recorded position, never navigates, and
+    // the row stays with the failure surfaced for another try.
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('[data-testid="book-progress-clear-error"]'),
+      ).not.toBeNull();
+    });
+    expect(visibleText()).toContain("Couldn't clear reading progress.");
+    expect(
+      document.querySelector('[data-testid="book-progress-row"]'),
+    ).not.toBeNull();
+    expect(
+      document.querySelector('[data-testid="book-progress-clear"]'),
+    ).not.toBeNull();
+    expect(router.back).not.toHaveBeenCalled();
+    expect(router.navigate).not.toHaveBeenCalled();
+    expect(progressRequests).toContainEqual({
+      method: "DELETE",
+      body: undefined,
+    });
+  });
+
+  it("blocks the clear affordance while the clear is in flight", async () => {
+    await renderBookWithProgress(progressReply(0.421, "sidecar tablet"));
+
+    let releaseDelete: (() => void) | null = null;
+    const pendingDelete = new Promise<Response>((resolve) => {
+      releaseDelete = () => {
+        resolve(new Response(undefined, { status: 200 }));
+      };
+    });
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/progress") && init?.method === "DELETE") {
+          recordProgressRequest(url.pathname, init);
+          return pendingDelete;
+        }
+        return baseFetch(input, init);
+      },
+    );
+
+    await press("book-progress-clear");
+
+    // The clear is in flight, so the affordance disables until it settles
+    // — a double press cannot interleave two writes.
+    await vi.waitFor(() => {
+      expect(
+        (
+          document.querySelector(
+            '[data-testid="book-progress-clear"]',
+          ) as HTMLButtonElement
+        ).disabled,
+      ).toBe(true);
+    });
+
+    await React.act(async () => {
+      releaseDelete?.();
+    });
+    await vi.waitFor(() => {
+      expect(
+        (
+          document.querySelector(
+            '[data-testid="book-progress-clear"]',
+          ) as HTMLButtonElement
+        ).disabled,
+      ).toBe(false);
+    });
+    expect(progressRequests).toContainEqual({
+      method: "DELETE",
+      body: undefined,
+    });
+  });
+
+  it("offers a retry when the progress read fails", async () => {
+    await renderBookWithProgress(
+      {
+        status: 500,
+        body: { error: { code: 500, message: "progress read failed" } },
+      },
+      { timeout: 10_000 },
+    );
+
+    expect(visibleText()).toContain("Couldn't load reading progress.");
+    expect(
+      document.querySelector('[data-testid="book-progress-retry"]'),
+    ).not.toBeNull();
+    expect(
+      document.querySelector('[data-testid="book-progress-row"]'),
+    ).toBeNull();
+
+    reply("/api/books/1/progress", progressReply(0.1, "web reader"));
+    await press("book-progress-retry");
+
+    await vi.waitFor(() => {
+      expect(visibleText()).toContain("10%");
+    });
+    expect(visibleText()).toContain("web reader");
+  });
+
+  it("shows a loading note while the progress read is in flight", async () => {
+    storeSession("token-a");
+    reply("/api/books/1", detail({}));
+    reply("/api/book-epub-assets", assets([]));
+    let releaseGet: (() => void) | null = null;
+    const pendingGet = new Promise<Response>((resolve) => {
+      releaseGet = () => {
+        resolve(
+          new Response(JSON.stringify(progressReply(0.1, "web reader").body), {
+            status: 200,
+          }),
+        );
+      };
+    });
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/progress")) {
+          recordProgressRequest(url.pathname, init);
+          return pendingGet;
+        }
+        return baseFetch(input, init);
+      },
+    );
+
+    await renderDetail();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('[data-testid="book-progress-control"]'),
+      ).not.toBeNull();
+    });
+    expect(
+      document.querySelector('[data-testid="book-progress-loading"]'),
+    ).not.toBeNull();
+    expect(visibleText()).toContain("Loading progress…");
+    expect(
+      document.querySelector('[data-testid="book-progress-row"]'),
+    ).toBeNull();
+
+    await React.act(async () => {
+      releaseGet?.();
+    });
+    await vi.waitFor(() => {
+      expect(visibleText()).toContain("10%");
+    });
+    expect(
+      document.querySelector('[data-testid="book-progress-loading"]'),
     ).toBeNull();
   });
 });

@@ -1504,6 +1504,20 @@ classifications:
       Delete caller's reading status; library-membership for the
       underlying book must be enforced at the repository layer.
   - method: GET
+    path: /api/books/:id/progress
+    classification: library-scoped
+    rationale: Caller's own reading progress for a book; library membership required.
+  - method: PUT
+    path: /api/books/:id/progress
+    classification: library-scoped
+    rationale: Set caller's reading progress; book must be in an accessible library.
+  - method: DELETE
+    path: /api/books/:id/progress
+    classification: library-scoped
+    rationale: >-
+      Delete caller's reading progress; library-membership for the
+      underlying book must be enforced at the repository layer.
+  - method: GET
     path: /api/reading-status
     classification: library-scoped
     rationale: >-

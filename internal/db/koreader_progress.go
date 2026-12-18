@@ -128,8 +128,7 @@ func (r *OPDSRepository) SaveKOReaderPosition(ctx context.Context, access OPDSAc
 		if _, err := tx.ExecContext(ctx, query, access.UserID, assetID, pos.Locator, pos.Percentage, pos.Device, pos.DeviceID, now); err != nil {
 			return models.UnixTime{}, fmt.Errorf("storing KOReader position: %w", err)
 		}
-		status := r.db.Dialect().RewritePlaceholders(`INSERT INTO reading_status (book_id, user_id, status, started_at, updated_at)
-			VALUES (?, ?, 'reading', ?, ?) ` + r.db.Dialect().OnConflictDoNothing(" (user_id, book_id)"))
+		status := r.db.Dialect().RewritePlaceholders(ensureReadingStatusSQL + r.db.Dialect().OnConflictDoNothing(" (user_id, book_id)"))
 		//#nosec G701 -- fixed SQL with bound book and reader data
 		if _, err := tx.ExecContext(ctx, status, bookID, access.UserID, now, now); err != nil {
 			return models.UnixTime{}, fmt.Errorf("starting work-level reading status: %w", err)

@@ -21,6 +21,18 @@ type setReadingStatusRequest struct {
 	Status string `json:"status"`
 }
 
+// setReadingProgressRequest carries the client-neutral progress update.
+// Percentage is a pointer so a missing field can be told apart from an
+// explicit 0 ("just opened") — a missing percentage is a validation error,
+// not a silent zero.
+type setReadingProgressRequest struct {
+	Percentage *float64 `json:"percentage"`
+	AssetID    string   `json:"assetId"`
+	Locator    string   `json:"locator"`
+	Device     string   `json:"device"`
+	DeviceID   string   `json:"deviceId"`
+}
+
 type recommendToContactRequest struct {
 	ContactID int64  `json:"contactId"`
 	Note      string `json:"note"`
@@ -266,6 +278,82 @@ func (h *UserContentHandler) DeleteReadingStatus(c *echo.Context) error {
 	}
 
 	if err := h.svc.DeleteReadingStatusForPrincipal(c.Request().Context(), principal, bookID); err != nil {
+		return handleError(c, err)
+	}
+
+	return c.NoContent(http.StatusNoContent)
+}
+
+// GetReadingProgress returns the caller's reading progress for a book.
+func (h *UserContentHandler) GetReadingProgress(c *echo.Context) error {
+	bookID, err := parseID(c, "id")
+	if err != nil {
+		return handleError(c, err)
+	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+
+	progress, err := h.svc.GetReadingProgressForPrincipal(c.Request().Context(), principal, bookID)
+	if err != nil {
+		return handleError(c, err)
+	}
+
+	return c.JSON(http.StatusOK, ItemResponse[models.ReadingProgress]{Data: *progress})
+}
+
+// SetReadingProgress creates or updates the caller's reading progress for a book.
+func (h *UserContentHandler) SetReadingProgress(c *echo.Context) error {
+	bookID, err := parseID(c, "id")
+	if err != nil {
+		return handleError(c, err)
+	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+
+	var req setReadingProgressRequest
+	if err := c.Bind(&req); err != nil {
+		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
+	}
+	if req.Percentage == nil {
+		return handleError(c, &services.ValidationError{Field: "percentage", Message: "is required"})
+	}
+
+	progress := &models.ReadingProgress{
+		Percentage: *req.Percentage,
+	}
+	if req.AssetID != "" {
+		progress.AssetID = &req.AssetID
+	}
+	if req.Locator != "" {
+		progress.Locator = &req.Locator
+	}
+	progress.Device = req.Device
+	progress.DeviceID = req.DeviceID
+
+	stored, err := h.svc.SetReadingProgressForPrincipal(c.Request().Context(), principal, bookID, progress)
+	if err != nil {
+		return handleError(c, err)
+	}
+
+	return c.JSON(http.StatusOK, ItemResponse[models.ReadingProgress]{Data: *stored})
+}
+
+// DeleteReadingProgress removes the caller's reading progress for a book.
+func (h *UserContentHandler) DeleteReadingProgress(c *echo.Context) error {
+	bookID, err := parseID(c, "id")
+	if err != nil {
+		return handleError(c, err)
+	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+
+	if err := h.svc.DeleteReadingProgressForPrincipal(c.Request().Context(), principal, bookID); err != nil {
 		return handleError(c, err)
 	}
 
