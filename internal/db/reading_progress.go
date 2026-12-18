@@ -33,15 +33,17 @@ func NewReadingProgressRepository(db *DB) *ReadingProgressRepository {
 // given user, and — mirroring the KOReader device protocol — records a
 // work-level "reading" status for the book when the user has none yet, in
 // the same transaction. An existing status is never overwritten: progress
-// updates only start the status, they do not move it.
-func (r *ReadingProgressRepository) Upsert(ctx context.Context, userID int64, progress *models.ReadingProgress) error {
+// updates only start the status, they do not move it. The stored row is read
+// and returned inside the write transaction, so a concurrent DELETE can
+// never turn a completed PUT into a 404.
+func (r *ReadingProgressRepository) Upsert(ctx context.Context, userID int64, progress *models.ReadingProgress) (*models.ReadingProgress, error) {
 	if err := requirePositiveUserID("reading progress repository", userID); err != nil {
-		return err
+		return nil, err
 	}
 	progress.UpdatedAt = models.Now()
 
 	writer := r.db.Writer()
-	_, err := withSerializableTx(ctx, writer, "save reading progress", func(tx *sql.Tx) (struct{}, error) {
+	stored, err := withSerializableTx(ctx, writer, "save reading progress", func(tx *sql.Tx) (*models.ReadingProgress, error) {
 		query := r.db.Dialect().RewritePlaceholders(
 			`INSERT INTO reading_progress (book_id, user_id, asset_id, locator, percentage, device, device_id, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -63,21 +65,32 @@ func (r *ReadingProgressRepository) Upsert(ctx context.Context, userID int64, pr
 			progress.DeviceID,
 			progress.UpdatedAt,
 		); err != nil {
-			return struct{}{}, fmt.Errorf("upserting reading progress: %w", err)
+			return nil, fmt.Errorf("upserting reading progress: %w", err)
 		}
 
 		status := r.db.Dialect().RewritePlaceholders(ensureReadingStatusSQL + r.db.Dialect().OnConflictDoNothing(" (user_id, book_id)"))
 		//#nosec G701 -- fixed SQL with bound book and reader data
 		if _, err := tx.ExecContext(ctx, status, progress.BookID, userID, progress.UpdatedAt, progress.UpdatedAt); err != nil {
-			return struct{}{}, fmt.Errorf("starting work-level reading status: %w", err)
+			return nil, fmt.Errorf("starting work-level reading status: %w", err)
 		}
-		return struct{}{}, nil
+		return r.scanProgress(ctx, tx, userID, progress.BookID)
 	})
-	return err
+	if err != nil {
+		return nil, err
+	}
+	return stored, nil
 }
 
-// GetByBookID retrieves the reading progress for the given user by book ID.
-func (r *ReadingProgressRepository) GetByBookID(ctx context.Context, userID, bookID int64) (*models.ReadingProgress, error) {
+// progressRowQuerier is the query surface shared by *sql.DB (reader pool)
+// and *sql.Tx (the write transaction).
+type progressRowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// scanProgress reads one reading_progress row through the given querier —
+// the reader pool for GetByBookID, the write transaction for the row Upsert
+// just stored.
+func (r *ReadingProgressRepository) scanProgress(ctx context.Context, q progressRowQuerier, userID, bookID int64) (*models.ReadingProgress, error) {
 	if err := requirePositiveUserID("reading progress repository", userID); err != nil {
 		return nil, err
 	}
@@ -88,7 +101,7 @@ func (r *ReadingProgressRepository) GetByBookID(ctx context.Context, userID, boo
 		`SELECT id, book_id, asset_id, locator, percentage, device, device_id, updated_at
 		FROM reading_progress WHERE user_id = ? AND book_id = ?`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id and book id are still bound as parameters
-	err := r.db.Reader().QueryRowContext(ctx, query, userID, bookID).Scan(
+	err := q.QueryRowContext(ctx, query, userID, bookID).Scan(
 		&progress.ID, &progress.BookID, &assetID, &locator, &progress.Percentage,
 		&progress.Device, &progress.DeviceID, &progress.UpdatedAt,
 	)
@@ -106,6 +119,14 @@ func (r *ReadingProgressRepository) GetByBookID(ctx context.Context, userID, boo
 		progress.Locator = &locator.String
 	}
 	return &progress, nil
+}
+
+// GetByBookID retrieves the reading progress for the given user by book ID.
+func (r *ReadingProgressRepository) GetByBookID(ctx context.Context, userID, bookID int64) (*models.ReadingProgress, error) {
+	if err := requirePositiveUserID("reading progress repository", userID); err != nil {
+		return nil, err
+	}
+	return r.scanProgress(ctx, r.db.Reader(), userID, bookID)
 }
 
 // Delete removes the reading progress for the given user by book ID.

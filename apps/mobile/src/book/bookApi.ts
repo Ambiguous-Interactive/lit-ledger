@@ -131,7 +131,18 @@ export function useClearReadingProgress(bookId: number) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async () => {
-      await deleteReadingProgress(bookId, options);
+      try {
+        await deleteReadingProgress(bookId, options);
+      } catch (caught) {
+        // Another client may have cleared the position already, and a
+        // DELETE whose response was lost retries into the same 404. Either
+        // way the position is gone, so 404 completes the clear like
+        // success; every other error stays a failure.
+        if (caught instanceof ApiError && caught.status === 404) {
+          return;
+        }
+        throw caught;
+      }
     },
     onSuccess: () => {
       // Install null before revalidating: if that read fails, the control

@@ -107,7 +107,7 @@ func runReadingProgressRepositoryContract(t *testing.T, database *DB) {
 	if _, err := repo.GetByBookID(ctx, 0, 1); err == nil {
 		t.Fatalf("GetByBookID(userID=0) returned nil error, want positive-userID guard failure")
 	}
-	if err := repo.Upsert(ctx, 0, &models.ReadingProgress{BookID: 1, Percentage: 0.5, Device: "x", DeviceID: "x"}); err == nil {
+	if _, err := repo.Upsert(ctx, 0, &models.ReadingProgress{BookID: 1, Percentage: 0.5, Device: "x", DeviceID: "x"}); err == nil {
 		t.Fatalf("Upsert(userID=0) returned nil error, want positive-userID guard failure")
 	}
 	if err := repo.Delete(ctx, 0, 1); err == nil {
@@ -132,8 +132,12 @@ func runReadingProgressRepositoryContract(t *testing.T, database *DB) {
 		Device:     readingProgressContractDevice,
 		DeviceID:   readingProgressContractDeviceID,
 	}
-	if err := repo.Upsert(ctx, userA, seed); err != nil {
+	storedRow, err := repo.Upsert(ctx, userA, seed)
+	if err != nil {
 		t.Fatalf("Upsert(seed) returned error: %v", err)
+	}
+	if storedRow.Percentage != 0.42 || storedRow.BookID != bookMainID || storedRow.Device != readingProgressContractDevice {
+		t.Fatalf("Upsert(seed) returned row %+v, want the stored seed row read inside the write transaction", storedRow)
 	}
 	got, err := repo.GetByBookID(ctx, userA, bookMainID)
 	if err != nil {
@@ -169,7 +173,7 @@ func runReadingProgressRepositoryContract(t *testing.T, database *DB) {
 
 	// --- Second upsert is last-write-wins on every field; omitted optional
 	// fields clear (NULL on disk), and an existing status is preserved. ---
-	if err := repo.Upsert(ctx, userA, &models.ReadingProgress{BookID: bookMainID, Percentage: 0.9, Device: "second", DeviceID: "second-1"}); err != nil {
+	if _, err := repo.Upsert(ctx, userA, &models.ReadingProgress{BookID: bookMainID, Percentage: 0.9, Device: "second", DeviceID: "second-1"}); err != nil {
 		t.Fatalf("Upsert(second) returned error: %v", err)
 	}
 	updated, err := repo.GetByBookID(ctx, userA, bookMainID)
@@ -209,7 +213,7 @@ func runReadingProgressRepositoryContract(t *testing.T, database *DB) {
 	if err != nil {
 		t.Fatalf("reading prior status: %v", err)
 	}
-	if err := repo.Upsert(ctx, userA, &models.ReadingProgress{BookID: bookPriorID, Percentage: 0.1, Device: "p", DeviceID: "p"}); err != nil {
+	if _, err := repo.Upsert(ctx, userA, &models.ReadingProgress{BookID: bookPriorID, Percentage: 0.1, Device: "p", DeviceID: "p"}); err != nil {
 		t.Fatalf("Upsert(prior-status book) returned error: %v", err)
 	}
 	afterPrior, err := statusRepo.GetByBookID(ctx, userA, bookPriorID)
@@ -221,7 +225,7 @@ func runReadingProgressRepositoryContract(t *testing.T, database *DB) {
 	}
 
 	// --- Cross-user isolation on the same book. ---
-	if err := repo.Upsert(ctx, userB, &models.ReadingProgress{BookID: bookMainID, Percentage: 0.05, Device: "b", DeviceID: "b-1"}); err != nil {
+	if _, err := repo.Upsert(ctx, userB, &models.ReadingProgress{BookID: bookMainID, Percentage: 0.05, Device: "b", DeviceID: "b-1"}); err != nil {
 		t.Fatalf("Upsert(userB same book) returned error: %v", err)
 	}
 	gotA, err := repo.GetByBookID(ctx, userA, bookMainID)
@@ -253,7 +257,7 @@ func runReadingProgressRepositoryContract(t *testing.T, database *DB) {
 
 	// --- Decoy: userB-only book is invisible to userA. ---
 	decoyBookID := createUserContentContractBook(t, database, readingProgressContractDecoyBookTitle)
-	if err := repo.Upsert(ctx, userB, &models.ReadingProgress{BookID: decoyBookID, Percentage: 0.5, Device: "d", DeviceID: "d"}); err != nil {
+	if _, err := repo.Upsert(ctx, userB, &models.ReadingProgress{BookID: decoyBookID, Percentage: 0.5, Device: "d", DeviceID: "d"}); err != nil {
 		t.Fatalf("Upsert(userB decoy) returned error: %v", err)
 	}
 	if got, err := repo.GetByBookID(ctx, userA, decoyBookID); !errors.Is(err, ErrNotFound) {
@@ -265,14 +269,14 @@ func runReadingProgressRepositoryContract(t *testing.T, database *DB) {
 
 	// --- CHECK constraints: percentage bounds and asset id shape. ---
 	bookInvalidID := createUserContentContractBook(t, database, readingProgressContractBookTitlePrefix+"Invalid")
-	if err := repo.Upsert(ctx, userA, &models.ReadingProgress{BookID: bookInvalidID, Percentage: 1.5, Device: "x", DeviceID: "x"}); err == nil {
+	if _, err := repo.Upsert(ctx, userA, &models.ReadingProgress{BookID: bookInvalidID, Percentage: 1.5, Device: "x", DeviceID: "x"}); err == nil {
 		t.Fatalf("Upsert(percentage 1.5) returned nil error, want CHECK constraint failure")
 	}
-	if err := repo.Upsert(ctx, userA, &models.ReadingProgress{BookID: bookInvalidID, Percentage: -0.1, Device: "x", DeviceID: "x"}); err == nil {
+	if _, err := repo.Upsert(ctx, userA, &models.ReadingProgress{BookID: bookInvalidID, Percentage: -0.1, Device: "x", DeviceID: "x"}); err == nil {
 		t.Fatalf("Upsert(percentage -0.1) returned nil error, want CHECK constraint failure")
 	}
 	badAsset := readingProgressContractAssetID[:35]
-	if err := repo.Upsert(ctx, userA, &models.ReadingProgress{BookID: bookInvalidID, Percentage: 0.5, AssetID: &badAsset, Device: "x", DeviceID: "x"}); err == nil {
+	if _, err := repo.Upsert(ctx, userA, &models.ReadingProgress{BookID: bookInvalidID, Percentage: 0.5, AssetID: &badAsset, Device: "x", DeviceID: "x"}); err == nil {
 		t.Fatalf("Upsert(35-char assetId) returned nil error, want CHECK constraint failure")
 	}
 }

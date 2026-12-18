@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"unicode/utf8"
 
 	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
 	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
@@ -234,16 +235,20 @@ func (s *UserContentService) SetReadingProgressForPrincipal(ctx context.Context,
 	if progress.Percentage < 0 || progress.Percentage > 1 {
 		return nil, &ValidationError{Field: "percentage", Message: "must be between 0 and 1"}
 	}
-	if progress.Locator != nil && (len(*progress.Locator) < 1 || len(*progress.Locator) > 4096) {
+	// Character counts, not bytes: the reading_progress CHECK constraints
+	// bound the same fields with SQL length(), which counts characters in
+	// both dialects, so a locator of 2,049 Japanese characters is valid
+	// exactly when the database will also accept it.
+	if progress.Locator != nil && (utf8.RuneCountInString(*progress.Locator) < 1 || utf8.RuneCountInString(*progress.Locator) > 4096) {
 		return nil, &ValidationError{Field: "locator", Message: "must be between 1 and 4096 characters"}
 	}
-	if progress.AssetID != nil && len(*progress.AssetID) != 36 {
+	if progress.AssetID != nil && utf8.RuneCountInString(*progress.AssetID) != 36 {
 		return nil, &ValidationError{Field: "assetId", Message: "must be the 36-character published asset identifier"}
 	}
-	if progress.Device != "" && len(progress.Device) > 255 {
+	if progress.Device != "" && utf8.RuneCountInString(progress.Device) > 255 {
 		return nil, &ValidationError{Field: "device", Message: "must be at most 255 characters"}
 	}
-	if progress.DeviceID != "" && len(progress.DeviceID) > 255 {
+	if progress.DeviceID != "" && utf8.RuneCountInString(progress.DeviceID) > 255 {
 		return nil, &ValidationError{Field: "deviceId", Message: "must be at most 255 characters"}
 	}
 	if err := s.requireBookVisibleForPrincipal(ctx, principal, bookID); err != nil {
@@ -256,10 +261,11 @@ func (s *UserContentService) SetReadingProgressForPrincipal(ctx context.Context,
 	if progress.DeviceID == "" {
 		progress.DeviceID = "unknown"
 	}
-	if err := s.progressRepo.Upsert(ctx, userID, progress); err != nil {
+	stored, err := s.progressRepo.Upsert(ctx, userID, progress)
+	if err != nil {
 		return nil, fmt.Errorf("upserting reading progress: %w", err)
 	}
-	return s.progressRepo.GetByBookID(ctx, userID, bookID)
+	return stored, nil
 }
 
 // GetReadingProgressForPrincipal retrieves reading progress only when the

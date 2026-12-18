@@ -497,6 +497,7 @@ var purgeAccountChildTables = []string{
 	"user_ratings",
 	"user_reviews",
 	"reading_status",
+	"reading_progress",
 	"push_subscriptions",
 	"device_registrations",
 	"notification_read_state",

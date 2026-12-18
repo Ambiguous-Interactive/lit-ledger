@@ -29,17 +29,21 @@ func TestReadingProgressRequiresSession(t *testing.T) {
 	book := seedBookAuthzBook(t, database, models.Book{LibraryID: library.ID, Title: "Progress Auth Book", Source: "manual"})
 
 	path := fmt.Sprintf("/api/books/%d/progress", book)
-	rec := doRequestWithHeaders(t, e, http.MethodGet, path, "", nil)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated GET progress status = %d, want 401. body=%s", rec.Code, rec.Body.String())
-	}
-	rec = doRequestWithHeaders(t, e, http.MethodPut, path, `{"percentage":0.5}`, nil)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated PUT progress status = %d, want 401. body=%s", rec.Code, rec.Body.String())
-	}
-	rec = doRequestWithHeaders(t, e, http.MethodDelete, path, "", nil)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated DELETE progress status = %d, want 401. body=%s", rec.Code, rec.Body.String())
+	for _, tc := range []struct {
+		name   string
+		method string
+		body   string
+	}{
+		{name: "get", method: http.MethodGet},
+		{name: "put", method: http.MethodPut, body: `{"percentage":0.5}`},
+		{name: "delete", method: http.MethodDelete},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doRequestWithHeaders(t, e, tc.method, path, tc.body, nil)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("unauthenticated %s progress status = %d, want 401. body=%s", tc.name, rec.Code, rec.Body.String())
+			}
+		})
 	}
 }
 
@@ -62,36 +66,55 @@ func TestReadingProgressRoundTrip(t *testing.T) {
 	pathA := fmt.Sprintf("/api/books/%d/progress", bookA)
 	pathB := fmt.Sprintf("/api/books/%d/progress", bookB)
 
-	// Missing percentage is a validation error, not a silent zero.
-	rec := doRequestWithHeaders(t, e, http.MethodPut, pathA, `{"device":"phone"}`, bearer(alice.Token))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("PUT progress without percentage status = %d, want 400. body=%s", rec.Code, rec.Body.String())
+	// Independent validation cases, each answering 400 on its own.
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "missing percentage", body: `{"device":"phone"}`},
+		{name: "percentage above one", body: `{"percentage":1.5}`},
+		{name: "negative percentage", body: `{"percentage":-0.1}`},
+		{name: "short asset id", body: `{"percentage":0.5,"assetId":"short"}`},
+		{name: "35-character asset id", body: `{"percentage":0.5,"assetId":"0123456789abcdef0123456789abcdef012"}`},
+		{name: "oversized ascii locator", body: fmt.Sprintf(`{"percentage":0.5,"locator":"%s"}`, strings.Repeat("x", 4097))},
+		{
+			// 4,097 Japanese characters are 12,291 bytes and 4,097
+			// characters: the service counts characters like the database
+			// CHECK does, so this is above the locator bound in both.
+			name: "locator above the character bound",
+			body: fmt.Sprintf(`{"percentage":0.5,"locator":"%s"}`, strings.Repeat("あ", 4097)),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doRequestWithHeaders(t, e, http.MethodPut, pathA, tc.body, bearer(alice.Token))
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("PUT progress with %s status = %d, want 400. body=%s", tc.name, rec.Code, rec.Body.String())
+			}
+		})
 	}
-	// Out-of-range percentage.
-	rec = doRequestWithHeaders(t, e, http.MethodPut, pathA, `{"percentage":1.5}`, bearer(alice.Token))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("PUT progress percentage 1.5 status = %d, want 400. body=%s", rec.Code, rec.Body.String())
-	}
-	// Malformed asset id (must be the 36-character asset identifier).
-	rec = doRequestWithHeaders(t, e, http.MethodPut, pathA, `{"percentage":0.5,"assetId":"short"}`, bearer(alice.Token))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("PUT progress with short assetId status = %d, want 400. body=%s", rec.Code, rec.Body.String())
-	}
-	// Locator beyond the device-protocol bound.
-	longLocator := fmt.Sprintf(`{"percentage":0.5,"locator":"%s"}`, strings.Repeat("x", 4097))
-	rec = doRequestWithHeaders(t, e, http.MethodPut, pathA, longLocator, bearer(alice.Token))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("PUT progress with oversized locator status = %d, want 400. body=%s", rec.Code, rec.Body.String())
+
+	// A multibyte locator within the character bound is valid: 2,000
+	// Japanese characters are 6,000 bytes but only 2,000 characters.
+	multibyteBody := fmt.Sprintf(`{"percentage":0.5,"locator":"%s"}`, strings.Repeat("あ", 2000))
+	rec := doRequestWithHeaders(t, e, http.MethodPut, pathA, multibyteBody, bearer(alice.Token))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT progress with 2000-character multibyte locator status = %d, want 200. body=%s", rec.Code, rec.Body.String())
 	}
 
 	// Nothing recorded yet: GET and DELETE answer 404.
-	rec = doRequestWithHeaders(t, e, http.MethodGet, pathA, "", bearer(alice.Token))
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("GET progress before any write status = %d, want 404. body=%s", rec.Code, rec.Body.String())
-	}
-	rec = doRequestWithHeaders(t, e, http.MethodDelete, pathA, "", bearer(alice.Token))
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("DELETE progress before any write status = %d, want 404. body=%s", rec.Code, rec.Body.String())
+	for _, tc := range []struct {
+		name   string
+		method string
+	}{
+		{name: "get", method: http.MethodGet},
+		{name: "delete", method: http.MethodDelete},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doRequestWithHeaders(t, e, tc.method, pathB, "", bearer(alice.Token))
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("%s progress before any write status = %d, want 404. body=%s", tc.name, rec.Code, rec.Body.String())
+			}
+		})
 	}
 
 	// First write with the full client-neutral payload.
@@ -229,15 +252,22 @@ func TestReadingProgressRequiresVisibleBooks(t *testing.T) {
 	}
 
 	progressRepo := db.NewReadingProgressRepository(database)
-	if err := progressRepo.Upsert(context.Background(), alice.UserID, &models.ReadingProgress{BookID: bookB, Percentage: 0.5, Device: "seed", DeviceID: "seed"}); err != nil {
+	if _, err := progressRepo.Upsert(context.Background(), alice.UserID, &models.ReadingProgress{BookID: bookB, Percentage: 0.5, Device: "seed", DeviceID: "seed"}); err != nil {
 		t.Fatalf("seeding hidden progress: %v", err)
 	}
-	rec = doRequestWithHeaders(t, e, http.MethodGet, fmt.Sprintf("/api/books/%d/progress", bookB), "", bearer(alice.Token))
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("hidden book GET progress status = %d, want 404. body=%s", rec.Code, rec.Body.String())
-	}
-	rec = doRequestWithHeaders(t, e, http.MethodDelete, fmt.Sprintf("/api/books/%d/progress", bookB), "", bearer(alice.Token))
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("hidden book DELETE progress status = %d, want 404. body=%s", rec.Code, rec.Body.String())
+	for _, tc := range []struct {
+		name   string
+		method string
+		want   int
+	}{
+		{name: "get", method: http.MethodGet, want: http.StatusNotFound},
+		{name: "delete", method: http.MethodDelete, want: http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doRequestWithHeaders(t, e, tc.method, fmt.Sprintf("/api/books/%d/progress", bookB), "", bearer(alice.Token))
+			if rec.Code != tc.want {
+				t.Fatalf("hidden book %s progress status = %d, want %d. body=%s", tc.name, rec.Code, tc.want, rec.Body.String())
+			}
+		})
 	}
 }

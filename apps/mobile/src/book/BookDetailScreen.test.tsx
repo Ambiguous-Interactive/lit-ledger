@@ -1137,6 +1137,31 @@ describe("book detail reading progress", () => {
     ).toBeNull();
   });
 
+  it("treats a 404 clear as already cleared", async () => {
+    await renderBookWithProgress(progressReply(0.421, "sidecar tablet"));
+
+    // Another client cleared the position first: the DELETE answers 404,
+    // and the follow-up GET from the invalidation agrees the position is
+    // gone. That is a completed clear, not a failure.
+    replyMethod("DELETE", "/api/books/1/progress", {
+      status: 404,
+      body: { error: { code: 404, message: "resource not found" } },
+    });
+    reply("/api/books/1/progress", noProgressReply());
+    await press("book-progress-clear");
+
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('[data-testid="book-progress-row"]'),
+      ).toBeNull();
+    });
+    expect(visibleText()).not.toContain("Couldn't clear reading progress.");
+    expect(progressRequests).toContainEqual({
+      method: "DELETE",
+      body: undefined,
+    });
+  });
+
   it("keeps the recorded progress on the screen when clearing fails", async () => {
     await renderBookWithProgress(progressReply(0.421, "sidecar tablet"));
 

@@ -367,10 +367,10 @@ func TestUserContentSurfacesRequireVisibleBooks(t *testing.T) {
 	assertBookAuthzBookIDList(t, e, fmt.Sprintf("/api/contacts/%d/personal-recommendations", contactID), bearer(alice.Token), []int64{bookA})
 
 	progressRepo := db.NewReadingProgressRepository(database)
-	if err := progressRepo.Upsert(ctx, alice.UserID, &models.ReadingProgress{BookID: bookA, Percentage: 0.25, Device: "visible", DeviceID: "visible-1"}); err != nil {
+	if _, err := progressRepo.Upsert(ctx, alice.UserID, &models.ReadingProgress{BookID: bookA, Percentage: 0.25, Device: "visible", DeviceID: "visible-1"}); err != nil {
 		t.Fatalf("upserting visible reading progress: %v", err)
 	}
-	if err := progressRepo.Upsert(ctx, alice.UserID, &models.ReadingProgress{BookID: bookB, Percentage: 0.75, Device: "hidden", DeviceID: "hidden-1"}); err != nil {
+	if _, err := progressRepo.Upsert(ctx, alice.UserID, &models.ReadingProgress{BookID: bookB, Percentage: 0.75, Device: "hidden", DeviceID: "hidden-1"}); err != nil {
 		t.Fatalf("upserting hidden reading progress: %v", err)
 	}
 	rec = doRequestWithHeaders(t, e, http.MethodGet, fmt.Sprintf("/api/books/%d/progress", bookA), "", bearer(alice.Token))
