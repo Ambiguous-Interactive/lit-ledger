@@ -599,8 +599,10 @@ func NewReadingStatusRepository(db *DB) *ReadingStatusRepository {
 
 // Upsert inserts or updates a reading status for a book scoped to the given user.
 // It auto-sets started_at when status is "reading" and finished_at when status is
-// "read" or "abandoned". On conflict, existing started_at/finished_at values are
-// preserved when the new ones are NULL.
+// "read" or "abandoned". On conflict, existing non-null started_at/finished_at
+// values are preserved; the auto-set stamps only fill a missing value, so
+// re-entering reading or switching read ↔ abandoned never erases the recorded
+// timestamps.
 func (r *ReadingStatusRepository) Upsert(ctx context.Context, userID int64, status *models.ReadingStatus) error {
 	if err := requirePositiveUserID("user content repository", userID); err != nil {
 		return err
@@ -621,8 +623,8 @@ func (r *ReadingStatusRepository) Upsert(ctx context.Context, userID int64, stat
 		VALUES (?, ?, ?, ?, ?, ?)
 		` + r.db.Dialect().OnConflictDoUpdate(" (user_id, book_id)", `
 			status = excluded.status,
-			started_at = COALESCE(excluded.started_at, reading_status.started_at),
-			finished_at = COALESCE(excluded.finished_at, reading_status.finished_at),
+			started_at = COALESCE(reading_status.started_at, excluded.started_at),
+			finished_at = COALESCE(reading_status.finished_at, excluded.finished_at),
 			updated_at = excluded.updated_at`))
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id and reading status fields are still bound as parameters
 	_, err := r.db.Writer().ExecContext(ctx,

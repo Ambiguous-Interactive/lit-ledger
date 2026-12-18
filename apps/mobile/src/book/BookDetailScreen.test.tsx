@@ -59,10 +59,16 @@ vi.mock("react-native", async () => {
   const Text = ({
     children,
     accessibilityRole,
+    testID,
   }: {
     children?: ReactNode;
     accessibilityRole?: string;
-  }): ReactJSX.Element => <span role={accessibilityRole}>{children}</span>;
+    testID?: string;
+  }): ReactJSX.Element => (
+    <span role={accessibilityRole} data-testid={testID}>
+      {children}
+    </span>
+  );
   const View = ({
     children,
     testID,
@@ -259,17 +265,26 @@ function selectedStatus(): ReadingStatusValue | null {
   return null;
 }
 
-async function renderBookWithStatus(initial: Reply): Promise<void> {
+async function renderBookWithStatus(
+  initial: Reply,
+  { timeout = 1_000 }: { timeout?: number } = {},
+): Promise<void> {
   storeSession("token-a");
   reply("/api/books/1", detail({}));
   reply("/api/book-epub-assets", assets([]));
   reply("/api/books/1/reading-status", initial);
   await renderDetail();
-  await vi.waitFor(() => {
-    expect(
-      document.querySelector('[data-testid="book-status-control"]'),
-    ).not.toBeNull();
-  });
+  await vi.waitFor(
+    () => {
+      expect(
+        document.querySelector('[data-testid="book-status-control"]'),
+      ).not.toBeNull();
+      expect(
+        document.querySelector('[data-testid="book-status-loading"]'),
+      ).toBeNull();
+    },
+    { timeout },
+  );
 }
 
 function epubResponse(bytes: Uint8Array): Response {
@@ -745,10 +760,14 @@ describe("book detail reading status", () => {
     await press("book-status-reading");
 
     // The failed write keeps the previous status, never navigates, and the
-    // row returns to an editable state.
+    // row returns to an editable state with the failure surfaced.
     await vi.waitFor(() => {
       expect(statusButton("reading")?.disabled).toBe(false);
+      expect(
+        document.querySelector('[data-testid="book-status-save-error"]'),
+      ).not.toBeNull();
     });
+    expect(visibleText()).toContain("Couldn't save reading status.");
     expect(selectedStatus()).toBe("reading");
     expect(
       document.querySelector('[data-testid="book-status-clear"]'),
@@ -819,5 +838,169 @@ describe("book detail reading status", () => {
       method: "PUT",
       body: { status: "reading" },
     });
+  });
+
+  it("shows the just-saved status when the refetch after saving fails", async () => {
+    await renderBookWithStatus(noStatusReply());
+
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (
+          url.pathname.endsWith("/reading-status") &&
+          init?.method === "PUT"
+        ) {
+          recordStatusRequest(url.pathname, init);
+          return new Response(JSON.stringify(statusReply("reading").body), {
+            status: 200,
+          });
+        }
+        if (url.pathname.endsWith("/reading-status")) {
+          // Every revalidation read after the write keeps failing.
+          return new Response(
+            JSON.stringify({ error: { code: 500, message: "read failed" } }),
+            { status: 500 },
+          );
+        }
+        return baseFetch(input, init);
+      },
+    );
+
+    await press("book-status-reading");
+
+    // The upserted payload is installed into the cache on success, so the
+    // selection and the clear affordance survive the failed refetch.
+    await vi.waitFor(() => {
+      expect(selectedStatus()).toBe("reading");
+    });
+    expect(
+      document.querySelector('[data-testid="book-status-clear"]'),
+    ).not.toBeNull();
+    expect(
+      document.querySelector('[data-testid="book-status-save-error"]'),
+    ).toBeNull();
+    expect(statusRequests).toContainEqual({
+      method: "PUT",
+      body: { status: "reading" },
+    });
+  });
+
+  it("clears the recorded status even when the refetch after clearing fails", async () => {
+    await renderBookWithStatus(statusReply("reading"));
+
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (
+          url.pathname.endsWith("/reading-status") &&
+          init?.method === "DELETE"
+        ) {
+          recordStatusRequest(url.pathname, init);
+          return new Response(undefined, { status: 200 });
+        }
+        if (url.pathname.endsWith("/reading-status")) {
+          return new Response(
+            JSON.stringify({ error: { code: 500, message: "read failed" } }),
+            { status: 500 },
+          );
+        }
+        return baseFetch(input, init);
+      },
+    );
+
+    await press("book-status-clear");
+
+    // The cache installs null on success, so the control is back to the
+    // empty state even though the revalidation read failed.
+    await vi.waitFor(() => {
+      expect(selectedStatus()).toBeNull();
+    });
+    expect(
+      document.querySelector('[data-testid="book-status-clear"]'),
+    ).toBeNull();
+    expect(
+      document.querySelector('[data-testid="book-status-save-error"]'),
+    ).toBeNull();
+    expect(statusRequests).toContainEqual({
+      method: "DELETE",
+      body: undefined,
+    });
+  });
+
+  it("offers a retry when the status read fails", async () => {
+    await renderBookWithStatus(
+      {
+        status: 500,
+        body: { error: { code: 500, message: "status read failed" } },
+      },
+      { timeout: 10_000 },
+    );
+
+    expect(visibleText()).toContain("Couldn't load reading status.");
+    expect(
+      document.querySelector('[data-testid="book-status-retry"]'),
+    ).not.toBeNull();
+    expect(statusButton("reading")).toBeNull();
+
+    reply("/api/books/1/reading-status", statusReply("reading"));
+    await press("book-status-retry");
+
+    await vi.waitFor(() => {
+      expect(selectedStatus()).toBe("reading");
+    });
+  });
+
+  it("shows a loading note while the status read is in flight", async () => {
+    storeSession("token-a");
+    reply("/api/books/1", detail({}));
+    reply("/api/book-epub-assets", assets([]));
+    let releaseGet: (() => void) | null = null;
+    const pendingGet = new Promise<Response>((resolve) => {
+      releaseGet = () => {
+        resolve(
+          new Response(JSON.stringify(statusReply("reading").body), {
+            status: 200,
+          }),
+        );
+      };
+    });
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/reading-status")) {
+          recordStatusRequest(url.pathname, init);
+          return pendingGet;
+        }
+        return baseFetch(input, init);
+      },
+    );
+
+    await renderDetail();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('[data-testid="book-status-control"]'),
+      ).not.toBeNull();
+    });
+    expect(
+      document.querySelector('[data-testid="book-status-loading"]'),
+    ).not.toBeNull();
+    expect(visibleText()).toContain("Loading status…");
+    expect(statusButton("reading")).toBeNull();
+
+    await React.act(async () => {
+      releaseGet?.();
+    });
+    await vi.waitFor(() => {
+      expect(selectedStatus()).toBe("reading");
+    });
+    expect(
+      document.querySelector('[data-testid="book-status-loading"]'),
+    ).toBeNull();
   });
 });

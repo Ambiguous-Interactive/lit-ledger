@@ -336,10 +336,14 @@ function readingStatusLabel(value: ReadingStatusValue): string {
 }
 
 /**
- * The reading-status row (M4b): one row of four choices plus a clear
- * affordance that only shows while a status is recorded — no status means
- * four unselected choices and no clear. While a write is in flight the
- * whole row disables, so a double press cannot interleave two writes.
+ * The reading-status control (M4b). Until the status read settles it shows
+ * a loading note, and a failed read is distinct from an empty one: it
+ * offers a retry instead of pretending no status is recorded. Once read,
+ * one row of four choices shows plus a clear affordance that only shows
+ * while a status is recorded — no status means four unselected choices and
+ * no clear. While a write is in flight the whole row disables, so a double
+ * press cannot interleave two writes; a failed write surfaces a note and
+ * leaves the row editable for a retry.
  */
 function ReadingStatusControl({
   bookId,
@@ -351,8 +355,48 @@ function ReadingStatusControl({
   const status = useReadingStatus(bookId);
   const setStatus = useSetReadingStatus(bookId);
   const clearStatus = useClearReadingStatus(bookId);
-  const current = status.data?.status ?? null;
   const busy = setStatus.isPending || clearStatus.isPending;
+
+  if (status.data === undefined) {
+    if (status.isError) {
+      return (
+        <View style={styles.statusControl} testID="book-status-control">
+          <Text
+            accessibilityRole="alert"
+            style={styles.statusError}
+            testID="book-status-error"
+          >
+            Couldn&apos;t load reading status.
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => void status.refetch()}
+            style={({ pressed }) => [
+              styles.statusChoice,
+              pressed ? styles.pressedButton : null,
+            ]}
+            testID="book-status-retry"
+          >
+            <Text style={styles.statusChoiceText}>Retry</Text>
+          </Pressable>
+        </View>
+      );
+    }
+    return (
+      <View style={styles.statusControl} testID="book-status-control">
+        <Text style={styles.stateText} testID="book-status-loading">
+          Loading status…
+        </Text>
+      </View>
+    );
+  }
+
+  const current = status.data?.status ?? null;
+  const saveFailure = clearStatus.isError
+    ? "Couldn't clear reading status."
+    : setStatus.isError
+      ? "Couldn't save reading status."
+      : null;
 
   return (
     <View style={styles.statusControl} testID="book-status-control">
@@ -400,6 +444,15 @@ function ReadingStatusControl({
           </Pressable>
         )}
       </View>
+      {saveFailure === null ? null : (
+        <Text
+          accessibilityRole="alert"
+          style={styles.statusError}
+          testID="book-status-save-error"
+        >
+          {saveFailure}
+        </Text>
+      )}
     </View>
   );
 }
@@ -684,6 +737,10 @@ function createStyles(theme: Theme) {
     statusClearText: {
       ...typography.label,
       color: colors.fg1,
+    },
+    statusError: {
+      ...typography.caption,
+      color: colors.error500,
     },
     pressedButton: {
       opacity: 0.82,

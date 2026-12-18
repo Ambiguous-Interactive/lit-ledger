@@ -39,11 +39,18 @@ const (
 	// (auto-set vs. caller-provided) cannot accidentally compare equal.
 	readingStatusExplicitStartedAtMillis = int64(1_600_000_000_000)
 
+	// readingStatusRepeatStartedAtMillis is a deterministic far-past
+	// millis used by the repeated-write preservation contract below. It is
+	// distinct from the `readingStatusForced*Millis` injector values and
+	// from `readingStatusExplicitStartedAtMillis` so an exact-equality
+	// failure can only come from this block's row.
+	readingStatusRepeatStartedAtMillis = int64(1_450_000_000_000)
+
 	// readingStatusTransitionStartedAtMillis is a deterministic past
 	// millis injected into `reading_status.started_at` before the
 	// "reading → read" transition Upsert. Pinning the pre-transition
-	// value lets the COALESCE(excluded.started_at,
-	// reading_status.started_at) preservation contract assert via exact
+	// value lets the COALESCE(reading_status.started_at,
+	// excluded.started_at) preservation contract assert via exact
 	// equality instead of comparing against the wall-clock auto-set value.
 	// Distinct from `readingStatusForced*Millis` and
 	// `readingStatusExplicitStartedAtMillis` so the three contracts
@@ -57,8 +64,9 @@ const (
 // the shared repository contract harness. The slice pins the documented
 // behaviors of the dual-DB conversion that routed every CRUD placeholder
 // through the dialect placeholder rewriter, the status auto-set rules for
-// reading/read/abandoned, the `COALESCE(excluded.started_at,
-// reading_status.started_at)` preservation contract, and the NULL on-disk
+// reading/read/abandoned, the `COALESCE(reading_status.started_at,
+// excluded.started_at)` preservation contract (stored non-null timestamps
+// win; stamps only fill gaps), and the NULL on-disk
 // shape of started_at / finished_at via raw probes.
 //
 // ReadingStatusRepository has NO Create method — Upsert is the only write
@@ -290,9 +298,10 @@ func runReadingStatusRepositoryContract(t *testing.T, database *DB) {
 	}
 
 	// --- Upsert second call that switches status="reading" → "read"
-	// without providing StartedAt. The COALESCE(excluded.started_at,
-	// reading_status.started_at) clause preserves the existing
-	// started_at. Use the deterministic-past injector to make the
+	// without providing StartedAt. The COALESCE(reading_status.started_at,
+	// excluded.started_at) clause preserves the existing
+	// started_at (excluded is NULL here, so this pins the NULL-excluded
+	// half of the contract). Use the deterministic-past injector to make the
 	// equality check exact.
 	forceReadingStatusStartedAt(t, database, userA, bookReadingID, readingStatusTransitionStartedAtMillis)
 	transition := &models.ReadingStatus{BookID: bookReadingID, Status: "read"}
@@ -310,7 +319,7 @@ func runReadingStatusRepositoryContract(t *testing.T, database *DB) {
 		t.Fatalf("Upsert(transition) StartedAt = nil, want preserved %d (COALESCE preservation)", readingStatusTransitionStartedAtMillis)
 	}
 	if gotTransitioned.StartedAt.Time.UnixMilli() != readingStatusTransitionStartedAtMillis {
-		t.Fatalf("Upsert(transition) StartedAt = %d, want %d (COALESCE(excluded.started_at, reading_status.started_at) must preserve existing)",
+		t.Fatalf("Upsert(transition) StartedAt = %d, want %d (COALESCE(reading_status.started_at, excluded.started_at) must preserve existing)",
 			gotTransitioned.StartedAt.Time.UnixMilli(), readingStatusTransitionStartedAtMillis)
 	}
 	if gotTransitioned.FinishedAt == nil {
@@ -352,7 +361,7 @@ func runReadingStatusRepositoryContract(t *testing.T, database *DB) {
 	// status="abandoned" and explicit FinishedAt=nil. The implementation
 	// must (a) auto-set FinishedAt to ~now (per the `if status == "read"
 	// || status == "abandoned"` branch) and (b) preserve StartedAt
-	// exactly via COALESCE(excluded.started_at, reading_status.started_at)
+	// exactly via COALESCE(reading_status.started_at, excluded.started_at)
 	// because the second Upsert passes a nil StartedAt that round-trips
 	// as SQL NULL through unixTimeToNullInt64.
 	bookReading2ID := createUserContentContractBook(t, database, readingStatusContractBookTitlePrefix+"Reading2")
@@ -394,7 +403,7 @@ func runReadingStatusRepositoryContract(t *testing.T, database *DB) {
 		t.Fatalf("Upsert(reading2→abandoned) StartedAt = nil, want preserved (COALESCE preservation)")
 	}
 	if gotReading2Abandoned.StartedAt.Time.UnixMilli() != capturedStartedAtMillis {
-		t.Fatalf("Upsert(reading2→abandoned) StartedAt = %d, want preserved %d (COALESCE(excluded.started_at, reading_status.started_at) must preserve existing)",
+		t.Fatalf("Upsert(reading2→abandoned) StartedAt = %d, want preserved %d (COALESCE(reading_status.started_at, excluded.started_at) must preserve existing)",
 			gotReading2Abandoned.StartedAt.Time.UnixMilli(), capturedStartedAtMillis)
 	}
 
@@ -424,12 +433,103 @@ func runReadingStatusRepositoryContract(t *testing.T, database *DB) {
 			gotExplicit.StartedAt.Time.UnixMilli(), readingStatusExplicitStartedAtMillis)
 	}
 
+	// --- Repeated-write preservation: re-stamping an existing timestamp
+	// must not erase the recorded one. The service layer Upserts a fresh
+	// model per write, so a repeat of status="reading" arrives with a
+	// newly auto-set excluded.started_at, and a read → abandoned switch
+	// arrives with a newly auto-set excluded.finished_at. The conflict
+	// clause must keep the stored non-null value in both cases (existing
+	// value wins; the stamp only fills a missing one), or a family
+	// member's "started reading" date drifts every time they re-enter
+	// reading.
+	//
+	// 1. Seed with an explicit far-past StartedAt (deterministic).
+	bookRepeatID := createUserContentContractBook(t, database, readingStatusContractBookTitlePrefix+"Repeat")
+	repeatStarted := models.FromUnixMilli(readingStatusRepeatStartedAtMillis)
+	repeatSeed := &models.ReadingStatus{
+		BookID:    bookRepeatID,
+		Status:    "reading",
+		StartedAt: &repeatStarted,
+	}
+	if err := repo.Upsert(ctx, userA, repeatSeed); err != nil {
+		t.Fatalf("Upsert(repeat seed) returned error: %v", err)
+	}
+	// 2. Repeat "reading" with a nil StartedAt: the fresh model auto-stamps
+	//    excluded.started_at to ~now, which must NOT replace the stored
+	//    far-past value.
+	if err := repo.Upsert(ctx, userA, &models.ReadingStatus{BookID: bookRepeatID, Status: "reading"}); err != nil {
+		t.Fatalf("Upsert(repeat reading) returned error: %v", err)
+	}
+	gotRepeat, err := repo.GetByBookID(ctx, userA, bookRepeatID)
+	if err != nil {
+		t.Fatalf("GetByBookID(repeat reading) returned error: %v", err)
+	}
+	if gotRepeat.StartedAt == nil {
+		t.Fatalf("Upsert(repeat reading) StartedAt = nil, want preserved %d", readingStatusRepeatStartedAtMillis)
+	}
+	if gotRepeat.StartedAt.Time.UnixMilli() != readingStatusRepeatStartedAtMillis {
+		t.Fatalf("Upsert(repeat reading) StartedAt = %d, want preserved %d (re-stamping must not erase started_at)",
+			gotRepeat.StartedAt.Time.UnixMilli(), readingStatusRepeatStartedAtMillis)
+	}
+	// 3. read with a nil FinishedAt: first finish, so FinishedAt stamps
+	//    ~now; capture it for step 4.
+	beforeRepeatRead := time.Now().UTC()
+	if err := repo.Upsert(ctx, userA, &models.ReadingStatus{BookID: bookRepeatID, Status: "read"}); err != nil {
+		t.Fatalf("Upsert(repeat read) returned error: %v", err)
+	}
+	afterRepeatRead := time.Now().UTC()
+	gotRepeatRead, err := repo.GetByBookID(ctx, userA, bookRepeatID)
+	if err != nil {
+		t.Fatalf("GetByBookID(repeat read) returned error: %v", err)
+	}
+	if gotRepeatRead.FinishedAt == nil {
+		t.Fatalf("Upsert(repeat read) FinishedAt = nil, want auto-set (status=read auto-sets FinishedAt)")
+	}
+	if delta := gotRepeatRead.FinishedAt.Time.Sub(beforeRepeatRead); delta < -time.Second {
+		t.Fatalf("Upsert(repeat read) FinishedAt %v is more than 1s before wall clock %v", gotRepeatRead.FinishedAt.Time, beforeRepeatRead)
+	}
+	if delta := afterRepeatRead.Sub(gotRepeatRead.FinishedAt.Time); delta < -time.Second {
+		t.Fatalf("Upsert(repeat read) FinishedAt %v is more than 1s after wall clock %v", gotRepeatRead.FinishedAt.Time, afterRepeatRead)
+	}
+	if gotRepeatRead.StartedAt == nil || gotRepeatRead.StartedAt.Time.UnixMilli() != readingStatusRepeatStartedAtMillis {
+		gotMillis := int64(-1)
+		if gotRepeatRead.StartedAt != nil {
+			gotMillis = gotRepeatRead.StartedAt.Time.UnixMilli()
+		}
+		t.Fatalf("Upsert(repeat read) StartedAt = %d, want preserved %d", gotMillis, readingStatusRepeatStartedAtMillis)
+	}
+	repeatFinishedMillis := gotRepeatRead.FinishedAt.Time.UnixMilli()
+	// 4. abandoned with a nil FinishedAt: excluded.finished_at stamps ~now,
+	//    which must NOT replace the captured read stamp.
+	if err := repo.Upsert(ctx, userA, &models.ReadingStatus{BookID: bookRepeatID, Status: "abandoned"}); err != nil {
+		t.Fatalf("Upsert(repeat abandoned) returned error: %v", err)
+	}
+	gotRepeatAbandoned, err := repo.GetByBookID(ctx, userA, bookRepeatID)
+	if err != nil {
+		t.Fatalf("GetByBookID(repeat abandoned) returned error: %v", err)
+	}
+	if gotRepeatAbandoned.FinishedAt == nil {
+		t.Fatalf("Upsert(repeat abandoned) FinishedAt = nil, want preserved %d", repeatFinishedMillis)
+	}
+	if gotRepeatAbandoned.FinishedAt.Time.UnixMilli() != repeatFinishedMillis {
+		t.Fatalf("Upsert(repeat abandoned) FinishedAt = %d, want preserved %d (re-stamping must not erase finished_at)",
+			gotRepeatAbandoned.FinishedAt.Time.UnixMilli(), repeatFinishedMillis)
+	}
+	if gotRepeatAbandoned.StartedAt == nil || gotRepeatAbandoned.StartedAt.Time.UnixMilli() != readingStatusRepeatStartedAtMillis {
+		gotMillis := int64(-1)
+		if gotRepeatAbandoned.StartedAt != nil {
+			gotMillis = gotRepeatAbandoned.StartedAt.Time.UnixMilli()
+		}
+		t.Fatalf("Upsert(repeat abandoned) StartedAt = %d, want preserved %d", gotMillis, readingStatusRepeatStartedAtMillis)
+	}
+
 	// --- ListByStatus("reading"): baseline + 2 contract rows.
 	//   - bookWantID:     transitioned want_to_read → reading
 	//   - bookAbandonedID: transitioned abandoned → reading (explicit Upsert)
 	// The `bookReadingID` row transitioned to "read" earlier,
-	// `bookReading2ID` transitioned to "abandoned", and the decoy uses
-	// "want_to_read", so all three are excluded from this filter.
+	// `bookReading2ID` and `bookRepeatID` transitioned to "abandoned", and
+	// the decoy uses "want_to_read", so all four are excluded from this
+	// filter.
 	//
 	// Inject deterministic-ascending updated_at on the two "reading" rows
 	// so the ORDER BY updated_at DESC assertion below is unambiguous.
@@ -522,12 +622,12 @@ func runReadingStatusRepositoryContract(t *testing.T, database *DB) {
 	if err != nil {
 		t.Fatalf("List(userA, 20, 0) returned error: %v", err)
 	}
-	if allTotal != baselineTotal+5 {
-		t.Fatalf("List(userA, 20, 0) total = %d, want %d (baseline=%d + 5 contract rows)",
-			allTotal, baselineTotal+5, baselineTotal)
+	if allTotal != baselineTotal+6 {
+		t.Fatalf("List(userA, 20, 0) total = %d, want %d (baseline=%d + 6 contract rows)",
+			allTotal, baselineTotal+6, baselineTotal)
 	}
-	if len(allList) != 5 {
-		t.Fatalf("List(userA, 20, 0) len = %d, want 5 (per-user scope)", len(allList))
+	if len(allList) != 6 {
+		t.Fatalf("List(userA, 20, 0) len = %d, want 6 (per-user scope)", len(allList))
 	}
 	// Per-user isolation: userA's unfiltered list must NOT contain userB's decoy.
 	if readingStatusListContainsBookID(allList, decoyBookID) {
@@ -553,8 +653,8 @@ func runReadingStatusRepositoryContract(t *testing.T, database *DB) {
 	// --- List clamp coverage scoped to userA. ---
 	if _, totalNegLimit, err := repo.List(ctx, userA, -1, 0); err != nil {
 		t.Fatalf("List(userA, -1, 0) returned error: %v", err)
-	} else if totalNegLimit != baselineTotal+5 {
-		t.Fatalf("List(userA, -1, 0) total = %d, want %d", totalNegLimit, baselineTotal+5)
+	} else if totalNegLimit != baselineTotal+6 {
+		t.Fatalf("List(userA, -1, 0) total = %d, want %d", totalNegLimit, baselineTotal+6)
 	}
 	if got, _, err := repo.List(ctx, userA, 2000, 0); err != nil {
 		t.Fatalf("List(userA, 2000, 0) returned error: %v", err)
@@ -571,12 +671,13 @@ func runReadingStatusRepositoryContract(t *testing.T, database *DB) {
 	//   bookReadID:      status=read
 	//   bookAbandonedID: status=reading (after explicit upsert above)
 	//   bookReading2ID:  status=abandoned (after reading→abandoned transition)
+	//   bookRepeatID:    status=abandoned (after repeated-write preservation)
 	// The decoy (status=want_to_read) belongs to userB, so it must NOT appear
 	// in userA's counts. Contract delta over userA's empty baseline:
 	//   want_to_read: +0 (userA owns none; the only want_to_read row is userB's decoy)
 	//   reading:      +2 (bookWantID, bookAbandonedID)
 	//   read:         +2 (bookReadingID, bookReadID)
-	//   abandoned:    +1 (bookReading2ID)
+	//   abandoned:    +2 (bookReading2ID, bookRepeatID)
 	gotCounts, err := repo.CountByStatus(ctx, userA)
 	if err != nil {
 		t.Fatalf("CountByStatus(userA after contract) returned error: %v", err)
@@ -585,7 +686,7 @@ func runReadingStatusRepositoryContract(t *testing.T, database *DB) {
 		"want_to_read": 0,
 		"reading":      2,
 		"read":         2,
-		"abandoned":    1,
+		"abandoned":    2,
 	}
 	for status, wantDelta := range wantDeltas {
 		base := baselineCounts[status]

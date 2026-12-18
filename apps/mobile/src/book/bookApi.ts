@@ -63,10 +63,15 @@ export function useSetReadingStatus(bookId: number) {
   const { scope, options } = useSessionApi();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (status: ReadingStatusValue) => {
-      await setReadingStatus(bookId, { status }, options);
-    },
-    onSuccess: () => {
+    mutationFn: async (status: ReadingStatusValue) =>
+      (await setReadingStatus(bookId, { status }, options)).data,
+    onSuccess: (data) => {
+      // Install the upserted payload before revalidating: if that read
+      // fails, the control still shows what the server just recorded.
+      queryClient.setQueryData(
+        [...scope, "book", bookId, "reading-status"],
+        data,
+      );
       void queryClient.invalidateQueries({
         queryKey: [...scope, "book", bookId, "reading-status"],
       });
@@ -83,6 +88,12 @@ export function useClearReadingStatus(bookId: number) {
       await deleteReadingStatus(bookId, options);
     },
     onSuccess: () => {
+      // Install null before revalidating: if that read fails, the control
+      // still shows the cleared empty state rather than the old selection.
+      queryClient.setQueryData(
+        [...scope, "book", bookId, "reading-status"],
+        null,
+      );
       void queryClient.invalidateQueries({
         queryKey: [...scope, "book", bookId, "reading-status"],
       });
