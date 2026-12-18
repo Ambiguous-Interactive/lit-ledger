@@ -751,6 +751,21 @@ export interface ReadingStatusExport {
   updatedAt: string;
 }
 
+export interface ReadingStatusPayload {
+  id: number;
+  bookId: number;
+  status: ReadingStatusValue;
+  startedAt?: string;
+  finishedAt?: string;
+  updatedAt: string;
+}
+
+export type ReadingStatusResponse = ItemResponse<ReadingStatusPayload>;
+
+export interface SetReadingStatusRequest {
+  status: ReadingStatusValue;
+}
+
 export interface ProfileExportPayload {
   exportedAt: string;
   profile: ProfilePayload;

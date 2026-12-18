@@ -1,5 +1,13 @@
-import { getBook, listBookEPUBAssets } from "@lit-ledger/api-client";
-import { useQuery } from "@tanstack/react-query";
+import {
+  ApiError,
+  deleteReadingStatus,
+  getBook,
+  getReadingStatus,
+  listBookEPUBAssets,
+  setReadingStatus,
+} from "@lit-ledger/api-client";
+import type { ReadingStatusValue } from "@lit-ledger/domain";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { useSessionApi } from "../data/MobileQueryProvider";
 
@@ -25,5 +33,59 @@ export function useBookEpubAssets(bookId: number) {
   return useQuery({
     queryKey: [...scope, "book", bookId, "epub-assets"],
     queryFn: async () => (await listBookEPUBAssets({ bookId }, options)).data,
+  });
+}
+
+/**
+ * The principal's reading status for one book, or null while none is
+ * recorded: the server answers 404 for the never-set case, which is the
+ * empty state rather than an error.
+ */
+export function useReadingStatus(bookId: number) {
+  const { scope, options } = useSessionApi();
+  return useQuery({
+    queryKey: [...scope, "book", bookId, "reading-status"],
+    queryFn: async () => {
+      try {
+        return (await getReadingStatus(bookId, options)).data;
+      } catch (caught) {
+        if (caught instanceof ApiError && caught.status === 404) {
+          return null;
+        }
+        throw caught;
+      }
+    },
+  });
+}
+
+/** Records or changes the principal's reading status for one book. */
+export function useSetReadingStatus(bookId: number) {
+  const { scope, options } = useSessionApi();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (status: ReadingStatusValue) => {
+      await setReadingStatus(bookId, { status }, options);
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: [...scope, "book", bookId, "reading-status"],
+      });
+    },
+  });
+}
+
+/** Removes the principal's reading status for one book. */
+export function useClearReadingStatus(bookId: number) {
+  const { scope, options } = useSessionApi();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async () => {
+      await deleteReadingStatus(bookId, options);
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: [...scope, "book", bookId, "reading-status"],
+      });
+    },
   });
 }

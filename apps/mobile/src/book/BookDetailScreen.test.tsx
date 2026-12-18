@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 import { focusManager } from "@tanstack/react-query";
 import type { JSX as ReactJSX, ReactNode } from "react";
-import type { BookDetailPayload } from "@lit-ledger/domain";
+import {
+  READING_STATUSES,
+  type BookDetailPayload,
+  type ReadingStatusValue,
+} from "@lit-ledger/domain";
 import * as React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -72,6 +76,7 @@ vi.mock("react-native", async () => {
     testID,
     accessibilityLabel,
     accessibilityRole,
+    accessibilityState,
     disabled,
   }: {
     children?: ReactNode;
@@ -79,12 +84,14 @@ vi.mock("react-native", async () => {
     testID?: string;
     accessibilityLabel?: string;
     accessibilityRole?: string;
+    accessibilityState?: { disabled?: boolean; selected?: boolean };
     disabled?: boolean;
   }): ReactJSX.Element => (
     <button
       type="button"
       role={accessibilityRole}
       aria-label={accessibilityLabel}
+      aria-pressed={accessibilityState?.selected === true ? true : undefined}
       data-testid={testID}
       onClick={onPress}
       disabled={disabled === true}
@@ -138,8 +145,16 @@ interface Reply {
   body: unknown;
 }
 
+/** One captured reading-status API call, method plus parsed JSON body. */
+interface StatusRequest {
+  method: string;
+  body: unknown;
+}
+
 let replies: Map<string, Reply[]>;
+let methodReplies: Map<string, Reply[]>;
 let requests: string[];
+let statusRequests: StatusRequest[];
 let root: Root;
 let container: HTMLElement;
 /** The chunks the fake sink captured before finish(). */
@@ -147,6 +162,27 @@ let sinkChunks: Uint8Array[];
 
 function reply(path: string, ...answers: Reply[]): void {
   replies.set(path, answers);
+}
+
+/** Queues answers for one method at a path, taking precedence over reply(). */
+function replyMethod(method: string, path: string, ...answers: Reply[]): void {
+  methodReplies.set(`${method} ${path}`, answers);
+}
+
+function recordStatusRequest(
+  path: string,
+  init: RequestInit | undefined,
+): void {
+  if (!path.endsWith("/reading-status")) {
+    return;
+  }
+  statusRequests.push({
+    method: init?.method ?? "GET",
+    body:
+      typeof init?.body === "string"
+        ? (JSON.parse(init.body) as unknown)
+        : undefined,
+  });
 }
 
 function detail(book: Partial<BookDetailPayload>): Reply {
@@ -184,6 +220,56 @@ function assets(files: { id: string; sizeBytes: number }[]): Reply {
       meta: { total: files.length, limit: 20, offset: 0 },
     },
   };
+}
+
+function statusReply(status: ReadingStatusValue): Reply {
+  return {
+    status: 200,
+    body: {
+      data: {
+        id: 42,
+        bookId: 1,
+        status,
+        updatedAt: "2026-12-15T12:00:00Z",
+      },
+    },
+  };
+}
+
+function noStatusReply(): Reply {
+  return {
+    status: 404,
+    body: { error: { code: 404, message: "no reading status recorded" } },
+  };
+}
+
+function statusButton(status: ReadingStatusValue): HTMLButtonElement | null {
+  return document.querySelector<HTMLButtonElement>(
+    `[data-testid="book-status-${status}"]`,
+  );
+}
+
+/** The one status whose choice is marked selected, or null for none. */
+function selectedStatus(): ReadingStatusValue | null {
+  for (const value of READING_STATUSES) {
+    if (statusButton(value)?.getAttribute("aria-pressed") === "true") {
+      return value;
+    }
+  }
+  return null;
+}
+
+async function renderBookWithStatus(initial: Reply): Promise<void> {
+  storeSession("token-a");
+  reply("/api/books/1", detail({}));
+  reply("/api/book-epub-assets", assets([]));
+  reply("/api/books/1/reading-status", initial);
+  await renderDetail();
+  await vi.waitFor(() => {
+    expect(
+      document.querySelector('[data-testid="book-status-control"]'),
+    ).not.toBeNull();
+  });
 }
 
 function epubResponse(bytes: Uint8Array): Response {
@@ -266,7 +352,9 @@ beforeEach(() => {
   ).IS_REACT_ACT_ENVIRONMENT = true;
   secureStore.clear();
   replies = new Map();
+  methodReplies = new Map();
   requests = [];
+  statusRequests = [];
   sinkChunks = [];
   router.back.mockReset();
   router.canGoBack.mockReset().mockReturnValue(true);
@@ -290,19 +378,28 @@ beforeEach(() => {
   shareEpub.openEpubWithReader.mockResolvedValue(undefined);
   // The provider validates the stored session with /api/auth/me on mount.
   reply("/api/auth/me", { status: 200, body: { data: principal } });
-  vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
-    const url = new URL(String(input));
-    requests.push(`${url.pathname}${url.search}`);
-    const queue = replies.get(url.pathname) ?? [];
-    const next = queue.length > 1 ? queue.shift() : queue[0];
-    if (!next) {
-      throw new TypeError(`unexpected request ${url.pathname}`);
-    }
-    if (next.status === 200 && ArrayBuffer.isView(next.body)) {
-      return epubResponse(next.body as Uint8Array);
-    }
-    return new Response(JSON.stringify(next.body), { status: next.status });
-  });
+  // Books default to no reading status recorded; the detail screen's status
+  // query reads this until a test queues a different answer.
+  reply("/api/books/1/reading-status", noStatusReply());
+  vi.stubGlobal(
+    "fetch",
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      requests.push(`${url.pathname}${url.search}`);
+      recordStatusRequest(url.pathname, init);
+      const methodKey = `${init?.method ?? "GET"} ${url.pathname}`;
+      const queue =
+        methodReplies.get(methodKey) ?? replies.get(url.pathname) ?? [];
+      const next = queue.length > 1 ? queue.shift() : queue[0];
+      if (!next) {
+        throw new TypeError(`unexpected request ${url.pathname}`);
+      }
+      if (next.status === 200 && ArrayBuffer.isView(next.body)) {
+        return epubResponse(next.body as Uint8Array);
+      }
+      return new Response(JSON.stringify(next.body), { status: next.status });
+    },
+  );
 });
 
 afterEach(async () => {
@@ -540,5 +637,187 @@ describe("book detail screen", () => {
     await press("book-detail-back");
     expect(router.back).not.toHaveBeenCalled();
     expect(router.navigate).toHaveBeenCalledWith("/catalog");
+  });
+});
+
+describe("book detail reading status", () => {
+  it("renders four choices with none selected and no clear when nothing is recorded", async () => {
+    await renderBookWithStatus(noStatusReply());
+
+    for (const value of READING_STATUSES) {
+      expect(statusButton(value)?.getAttribute("aria-pressed")).toBeNull();
+    }
+    expect(
+      document.querySelector('[data-testid="book-status-clear"]'),
+    ).toBeNull();
+    expect(statusRequests).toEqual([{ method: "GET", body: undefined }]);
+  });
+
+  it("sets a status from nothing", async () => {
+    await renderBookWithStatus(noStatusReply());
+
+    reply("/api/books/1/reading-status", statusReply("reading"));
+    await press("book-status-reading");
+
+    await vi.waitFor(() => {
+      expect(selectedStatus()).toBe("reading");
+    });
+    expect(statusRequests).toContainEqual({
+      method: "PUT",
+      body: { status: "reading" },
+    });
+    expect(
+      document.querySelector('[data-testid="book-status-clear"]'),
+    ).not.toBeNull();
+  });
+
+  it("moves from one status to another", async () => {
+    await renderBookWithStatus(statusReply("want_to_read"));
+    expect(selectedStatus()).toBe("want_to_read");
+
+    reply("/api/books/1/reading-status", statusReply("reading"));
+    await press("book-status-reading");
+
+    await vi.waitFor(() => {
+      expect(selectedStatus()).toBe("reading");
+    });
+    expect(statusRequests).toContainEqual({
+      method: "PUT",
+      body: { status: "reading" },
+    });
+    expect(statusRequests).not.toContainEqual({
+      method: "DELETE",
+      body: undefined,
+    });
+  });
+
+  it("clears the recorded status", async () => {
+    await renderBookWithStatus(statusReply("reading"));
+    expect(selectedStatus()).toBe("reading");
+    expect(
+      document.querySelector('[data-testid="book-status-clear"]'),
+    ).not.toBeNull();
+
+    // The DELETE succeeds with no body while the follow-up GET from the
+    // invalidation reports no status recorded any more.
+    replyMethod("DELETE", "/api/books/1/reading-status", {
+      status: 200,
+      body: {},
+    });
+    reply("/api/books/1/reading-status", noStatusReply());
+    await press("book-status-clear");
+
+    await vi.waitFor(() => {
+      expect(selectedStatus()).toBeNull();
+    });
+    expect(statusRequests).toContainEqual({
+      method: "DELETE",
+      body: undefined,
+    });
+    expect(
+      document.querySelector('[data-testid="book-status-clear"]'),
+    ).toBeNull();
+  });
+
+  it("keeps the recorded status on the screen when saving fails", async () => {
+    await renderBookWithStatus(statusReply("reading"));
+    expect(selectedStatus()).toBe("reading");
+
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (
+          url.pathname.endsWith("/reading-status") &&
+          init?.method === "PUT"
+        ) {
+          recordStatusRequest(url.pathname, init);
+          return new Response(
+            JSON.stringify({ error: { code: 500, message: "save failed" } }),
+            { status: 500 },
+          );
+        }
+        return baseFetch(input, init);
+      },
+    );
+
+    await press("book-status-reading");
+
+    // The failed write keeps the previous status, never navigates, and the
+    // row returns to an editable state.
+    await vi.waitFor(() => {
+      expect(statusButton("reading")?.disabled).toBe(false);
+    });
+    expect(selectedStatus()).toBe("reading");
+    expect(
+      document.querySelector('[data-testid="book-status-clear"]'),
+    ).not.toBeNull();
+    expect(router.back).not.toHaveBeenCalled();
+    expect(router.navigate).not.toHaveBeenCalled();
+    expect(statusRequests).toContainEqual({
+      method: "PUT",
+      body: { status: "reading" },
+    });
+  });
+
+  it("blocks double presses while a change is in flight", async () => {
+    await renderBookWithStatus(statusReply("reading"));
+
+    let releasePut: (() => void) | null = null;
+    const pendingPut = new Promise<Response>((resolve) => {
+      releasePut = () => {
+        resolve(
+          new Response(JSON.stringify(statusReply("reading").body), {
+            status: 200,
+          }),
+        );
+      };
+    });
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (
+          url.pathname.endsWith("/reading-status") &&
+          init?.method === "PUT"
+        ) {
+          recordStatusRequest(url.pathname, init);
+          return pendingPut;
+        }
+        return baseFetch(input, init);
+      },
+    );
+
+    await press("book-status-reading");
+
+    // The write is in flight, so every choice and the clear affordance
+    // disable until it settles — a double press cannot interleave writes.
+    await vi.waitFor(() => {
+      expect(statusButton("reading")?.disabled).toBe(true);
+    });
+    for (const value of READING_STATUSES) {
+      expect(statusButton(value)?.disabled).toBe(true);
+    }
+    expect(
+      (
+        document.querySelector(
+          '[data-testid="book-status-clear"]',
+        ) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    expect(selectedStatus()).toBe("reading");
+
+    await React.act(async () => {
+      releasePut?.();
+    });
+    await vi.waitFor(() => {
+      expect(statusButton("reading")?.disabled).toBe(false);
+    });
+    expect(statusRequests).toContainEqual({
+      method: "PUT",
+      body: { status: "reading" },
+    });
   });
 });
