@@ -113,12 +113,15 @@ func (g *jobLeaseGuard) runExclusiveRenewing(ctx context.Context, jobName string
 			case <-workCtx.Done():
 				return
 			case <-renewTicker.C:
-				// Bound every renewal call to a fraction of the TTL: a
-				// renewal that hangs until the lease expires must lose
-				// here and stop the pass, not return success against a
-				// lease the successor already stole.
+				// Bound every renewal call so a renewal that hangs cannot
+				// stall the stop path for longer than the budget: the
+				// budget is a fraction of the TTL with a one-second floor.
+				// Exclusivity itself is enforced by the conditional
+				// acquire — a late renewal against a stolen lease reports
+				// lost — so the floor only bounds how long a wedged
+				// renewal can delay the loss detection.
 				renewBudget := ttl / 3
-				if renewBudget <= 0 {
+				if renewBudget < time.Second {
 					renewBudget = time.Second
 				}
 				renewCtx, cancelRenew := context.WithTimeout(workCtx, renewBudget)
@@ -191,10 +194,13 @@ func (s *jobLeaseSession) renew(ctx context.Context) bool {
 	if s == nil || s.guard == nil {
 		return true
 	}
-	// A renewal call that outlives the lease is indistinguishable from a
-	// loss by the time it returns, so bound it well inside the TTL.
+	// A renewal call that hangs must not stall the loss detection past all
+	// bounds: cap it at a third of the TTL with a one-second floor. The
+	// exclusivity contract does not depend on the budget — a late renewal
+	// against a stolen lease reports lost — so the floor only bounds how
+	// long a wedged renewal can delay the verdict.
 	budget := s.ttl / 3
-	if budget <= 0 {
+	if budget < time.Second {
 		budget = time.Second
 	}
 	renewCtx, cancel := context.WithTimeout(ctx, budget)
