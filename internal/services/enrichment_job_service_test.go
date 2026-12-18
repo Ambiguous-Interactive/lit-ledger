@@ -1088,7 +1088,7 @@ func TestEnrichmentJobService_EditionReviewMarksSkipped(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			svc.processOne(t.Context(), jobID, 1, policy)
+			svc.processOne(t.Context(), jobID, 1, policy, nil)
 			books, _, err := repo.ListJobBooks(t.Context(), jobID, 100, 0)
 			if err != nil {
 				t.Fatal(err)
@@ -1131,7 +1131,7 @@ func TestEnrichmentJobService_LogsBookAuditWriteFailure(t *testing.T) {
 	// The fake repository injects ErrNotFound for an unknown job.
 	ctx, cancel := context.WithCancel(WithActivity(t.Context(), enrichmentSubResource, "123"))
 	cancel()
-	svc.processOne(ctx, 123, 1, BulkApplyPolicy{})
+	svc.processOne(ctx, 123, 1, BulkApplyPolicy{}, nil)
 
 	for _, diagnostic := range []string{"mark book processed", "jobID=123", "bookID=1", "status=skipped", db.ErrNotFound.Error()} {
 		if !strings.Contains(logs.String(), diagnostic) {

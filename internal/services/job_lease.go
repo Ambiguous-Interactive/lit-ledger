@@ -79,6 +79,56 @@ func (g *jobLeaseGuard) runExclusive(ctx context.Context, jobName string, ttl ti
 	return true, fn(ctx)
 }
 
+// runExclusiveRenewing is runExclusive for work with no known ceiling: the
+// lease is renewed on a ticker for as long as fn runs, and fn's context is
+// cancelled the moment a renewal fails — so a live holder keeps its lease
+// indefinitely while a dead one stops renewing and the successor can steal
+// the expired lease instead of waiting for the work to finish.
+func (g *jobLeaseGuard) runExclusiveRenewing(ctx context.Context, jobName string, ttl time.Duration, fn func(ctx context.Context) error) (bool, error) {
+	if g == nil || g.leases == nil {
+		return true, fn(ctx)
+	}
+	acquired, err := g.leases.TryAcquire(ctx, jobName, g.ownerToken, ttl)
+	if err != nil {
+		return false, fmt.Errorf("acquiring lease %q: %w", jobName, err)
+	}
+	if !acquired {
+		g.logger.Debug("job lease held by another process; skipping run",
+			slog.String("job", jobName))
+		return false, nil
+	}
+	defer g.release(ctx, jobName)
+
+	workCtx, cancelWork := context.WithCancel(ctx)
+	defer cancelWork()
+	renewInterval := ttl / 3
+	if renewInterval <= 0 {
+		renewInterval = time.Second
+	}
+	renewTicker := time.NewTicker(renewInterval)
+	defer renewTicker.Stop()
+	go func() {
+		for {
+			select {
+			case <-workCtx.Done():
+				return
+			case <-renewTicker.C:
+				renewed, renewErr := g.leases.Renew(workCtx, jobName, g.ownerToken, ttl)
+				if renewErr != nil || !renewed {
+					// Renewal failed (database refused) or the lease was
+					// stolen: this process may no longer run the job, so
+					// stop the pass at its next context boundary.
+					g.logger.Warn("job lease lost mid-run; stopping the work",
+						slog.String("job", jobName))
+					cancelWork()
+					return
+				}
+			}
+		}
+	}()
+	return true, fn(workCtx)
+}
+
 // release gives the lease back immediately so the next acquirer (usually
 // the surviving container after a deploy) does not wait out the TTL. The
 // release context detaches from cancellation: a SIGTERM mid-tick must not

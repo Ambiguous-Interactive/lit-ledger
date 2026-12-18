@@ -10,8 +10,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"strings"
 	"testing"
+
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 func TestMainAppliesGlobalBodyLimit(t *testing.T) {
@@ -78,7 +79,7 @@ func TestHealthRouteUsesItemResponseEnvelope(t *testing.T) {
 
 	foundHealthRoute := false
 	usesReadinessHandler := false
-	apiImportAliases, _ := collectImportAliases(file, "github.com/Ambiguous-Interactive/lit-ledger/internal/api")
+	apiNames, apiDotImported, _ := testutil.ImportLocalNames(file, "github.com/Ambiguous-Interactive/lit-ledger/internal/api")
 
 	ast.Inspect(file, func(node ast.Node) bool {
 		call, ok := node.(*ast.CallExpr)
@@ -102,7 +103,7 @@ func TestHealthRouteUsesItemResponseEnvelope(t *testing.T) {
 		// route must be wired to api.NewHealthHandler(...).Health rather
 		// than an ad-hoc closure whose body the envelope contract cannot
 		// see.
-		usesReadinessHandler = healthRouteUsesReadinessHandler(call.Args[1], apiImportAliases)
+		usesReadinessHandler = healthRouteUsesReadinessHandler(call.Args[1], apiNames, apiDotImported)
 		return false
 	})
 
@@ -115,8 +116,10 @@ func TestHealthRouteUsesItemResponseEnvelope(t *testing.T) {
 }
 
 // healthRouteUsesReadinessHandler reports whether expr is the method value
-// api.NewHealthHandler(<ping>).Health.
-func healthRouteUsesReadinessHandler(expr ast.Expr, apiAliases map[string]bool) bool {
+// <api>.NewHealthHandler(<ping>).Health, resolving the API package's local
+// names through [testutil.ImportLocalNames] (rule 19) so aliased and
+// dot-imported spellings pass the same way the real build resolves them.
+func healthRouteUsesReadinessHandler(expr ast.Expr, apiNames map[string]struct{}, apiDotImported bool) bool {
 	sel, ok := expr.(*ast.SelectorExpr)
 	if !ok || sel.Sel == nil || sel.Sel.Name != "Health" {
 		return false
@@ -125,43 +128,24 @@ func healthRouteUsesReadinessHandler(expr ast.Expr, apiAliases map[string]bool) 
 	if !ok {
 		return false
 	}
-	constructorSel, ok := constructor.Fun.(*ast.SelectorExpr)
-	if !ok || constructorSel.Sel == nil || constructorSel.Sel.Name != "NewHealthHandler" {
-		return false
-	}
-	pkg, ok := constructorSel.X.(*ast.Ident)
-	if !ok {
-		return false
-	}
-	return apiAliases[pkg.Name]
-}
-
-func collectImportAliases(file *ast.File, importPath string) (map[string]bool, bool) {
-	aliases := map[string]bool{}
-	hasDotImport := false
-
-	for _, imp := range file.Imports {
-		path, ok := stringExprValue(imp.Path, nil)
-		if !ok || path != importPath {
-			continue
+	if constructorSel, ok := constructor.Fun.(*ast.SelectorExpr); ok {
+		if constructorSel.Sel == nil || constructorSel.Sel.Name != "NewHealthHandler" {
+			return false
 		}
-
-		if imp.Name == nil {
-			aliases[defaultImportName(importPath)] = true
-			continue
+		pkg, ok := constructorSel.X.(*ast.Ident)
+		if !ok {
+			return false
 		}
-
-		switch imp.Name.Name {
-		case ".":
-			hasDotImport = true
-		case "_":
-			// Ignore blank imports for alias matching.
-		default:
-			aliases[imp.Name.Name] = true
-		}
+		_, aliased := apiNames[pkg.Name]
+		return aliased
 	}
-
-	return aliases, hasDotImport
+	// A dot-imported API package spells the constructor as a bare
+	// identifier.
+	if apiDotImported {
+		ident, ok := constructor.Fun.(*ast.Ident)
+		return ok && ident.Name == "NewHealthHandler"
+	}
+	return false
 }
 
 func buildTypeInfo(fset *token.FileSet, file *ast.File) *types.Info {
@@ -180,14 +164,6 @@ func buildTypeInfo(fset *token.FileSet, file *ast.File) *types.Info {
 
 	_, _ = cfg.Check(file.Name.Name, fset, []*ast.File{file}, info)
 	return info
-}
-
-func defaultImportName(importPath string) string {
-	parts := strings.Split(importPath, "/")
-	if len(parts) == 0 {
-		return ""
-	}
-	return parts[len(parts)-1]
 }
 
 func unwrapParenExpr(expr ast.Expr) ast.Expr {

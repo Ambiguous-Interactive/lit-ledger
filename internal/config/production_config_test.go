@@ -23,7 +23,7 @@ func clearProductionEnv(t *testing.T) {
 }
 
 // setProductionPostgres configures the database half of a valid production
-// environment so a test only has to vary the storage half.
+// environment so a table case only has to vary the storage half.
 func setProductionPostgres(t *testing.T) {
 	t.Helper()
 	t.Setenv("DEPLOYMENT_ENV", "production")
@@ -31,88 +31,94 @@ func setProductionPostgres(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://lit_ledger:secret@db.internal:5432/lit_ledger?sslmode=require")
 }
 
-func TestLoadProductionRejectsSQLiteDialect(t *testing.T) {
-	clearProductionEnv(t)
-	t.Setenv("DEPLOYMENT_ENV", "production")
-	t.Setenv("STORAGE_PROVIDER", "s3")
-	t.Setenv("STORAGE_S3_BUCKET", "lit-ledger-library")
-	t.Setenv("STORAGE_S3_REGION", "us-west-1")
+func TestLoadProductionDurabilityGuard(t *testing.T) {
+	// The cases mutate process environment via t.Setenv, so the table runs
+	// serially.
+	cases := []struct {
+		name      string
+		configure func(t *testing.T)
+		wantErr   []string // substrings the error must carry; empty means Load must succeed
+		wantProd  bool     // cfg.Production when Load succeeds
+		wantStgPr bool     // cfg.Storage.Production when Load succeeds
+	}{
+		{
+			name: "production on the SQLite dialect refuses to boot",
+			configure: func(t *testing.T) {
+				t.Setenv("DEPLOYMENT_ENV", "production")
+				t.Setenv("STORAGE_PROVIDER", "s3")
+				t.Setenv("STORAGE_S3_BUCKET", "lit-ledger-library")
+				t.Setenv("STORAGE_S3_REGION", "us-west-1")
+			},
+			wantErr: []string{"DEPLOYMENT_ENV", "DB_DIALECT", "postgres"},
+		},
+		{
+			name: "production with the default local provider refuses to boot",
+			configure: func(t *testing.T) {
+				// No STORAGE_PROVIDER: the default local provider must be
+				// refused in production even though STORAGE_PRODUCTION was
+				// never set — the deployment mode, not the storage
+				// variable, drives the guard.
+				setProductionPostgres(t)
+			},
+			wantErr: []string{"s3", "STORAGE_ALLOW_LOCAL_IN_PRODUCTION"},
+		},
+		{
+			name: "production with s3 storage boots with both guards armed",
+			configure: func(t *testing.T) {
+				setProductionPostgres(t)
+				t.Setenv("STORAGE_PROVIDER", "s3")
+				t.Setenv("STORAGE_S3_BUCKET", "lit-ledger-library")
+				t.Setenv("STORAGE_S3_REGION", "us-west-1")
+			},
+			wantProd:  true,
+			wantStgPr: true,
+		},
+		{
+			name: "the explicit durable-disk escape hatch boots production on local storage",
+			configure: func(t *testing.T) {
+				setProductionPostgres(t)
+				t.Setenv("STORAGE_PROVIDER", "local")
+				t.Setenv("STORAGE_ALLOW_LOCAL_IN_PRODUCTION", "true")
+			},
+			wantProd:  true,
+			wantStgPr: true,
+		},
+		{
+			name: "an unknown deployment mode is a configuration error",
+			configure: func(t *testing.T) {
+				t.Setenv("DEPLOYMENT_ENV", "staging")
+			},
+			wantErr: []string{"DEPLOYMENT_ENV", "development", "production"},
+		},
+	}
 
-	_, err := Load()
-	if err == nil {
-		t.Fatal("Load() with DEPLOYMENT_ENV=production on the SQLite dialect succeeded, want a boot refusal")
-	}
-	for _, want := range []string{"DEPLOYMENT_ENV", "DB_DIALECT", "postgres"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("Load() error %q does not mention %q", err.Error(), want)
-		}
-	}
-}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearProductionEnv(t)
+			tc.configure(t)
 
-func TestLoadProductionRejectsLocalStorage(t *testing.T) {
-	clearProductionEnv(t)
-	setProductionPostgres(t)
-	// No STORAGE_PROVIDER: the default local provider must be refused in
-	// production even though STORAGE_PRODUCTION was never set — the
-	// deployment mode, not the storage variable, drives the guard.
-
-	_, err := Load()
-	if err == nil {
-		t.Fatal("Load() with DEPLOYMENT_ENV=production and the default local storage provider succeeded, want a boot refusal")
-	}
-	for _, want := range []string{"s3", "STORAGE_ALLOW_LOCAL_IN_PRODUCTION"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("Load() error %q does not mention %q", err.Error(), want)
-		}
-	}
-}
-
-func TestLoadProductionAcceptsS3(t *testing.T) {
-	clearProductionEnv(t)
-	setProductionPostgres(t)
-	t.Setenv("STORAGE_PROVIDER", "s3")
-	t.Setenv("STORAGE_S3_BUCKET", "lit-ledger-library")
-	t.Setenv("STORAGE_S3_REGION", "us-west-1")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("Load() with production and s3 storage returned error: %v", err)
-	}
-	if !cfg.Production {
-		t.Error("cfg.Production = false, want true")
-	}
-	if !cfg.Storage.Production {
-		t.Error("cfg.Storage.Production = false, want the deployment mode to drive the storage guard")
-	}
-}
-
-func TestLoadProductionAllowsLocalWithExplicitEscapeHatch(t *testing.T) {
-	clearProductionEnv(t)
-	setProductionPostgres(t)
-	t.Setenv("STORAGE_PROVIDER", "local")
-	t.Setenv("STORAGE_ALLOW_LOCAL_IN_PRODUCTION", "true")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("Load() with the explicit local-disk escape hatch returned error: %v", err)
-	}
-	if !cfg.Production || !cfg.Storage.Production {
-		t.Errorf("cfg.Production=%v cfg.Storage.Production=%v, want both true", cfg.Production, cfg.Storage.Production)
-	}
-}
-
-func TestLoadDeploymentEnvValidation(t *testing.T) {
-	clearProductionEnv(t)
-	t.Setenv("DEPLOYMENT_ENV", "staging")
-
-	_, err := Load()
-	if err == nil {
-		t.Fatal("Load() with DEPLOYMENT_ENV=staging succeeded, want a value error")
-	}
-	for _, want := range []string{"DEPLOYMENT_ENV", "development", "production"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("Load() error %q does not mention %q", err.Error(), want)
-		}
+			cfg, err := Load()
+			if len(tc.wantErr) > 0 {
+				if err == nil {
+					t.Fatalf("Load() succeeded, want a boot refusal mentioning %v", tc.wantErr)
+				}
+				for _, want := range tc.wantErr {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("Load() error %q does not mention %q", err.Error(), want)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load() returned error: %v", err)
+			}
+			if cfg.Production != tc.wantProd {
+				t.Errorf("cfg.Production = %v, want %v", cfg.Production, tc.wantProd)
+			}
+			if cfg.Storage.Production != tc.wantStgPr {
+				t.Errorf("cfg.Storage.Production = %v, want %v", cfg.Storage.Production, tc.wantStgPr)
+			}
+		})
 	}
 }
 
@@ -140,6 +146,7 @@ func TestLoadProductionDataDirStillValidated(t *testing.T) {
 	t.Setenv("STORAGE_PROVIDER", "s3")
 	t.Setenv("STORAGE_S3_BUCKET", "lit-ledger-library")
 	t.Setenv("STORAGE_S3_REGION", "us-west-1")
+
 	base := t.TempDir()
 	blocked := filepath.Join(base, "occupied")
 	// A regular file occupies the DATA_DIR path so the directory validation
@@ -150,9 +157,7 @@ func TestLoadProductionDataDirStillValidated(t *testing.T) {
 	}
 	t.Setenv("DATA_DIR", blocked)
 
-	// DATA_DIR validation is unchanged by production mode: the mode guards
-	// durable placement, not writability.
 	if _, err := Load(); err == nil {
-		t.Fatal("Load() with an unwritable DATA_DIR in production succeeded, want the directory error")
+		t.Fatal("Load() with an occupied DATA_DIR in production succeeded, want the directory error")
 	}
 }

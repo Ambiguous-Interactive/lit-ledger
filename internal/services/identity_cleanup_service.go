@@ -242,9 +242,12 @@ func (s *IdentityCleanupService) safeUploadWork(ctx context.Context, activity st
 	}()
 	// Per-activity lease so each worker pass is exclusive across processes;
 	// the names are stable slugs of the human-readable activity so the old
-	// and the new container contend for the same row.
+	// and the new container contend for the same row. Pass length is not
+	// bounded by a known ceiling (a large upload backlog on slow storage),
+	// so the lease renews while the pass runs and the pass stops if the
+	// lease is lost mid-run.
 	leaseName := jobLeaseUploadWorker + ":" + jobLeaseActivitySlug(activity)
-	if _, err := s.leases.runExclusive(ctx, leaseName, jobLeaseSweepTTL, func(workCtx context.Context) error {
+	if _, err := s.leases.runExclusiveRenewing(ctx, leaseName, jobLeaseSweepTTL, func(workCtx context.Context) error {
 		return work(workCtx, retry)
 	}); err != nil && ctx.Err() == nil {
 		s.logger.Error("upload worker pass failed", slog.String("worker", activity), slog.Any("error", err))
@@ -288,9 +291,12 @@ func (s *IdentityCleanupService) safeSweep(ctx context.Context) {
 	}()
 	// The lease makes the sweep exclusive across processes: during a deploy
 	// overlap only the lease holder purges, so the old and the new
-	// container never run the same delete pass twice. A lost lease skips
-	// this sweep; the holder's sweep already covers the interval.
-	if _, err := s.leases.runExclusive(ctx, jobLeaseIdentityCleanup, jobLeaseSweepTTL, func(sweepCtx context.Context) error {
+	// container never run the same delete pass twice. The sweep length is
+	// not bounded by a known ceiling, so the lease renews while the sweep
+	// runs and the sweep's context cancels if the lease is lost mid-run —
+	// the pass stops at its next database call instead of running on a
+	// lease that now belongs to the successor.
+	if _, err := s.leases.runExclusiveRenewing(ctx, jobLeaseIdentityCleanup, jobLeaseSweepTTL, func(sweepCtx context.Context) error {
 		s.sweep(sweepCtx)
 		return nil
 	}); err != nil {

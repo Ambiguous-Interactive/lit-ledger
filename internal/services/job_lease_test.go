@@ -10,6 +10,8 @@ import (
 
 	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
 	"github.com/Ambiguous-Interactive/lit-ledger/internal/db/dialect"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/sources/connector"
 )
 
 func newJobLeaseTestRepository(t *testing.T) *db.JobLeaseRepository {
@@ -28,6 +30,90 @@ func newJobLeaseTestRepository(t *testing.T) *db.JobLeaseRepository {
 		t.Fatalf("RunMigrationsWithDialect(sqlite) returned error: %v", err)
 	}
 	return db.NewJobLeaseRepository(database)
+}
+
+func TestEnrichmentJobServiceLeaseLossLeavesJobForSuccessor(t *testing.T) {
+	// Block the enricher mid-apply so a book is provably in flight when the
+	// lease dies, then close the lease store: the run's renewal fails, the
+	// worker must stop dispatching, cancel the in-flight apply context, and
+	// — critically — leave the job row running and every book row pending
+	// for the successor instead of writing a cancellation or skips.
+	releaseBooks := make(chan struct{})
+	enricher := &fakeBookEnricher{fn: func(int64) error {
+		<-releaseBooks
+		return context.Canceled
+	}}
+	svc, repo := newTestEnrichmentService(t, []int64{1, 2, 3}, enricher)
+
+	d := dialect.NewSQLite()
+	leaseStore, err := db.NewDBWithDialect(d, filepath.Join(t.TempDir(), "lease-loss.db"), 1)
+	if err != nil {
+		t.Fatalf("NewDBWithDialect(sqlite) returned error: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := leaseStore.Close(); err != nil {
+			t.Errorf("Close(lease store) returned error: %v", err)
+		}
+	})
+	if err := db.RunMigrationsWithDialect(context.Background(), leaseStore.Writer(), d); err != nil {
+		t.Fatalf("RunMigrationsWithDialect(sqlite) returned error: %v", err)
+	}
+	svc.setJobLeases(db.NewJobLeaseRepository(leaseStore))
+
+	if _, _, err := svc.Enqueue(context.Background(), EnqueueRequest{}); err != nil {
+		t.Fatalf("Enqueue returned error: %v", err)
+	}
+	if err := svc.Start(context.Background()); err != nil {
+		t.Fatalf("Start returned error: %v", err)
+	}
+	t.Cleanup(func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = svc.Stop(stopCtx)
+	})
+
+	waitFor(t, 2*time.Second, func() bool { return enricher.callCount() >= 1 })
+
+	// Kill the lease store. Within three cancel-check ticks the run's
+	// renewal fails, dispatch stops, and the admitted books' context is
+	// cancelled.
+	if err := leaseStore.Close(); err != nil {
+		t.Fatalf("closing the lease store returned error: %v", err)
+	}
+	time.Sleep(3 * svc.cancelCheck)
+	close(releaseBooks)
+	time.Sleep(3 * svc.cancelCheck)
+
+	repo.mu.Lock()
+	defer repo.mu.Unlock()
+	job := repo.jobs[1]
+	if job == nil {
+		t.Fatal("the job row vanished")
+	}
+	if job.Status != models.EnrichmentJobStatusRunning {
+		t.Fatalf("job status = %q, want running: a lost lease must not write a terminal status", job.Status)
+	}
+	for bookID, book := range repo.books[1] {
+		if book.Status != models.EnrichmentJobBookStatusPending {
+			t.Errorf("book %d status = %q, want pending: a lost lease must not record outcomes or skips", bookID, book.Status)
+		}
+	}
+	if len(repo.books[1]) != 3 {
+		t.Fatalf("job has %d book rows, want 3", len(repo.books[1]))
+	}
+}
+
+// waitFor polls condition until it holds or the timeout elapses.
+func waitFor(t *testing.T, timeout time.Duration, condition func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if condition() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("condition did not hold within the timeout")
 }
 
 func TestJobLeaseGuardRunsWorkWhenLeaseFree(t *testing.T) {
@@ -139,13 +225,47 @@ func TestJobLeaseSessionRenewReportsTheftWithoutError(t *testing.T) {
 		t.Fatal("acquireJobLease returned nil on an uncontended lease, want a held session")
 	}
 	time.Sleep(20 * time.Millisecond) // let the nanosecond lease expire
-	if !thief.acquireJobLease(ctx, "stolen-job", time.Minute).renew(ctx) {
+	thiefSession := thief.acquireJobLease(ctx, "stolen-job", time.Minute)
+	if thiefSession == nil {
+		t.Fatal("the thief failed to hold the expired lease it raced for, want a held session")
+	}
+	if !thiefSession.renew(ctx) {
 		t.Fatal("the thief could not hold the expired lease it just acquired")
 	}
 	if session.renew(ctx) {
 		t.Fatal("renew succeeded after another holder stole the expired lease, want false")
 	}
 	session.release(ctx)
+}
+
+// TestJobLeaseRepositoryRenewExtendsExpiry pins the renew contract the
+// exclusivity gate cannot distinguish: a renewed lease must survive past
+// the ORIGINAL deadline, not just keep the same expiry value.
+func TestJobLeaseRepositoryRenewExtendsExpiry(t *testing.T) {
+	repo := newJobLeaseTestRepository(t)
+	holder := newJobLeaseGuard(repo, discardLogger())
+	contender := newJobLeaseGuard(repo, discardLogger())
+
+	ctx := context.Background()
+	session := holder.acquireJobLease(ctx, "renew-window-job", 2*time.Second)
+	if session == nil {
+		t.Fatal("acquireJobLease returned nil on an uncontended lease, want a held session")
+	}
+	time.Sleep(1200 * time.Millisecond) // still before the original 2s deadline
+	if !session.renew(ctx) {
+		t.Fatal("renew before the original deadline returned false, want the lease extended to renew+2s")
+	}
+	// Past the ORIGINAL deadline (2s) but before the renewed one (~3.2s):
+	// a renew implementation that left expires_at unchanged loses here.
+	stolen := contender.acquireJobLease(ctx, "renew-window-job", 2*time.Second)
+	if stolen != nil {
+		t.Fatal("acquire succeeded after the original deadline on a renewed lease, want the renewal to have extended the expiry")
+	}
+	time.Sleep(2200 * time.Millisecond) // past the renewed deadline (~3.2s)
+	reacquired := contender.acquireJobLease(ctx, "renew-window-job", 2*time.Second)
+	if reacquired == nil {
+		t.Fatal("acquire failed even after the renewed lease expired, want the steal")
+	}
 }
 
 func TestJobLeaseSessionLeaselessArmsAreNoOps(t *testing.T) {
@@ -172,15 +292,79 @@ func TestJobLeaseSessionLostLeaseReportsNil(t *testing.T) {
 	if session == nil {
 		t.Fatal("acquireJobLease returned nil on an uncontended lease, want a held session")
 	}
-	if other.acquireJobLease(ctx, "session-job", time.Minute) != nil {
+	thiefSession := other.acquireJobLease(ctx, "session-job", time.Minute)
+	if thiefSession != nil {
 		t.Fatal("acquireJobLease returned a session while another guard held the lease, want nil")
 	}
 	if !session.renew(ctx) {
 		t.Fatal("renew on a held session returned false, want true")
 	}
 	session.release(ctx)
-	if !holder.acquireJobLease(ctx, "session-job", time.Minute).renew(ctx) {
-		t.Fatal("re-acquiring after release failed to hold the lease")
+	reacquired := holder.acquireJobLease(ctx, "session-job", time.Minute)
+	if reacquired == nil {
+		t.Fatal("re-acquiring after release failed, want a held session")
+	}
+	if !reacquired.renew(ctx) {
+		t.Fatal("renew on the re-acquired session returned false, want true")
+	}
+}
+
+func TestJobLeaseGuardRenewingKeepsLeasePastOriginalTTL(t *testing.T) {
+	repo := newJobLeaseTestRepository(t)
+	holder := newJobLeaseGuard(repo, discardLogger())
+	other := newJobLeaseGuard(repo, discardLogger())
+
+	started := make(chan struct{})
+	type verdict struct {
+		ran bool
+		err error
+	}
+	holderDone := make(chan verdict, 1)
+	go func() {
+		ran, err := holder.runExclusiveRenewing(context.Background(), "long-pass", 100*time.Millisecond, func(ctx context.Context) error {
+			close(started)
+			// Hold well past the original TTL: the renewal ticker (~ttl/3)
+			// must keep the lease alive for the whole pass.
+			timer := time.NewTimer(400 * time.Millisecond)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+		holderDone <- verdict{ran: ran, err: err}
+	}()
+	<-started
+
+	// A mid-run contender must skip: the renewal keeps the original holder
+	// exclusive even after the TTL would have expired without it.
+	ran, err := other.runExclusiveRenewing(context.Background(), "long-pass", 100*time.Millisecond, func(context.Context) error {
+		t.Error("a contender ran the pass while a renewing holder kept its lease")
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("contender runExclusiveRenewing returned error: %v", err)
+	}
+	if ran {
+		t.Fatal("contender ran the pass mid-run, want the renewing holder to stay exclusive")
+	}
+
+	v := <-holderDone
+	if v.err != nil {
+		t.Fatalf("holder runExclusiveRenewing returned error: %v", v.err)
+	}
+	if !v.ran {
+		t.Fatal("holder runExclusiveRenewing skipped its own work, want ran=true")
+	}
+
+	// After the holder released, the contender runs normally.
+	ran, err = other.runExclusiveRenewing(context.Background(), "long-pass", 100*time.Millisecond, func(context.Context) error {
+		return nil
+	})
+	if err != nil || !ran {
+		t.Fatalf("post-release contender runExclusiveRenewing = (%v, %v), want (true, nil)", ran, err)
 	}
 }
 
@@ -202,15 +386,43 @@ func TestWithJobLeasesOptionWiresLeaseSetter(t *testing.T) {
 	repo := newJobLeaseTestRepository(t)
 
 	cleanup := NewIdentityCleanupService(nil, nil, nil, IdentityCleanupConfig{}, WithJobLeases(repo))
-	if cleanup.leases == nil || cleanup.leases.leases == nil {
+	if cleanup.leases == nil || cleanup.leases.leases != repo {
 		t.Fatal("WithJobLeases did not wire the lease repository into the identity cleanup service")
 	}
 
-	sourceSched, err := NewSourceSchedulerService(nil, nil, nil, WithJobLeases(repo))
-	if err == nil && sourceSched != nil {
-		if sourceSched.leases == nil {
-			t.Fatal("WithJobLeases did not wire the lease repository into the source scheduler service")
+	// The source scheduler constructor validates its dependencies before
+	// applying options, so the wiring test uses a real repository and an
+	// empty registry; a nil-deps call fails before WithJobLeases runs and
+	// would silently skip the assertion.
+	d := dialect.NewSQLite()
+	store, err := db.NewDBWithDialect(d, filepath.Join(t.TempDir(), "source-scheduler-wiring.db"), 1)
+	if err != nil {
+		t.Fatalf("NewDBWithDialect(sqlite) returned error: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("Close(sqlite) returned error: %v", err)
 		}
+	})
+	if err := db.RunMigrationsWithDialect(context.Background(), store.Writer(), d); err != nil {
+		t.Fatalf("RunMigrationsWithDialect(sqlite) returned error: %v", err)
+	}
+	sourceSched, err := NewSourceSchedulerService(
+		db.NewSourceConfigRepository(store),
+		connector.NewRegistry(),
+		nil,
+		WithJobLeases(repo),
+	)
+	if err != nil {
+		t.Fatalf("NewSourceSchedulerService returned error: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := sourceSched.Stop(); err != nil {
+			t.Errorf("source scheduler Stop returned error: %v", err)
+		}
+	})
+	if sourceSched.leases == nil || sourceSched.leases.leases != repo {
+		t.Fatal("WithJobLeases did not wire the lease repository into the source scheduler service")
 	}
 }
 

@@ -823,8 +823,9 @@ func (s *EnrichmentJobService) runOnePending() error {
 
 	// One exclusive lease per run: during a deploy overlap only the holder
 	// processes jobs, and a lost lease (acquire fails or renewal is refused
-	// later) skips or stops the run. Leaseless wiring keeps the old
-	// behavior: an empty session always renews and releases as a no-op.
+	// later) hands the run to the successor without touching the shared job
+	// state. Leaseless wiring keeps the old behavior: an empty session
+	// always renews and releases as a no-op.
 	lease := s.leases.acquireJobLease(ctx, jobLeaseEnrichmentWorker, s.enrichmentLeaseTTL())
 	if lease == nil {
 		return nil
@@ -879,7 +880,17 @@ func (s *EnrichmentJobService) runOnePending() error {
 		return fmt.Errorf("list pending: %w", err)
 	}
 
-	cancelled, auditFailures := s.runJob(ctx, job.ID, pending, policy, lease)
+	cancelled, leaseLost, auditFailures := s.runJob(ctx, job.ID, pending, policy, lease)
+	if leaseLost {
+		// Another process owns the job now. Every shared write — skipped
+		// rows and terminal status alike — would clobber the successor's
+		// view of the job, so the former holder stops without writing
+		// anything. Books still pending stay pending for the successor;
+		// the job row stays running so the successor picks it up.
+		s.logger.Warn("enrichment job service: job lease lost mid-run; leaving the job to the new holder",
+			"jobID", job.ID, "auditFailures", auditFailures)
+		return nil
+	}
 	if auditFailures > 0 {
 		reason := fmt.Sprintf("Unconfirmed book audit outcomes: %d. Check books with unknown outcomes for applied metadata before retrying.", auditFailures)
 		return s.finishIncompleteAudit(ctx, job.ID, cancelled, reason)
@@ -904,6 +915,14 @@ func (s *EnrichmentJobService) runOnePending() error {
 	// Leave time for readback if the write times out without returning its outcome.
 	deadline, _ := auditCtx.Deadline()
 	writeCtx, cancelWrite := context.WithDeadline(auditCtx, deadline.Add(-time.Second))
+	// The completion write is fenced by lease ownership: a renewal failure
+	// here means another process owns the job and must record the outcome.
+	if !lease.renew(writeCtx) {
+		cancelWrite()
+		s.logger.Warn("enrichment job service: job lease lost before completion write; leaving the job to the new holder",
+			"jobID", job.ID)
+		return nil
+	}
 	writeErr := s.repo.MarkJobCompleted(writeCtx, job.ID, final, nil)
 	cancelWrite()
 	if writeErr != nil {
@@ -997,22 +1016,35 @@ func (s *EnrichmentJobService) recordIncompleteAudit(ctx context.Context, jobID 
 // (`/api/otel/{logs,spans,events}?activityKind=enrichment_job&activityId=<jobID>`).
 // runJob dispatches the job's pending books to a bounded worker pool. The
 // lease session is renewed on the cancellation-check cadence so a live run
-// keeps its exclusive lease no matter how long the job runs; a renewal
-// failure stops dispatch exactly like a cancellation, because both mean
-// this process may no longer be the one allowed to run the job.
-func (s *EnrichmentJobService) runJob(ctx context.Context, jobID int64, bookIDs []int64, policy BulkApplyPolicy, lease *jobLeaseSession) (bool, int64) {
+// keeps its exclusive lease no matter how long the job runs.
+//
+// The leaseLost return value is distinct from cancellation on purpose: a
+// lost lease stops dispatch and cancels the admitted books' apply context
+// (no book may apply metadata once this process stopped owning the job),
+// but the caller must leave the shared job row untouched for the successor
+// instead of treating the loss as an API cancellation. Only a real API
+// cancellation returns cancelled=true.
+func (s *EnrichmentJobService) runJob(ctx context.Context, jobID int64, bookIDs []int64, policy BulkApplyPolicy, lease *jobLeaseSession) (cancelled, leaseLost bool, auditFailures int64) {
 	sem := make(chan struct{}, s.workerLimit)
 	var wg sync.WaitGroup
-	var auditFailures atomic.Int64
+	var auditFailureCount atomic.Int64
 	var cancelObserved atomic.Bool
+	var leaseLostObserved atomic.Bool
 	stopping := func() bool {
 		select {
 		case <-s.stopCh:
 			return true
 		default:
-			return cancelObserved.Load() || ctx.Err() != nil
+			return cancelObserved.Load() || leaseLostObserved.Load() || ctx.Err() != nil
 		}
 	}
+
+	// Admitted books run on their own context so a lost lease stops their
+	// apply steps mid-flight: an API-cancelled job deliberately lets
+	// admitted books finish and record their outcomes, while a lease loss
+	// must not apply metadata the successor may also be applying.
+	workCtx, cancelWork := context.WithCancel(ctx)
+	defer cancelWork()
 
 	checkTicker := time.NewTicker(s.cancelCheck)
 	defer checkTicker.Stop()
@@ -1026,7 +1058,11 @@ func (s *EnrichmentJobService) runJob(ctx context.Context, jobID int64, bookIDs 
 				return
 			case <-checkTicker.C:
 				if !lease.renew(checkCtx) {
-					cancelObserved.Store(true)
+					// Losing the lease is not a cancellation: stop this
+					// holder's dispatch and the admitted books' applies,
+					// but leave the job row for the successor.
+					leaseLostObserved.Store(true)
+					cancelWork()
 					return
 				}
 				current, err := s.repo.GetJob(checkCtx, jobID)
@@ -1078,17 +1114,27 @@ dispatch:
 					if !s.recordBookOutcome(auditCtx, jobID, id,
 						models.EnrichmentJobBookStatusFailed,
 						fmt.Sprintf("panic: %v", r)) {
-						auditFailures.Add(1)
+						auditFailureCount.Add(1)
 					}
 				}
 			}()
-			if !s.processOne(ctx, jobID, id, policy) {
-				auditFailures.Add(1)
+			if !s.processOne(workCtx, jobID, id, policy, leaseLostObserved.Load) {
+				auditFailureCount.Add(1)
 			}
 		}(bookID)
 	}
 	wg.Wait()
-	return stopping(), auditFailures.Load()
+	// A lease loss is deliberately NOT reported as a cancellation: the
+	// caller leaves the shared job state to the successor. Service stop
+	// and root-context cancellation keep the pre-lease cancellation
+	// semantics (the job is abandoned and marked for restart repair).
+	cancelled = cancelObserved.Load() || ctx.Err() != nil
+	select {
+	case <-s.stopCh:
+		cancelled = true
+	default:
+	}
+	return cancelled, leaseLostObserved.Load(), auditFailureCount.Load()
 }
 
 // processOne runs a single per-book enrichment call and records the
@@ -1102,13 +1148,27 @@ dispatch:
 // so operators can filter the per-book table by confidence skips.
 // Unverified ISBNs and conflicting editions are skipped for manual review.
 //
+// The leaseLost probe guards the lease-loss boundary: when a book's apply
+// was cut off by a lost lease, its row stays pending so the successor
+// re-selects it. Recording this process's cancellation-flavored failure
+// would remove the book from the successor's pending set and strand the
+// book half-processed.
+//
 // After the audit row lands, processOne reads the parent job's running
 // counters from the repo and emits a TopicJobs ActionProgress event
 // (when a bus is wired) so subscribers can render live progress without
 // polling. The progress read happens AFTER MarkBookProcessed so the
 // counters reflect this call's outcome.
-func (s *EnrichmentJobService) processOne(ctx context.Context, jobID, bookID int64, policy BulkApplyPolicy) bool {
+func (s *EnrichmentJobService) processOne(ctx context.Context, jobID, bookID int64, policy BulkApplyPolicy, leaseLost func() bool) bool {
 	_, enrichErr := s.enrichmentSvc.EnrichAndApplyBook(ctx, bookID, policy)
+	if enrichErr != nil && ctx.Err() != nil && leaseLost != nil && leaseLost() {
+		// The apply stopped because this process lost the job lease, not
+		// because the book failed. Leave the pending row untouched so the
+		// new holder re-selects it.
+		s.logger.WarnContext(ctx, "enrichment job service: book apply stopped by lease loss; leaving it pending",
+			"jobID", jobID, "bookID", bookID)
+		return true
+	}
 	auditCtx, auditCancel := context.WithTimeout(context.WithoutCancel(ctx), enrichmentAuditTimeout)
 	defer auditCancel()
 	status := models.EnrichmentJobBookStatusSucceeded

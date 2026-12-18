@@ -3928,9 +3928,11 @@ components:
           type: string
           enum:
             - ok
+            - unavailable
           description: >
-            `ok` only while the database answers the readiness check; the
-            503 verdict carries the same shape with status `unavailable`.
+            `ok` only while the database answers the readiness check;
+            `unavailable` accompanies the 503 verdict the route returns when
+            the database stops answering.
     HealthResponse:
       type: object
       additionalProperties: false
