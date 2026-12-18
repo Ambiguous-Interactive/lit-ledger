@@ -14,6 +14,7 @@ import {
   getAuthStatus,
   logout as logoutRequest,
   normalizeServerBaseUrl,
+  redeemInvitationForSession,
   refreshSession,
   startNativeOidcLogin,
 } from "./api";
@@ -37,6 +38,11 @@ export interface MobileAuthContextValue {
   error: string | null;
   beginOidcSignIn: (serverUrl: string) => Promise<NativeOidcAuthorization>;
   completeOidcSignIn: (code: string, state: string) => Promise<void>;
+  /** Redeems an invitation code against `serverUrl` and applies its session. */
+  redeemInviteSignIn: (
+    serverUrl: string,
+    invitationToken: string,
+  ) => Promise<void>;
   logout: () => Promise<void>;
   /** Ends the session after the server rejected `token` with a 401. */
   expireSession: (token: string) => void;
@@ -386,6 +392,22 @@ export function MobileAuthProvider({
     [applySession, completeOidcSignInOnce],
   );
 
+  // The invite deep link's redemption (M4a): one press spends the one-use
+  // code, the server creates the account, and the returned session applies
+  // through the same path as the OIDC callback's.
+  const redeemInviteSignIn = React.useCallback(
+    async (serverUrl: string, invitationToken: string): Promise<void> => {
+      const baseUrl = normalizeServerBaseUrl(serverUrl);
+      await requireCompatibleServer(baseUrl);
+      const payload = await redeemInvitationForSession(
+        baseUrl,
+        invitationToken,
+      );
+      await applySession(baseUrl, payload);
+    },
+    [applySession],
+  );
+
   const logout = React.useCallback(async (): Promise<void> => {
     const session = storedRef.current;
     try {
@@ -424,6 +446,7 @@ export function MobileAuthProvider({
       error,
       beginOidcSignIn,
       completeOidcSignIn,
+      redeemInviteSignIn,
       logout,
       expireSession,
       clearError: () => setError(null),
@@ -435,6 +458,7 @@ export function MobileAuthProvider({
       expireSession,
       logout,
       principal,
+      redeemInviteSignIn,
       serverBaseUrl,
       status,
       token,
