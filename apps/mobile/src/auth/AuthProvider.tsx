@@ -170,19 +170,12 @@ export function MobileAuthProvider({
     [clearRefreshTimer, endSession],
   );
 
-  const applySession = React.useCallback(
-    async (
+  const installSession = React.useCallback(
+    (
       baseUrl: string,
       payload: OidcCallbackPayload | RefreshSessionPayload,
-    ) => {
-      const generation = sessionGenerationRef.current;
+    ): void => {
       const session = toStoredSession(baseUrl, payload);
-      await queueSessionStorage(() => writeStoredSession(session));
-      if (sessionGenerationRef.current !== generation) {
-        // A reset ran while the session was being saved. Its clear was
-        // queued after this write, so the reset stays final.
-        return;
-      }
       storedRef.current = session;
       if (!mountedRef.current) {
         return;
@@ -199,7 +192,25 @@ export function MobileAuthProvider({
       setError(null);
       scheduleRefresh(session);
     },
-    [queueSessionStorage, scheduleRefresh],
+    [scheduleRefresh],
+  );
+
+  const applySession = React.useCallback(
+    async (
+      baseUrl: string,
+      payload: OidcCallbackPayload | RefreshSessionPayload,
+    ) => {
+      const generation = sessionGenerationRef.current;
+      const session = toStoredSession(baseUrl, payload);
+      await queueSessionStorage(() => writeStoredSession(session));
+      if (sessionGenerationRef.current !== generation) {
+        // A reset ran while the session was being saved. Its clear was
+        // queued after this write, so the reset stays final.
+        return;
+      }
+      installSession(baseUrl, payload);
+    },
+    [installSession, queueSessionStorage],
   );
 
   const runRefresh = React.useCallback(async () => {
@@ -272,6 +283,12 @@ export function MobileAuthProvider({
           normalizedSession.token,
         );
         if (!mountedRef.current) {
+          return;
+        }
+        if (storedRef.current !== null) {
+          // A newer session — an invite redemption or an OIDC callback —
+          // was applied while the saved session was being validated. It
+          // wins; installing the validated one here would overwrite it.
           return;
         }
         storedRef.current = normalizedSession;
@@ -394,7 +411,10 @@ export function MobileAuthProvider({
 
   // The invite deep link's redemption (M4a): one press spends the one-use
   // code, the server creates the account, and the returned session applies
-  // through the same path as the OIDC callback's.
+  // through the same path as the OIDC callback's. If writing the session to
+  // secure storage fails, the invitation is already spent — pressing Join
+  // again would only answer 409 — so the retained payload still installs
+  // the session for this run instead of being lost.
   const redeemInviteSignIn = React.useCallback(
     async (serverUrl: string, invitationToken: string): Promise<void> => {
       const baseUrl = normalizeServerBaseUrl(serverUrl);
@@ -403,9 +423,13 @@ export function MobileAuthProvider({
         baseUrl,
         invitationToken,
       );
-      await applySession(baseUrl, payload);
+      try {
+        await applySession(baseUrl, payload);
+      } catch {
+        installSession(baseUrl, payload);
+      }
     },
-    [applySession],
+    [applySession, installSession],
   );
 
   const logout = React.useCallback(async (): Promise<void> => {

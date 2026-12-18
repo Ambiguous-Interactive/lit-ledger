@@ -8,7 +8,28 @@ import { MobileAuthProvider } from "../auth/AuthProvider";
 import { ThemeProvider } from "../theme/ThemeProvider";
 import InviteRedeemScreen from "./InviteRedeemScreen";
 
-const secureStore = vi.hoisted(() => new Map<string, string>());
+const secureStore = vi.hoisted(() => {
+  const store = new Map<string, string>();
+  return {
+    getItemAsync: async (key: string) => store.get(key) ?? null,
+    setItemAsync: async (key: string, value: string) => {
+      if (failNextSessionWrite) {
+        failNextSessionWrite = false;
+        throw new Error("secure storage is unavailable");
+      }
+      store.set(key, value);
+    },
+    deleteItemAsync: async (key: string) => {
+      store.delete(key);
+    },
+    put: (key: string, value: string) => {
+      store.set(key, value);
+    },
+    clear: () => store.clear(),
+    peek: (key: string) => store.get(key),
+  };
+});
+let failNextSessionWrite = false;
 const router = vi.hoisted(() => ({
   back: vi.fn(),
   canGoBack: vi.fn((): boolean => false),
@@ -20,15 +41,7 @@ vi.mock("expo-router", () => ({
   useRouter: () => router,
 }));
 
-vi.mock("expo-secure-store", () => ({
-  getItemAsync: async (key: string) => secureStore.get(key) ?? null,
-  setItemAsync: async (key: string, value: string) => {
-    secureStore.set(key, value);
-  },
-  deleteItemAsync: async (key: string) => {
-    secureStore.delete(key);
-  },
-}));
+vi.mock("expo-secure-store", () => secureStore);
 
 // The screen renders real React Native primitives. In jsdom they become
 // plain DOM elements, so interaction tests exercise the screen's state
@@ -171,13 +184,16 @@ function serverInfo(): Reply {
   };
 }
 
-async function renderInvite({
-  invitationToken,
-  initialServerUrl,
-}: {
-  invitationToken: string | null;
-  initialServerUrl: string | null;
-}): Promise<void> {
+async function renderInvite(
+  {
+    invitationToken,
+    initialServerUrl,
+  }: {
+    invitationToken: string | null;
+    initialServerUrl: string | null;
+  },
+  { waitForSettled = true }: { waitForSettled?: boolean } = {},
+): Promise<void> {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -193,6 +209,31 @@ async function renderInvite({
       </ThemeProvider>,
     );
   });
+  if (waitForSettled) {
+    await waitFor(() => screenSettled());
+  }
+}
+
+function screenSettled(): boolean {
+  return (
+    document.querySelector('[data-testid="invite-server-url"]') !== null ||
+    document.querySelector('[data-testid="invite-missing-token"]') !== null
+  );
+}
+
+/** Advances act-flushed time until the condition holds, or fails the test. */
+async function waitFor(meets: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (meets()) {
+      return;
+    }
+    await React.act(async () => {
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 10);
+      });
+    });
+  }
+  throw new Error("condition was not met in time");
 }
 
 async function press(testID: string): Promise<void> {
@@ -225,7 +266,7 @@ function visibleText(): string {
 }
 
 function expectStoredSession(token: string): void {
-  const stored = JSON.parse(secureStore.get(sessionKey) ?? "null") as {
+  const stored = JSON.parse(secureStore.peek(sessionKey) ?? "null") as {
     baseUrl?: string;
     token?: string;
   } | null;
@@ -233,11 +274,24 @@ function expectStoredSession(token: string): void {
   expect(stored?.token).toBe(token);
 }
 
+function storeSession(token: string): void {
+  secureStore.put(
+    sessionKey,
+    JSON.stringify({
+      baseUrl,
+      token,
+      expiresAt: new Date(Date.now() + hour).toISOString(),
+      absoluteExpiresAt: new Date(Date.now() + 24 * hour).toISOString(),
+    }),
+  );
+}
+
 beforeEach(() => {
   (
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true;
   secureStore.clear();
+  failNextSessionWrite = false;
   replies = new Map();
   requests = [];
   redeemBodies = [];
@@ -334,7 +388,7 @@ describe("InviteRedeemScreen", () => {
       "This invitation has expired or been revoked. Ask for a new one.",
     );
     expect(router.replace).not.toHaveBeenCalled();
-    expect(secureStore.get(sessionKey)).toBeUndefined();
+    expect(secureStore.peek(sessionKey)).toBeUndefined();
   });
 
   it("says so when the invitation was already redeemed", async () => {
@@ -355,7 +409,7 @@ describe("InviteRedeemScreen", () => {
       "This invitation has already been redeemed.",
     );
     expect(router.replace).not.toHaveBeenCalled();
-    expect(secureStore.get(sessionKey)).toBeUndefined();
+    expect(secureStore.peek(sessionKey)).toBeUndefined();
   });
 
   it("says so when the invitation requires single sign-on", async () => {
@@ -409,5 +463,65 @@ describe("InviteRedeemScreen", () => {
     );
     expect(document.querySelector('[data-testid="invite-redeem"]')).toBeNull();
     expect(requests).toEqual([]);
+  });
+
+  it("keeps the redeemed session for this run when secure storage fails", async () => {
+    failNextSessionWrite = true;
+    await renderInvite({
+      invitationToken: "tok-123",
+      initialServerUrl: baseUrl,
+    });
+
+    await press("invite-redeem");
+
+    // The one-use code is spent, so a retry would answer 409. The session
+    // still applies in memory and the screen moves on without an error.
+    expect(requests).toEqual([
+      "/api/server-info",
+      "/api/auth/invitations/redeem",
+    ]);
+    expect(router.replace).toHaveBeenCalledWith("/");
+    expect(visibleText()).not.toContain("couldn't redeem");
+    expect(secureStore.peek(sessionKey)).toBeUndefined();
+  });
+
+  it("waits for a saved session to finish validating before offering redemption", async () => {
+    storeSession("saved-token");
+    let releaseMe: (() => void) | null = null;
+    const meReply = new Promise<Response>((resolve) => {
+      releaseMe = () => {
+        resolve(
+          new Response(JSON.stringify({ data: redeemed }), { status: 200 }),
+        );
+      };
+    });
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname;
+      requests.push(path);
+      if (path === "/api/auth/me") {
+        return meReply;
+      }
+      throw new TypeError(`unexpected request ${path}`);
+    });
+
+    await renderInvite(
+      { invitationToken: "tok-123", initialServerUrl: baseUrl },
+      { waitForSettled: false },
+    );
+
+    // The saved session is still validating; redemption must not start and
+    // cannot overwrite the session it will restore.
+    expect(
+      document.querySelector('[data-testid="invite-loading"]'),
+    ).not.toBeNull();
+    expect(document.querySelector('[data-testid="invite-redeem"]')).toBeNull();
+
+    await React.act(async () => {
+      releaseMe?.();
+    });
+    await waitFor(
+      () => document.querySelector('[data-testid="invite-redeem"]') !== null,
+    );
+    expect(document.querySelector('[data-testid="invite-loading"]')).toBeNull();
   });
 });

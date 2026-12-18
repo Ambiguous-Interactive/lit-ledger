@@ -35,7 +35,7 @@ export default function InviteRedeemScreen({
   const theme = useTheme();
   const styles = React.useMemo(() => createStyles(theme), [theme]);
   const router = useRouter();
-  const { redeemInviteSignIn } = useMobileAuth();
+  const { status, redeemInviteSignIn } = useMobileAuth();
   const [serverUrl, setServerUrl] = React.useState(initialServerUrl ?? "");
   const [submitting, setSubmitting] = React.useState(false);
   const [formError, setFormError] = React.useState<string | null>(null);
@@ -58,6 +58,18 @@ export default function InviteRedeemScreen({
         >
           <Text style={styles.primaryButtonText}>Back to sign in</Text>
         </Pressable>
+      </View>
+    );
+  }
+
+  // A saved session is still being validated on a cold start. Redeeming now
+  // could race that validation and let it overwrite the redeemed session, so
+  // the form appears only once the auth status settles.
+  if (status === "loading") {
+    return (
+      <View style={styles.centered} testID="invite-loading">
+        <ActivityIndicator size="large" color={theme.colors.accent} />
+        <Text style={styles.loadingText}>Loading session</Text>
       </View>
     );
   }
@@ -184,6 +196,10 @@ function createStyles(theme: Theme) {
       gap: 12,
       padding: 24,
       backgroundColor: colors.bgCanvas,
+    },
+    loadingText: {
+      ...typography.body,
+      color: colors.fg2,
     },
     container: {
       flexGrow: 1,
