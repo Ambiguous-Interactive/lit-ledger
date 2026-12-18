@@ -1939,6 +1939,107 @@ paths:
           description: The book was not found or is outside the caller's scope.
         "500":
           description: Internal server error while fetching the book.
+  /api/books/{id}/reading-status:
+    get:
+      operationId: getReadingStatus
+      summary: Fetch the caller's reading status for one visible book.
+      description: >
+        Returns the authenticated principal's own reading status for the
+        book. Instance admins can fetch every book; other authenticated
+        principals only books whose library grants them an active membership.
+        The response is 404 when no status is recorded for the book.
+      tags:
+        - books
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: The caller's reading status for the book.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadingStatusResponse"
+        "400":
+          description: Invalid book ID.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The book was not found, is outside the caller's scope, or carries no reading status.
+        "500":
+          description: Internal server error while fetching the reading status.
+    put:
+      operationId: setReadingStatus
+      summary: Create or update the caller's reading status for one visible book.
+      description: >
+        Upserts the authenticated principal's own reading status for the book
+        to one of want_to_read, reading, read, or abandoned. Setting reading
+        stamps startedAt (kept once set); setting read or abandoned stamps
+        finishedAt the same way. Instance admins can set every book; other
+        authenticated principals only books whose library grants them an
+        active membership.
+      tags:
+        - books
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetReadingStatusRequest"
+      responses:
+        "200":
+          description: The stored reading status after the change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadingStatusResponse"
+        "400":
+          description: Invalid book ID, request body, or status value.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The book was not found or is outside the caller's scope.
+        "500":
+          description: Internal server error while storing the reading status.
+    delete:
+      operationId: deleteReadingStatus
+      summary: Remove the caller's reading status for one visible book.
+      description: >
+        Deletes the authenticated principal's own reading status for the
+        book. Instance admins can clear every book; other authenticated
+        principals only books whose library grants them an active membership.
+        Clearing a book with no recorded status responds 404.
+      tags:
+        - books
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "204":
+          description: The recorded reading status was removed.
+        "400":
+          description: Invalid book ID.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The book was not found, is outside the caller's scope, or carries no reading status to remove.
+        "500":
+          description: Internal server error while removing the reading status.
   /api/search:
     get:
       operationId: searchBooks
@@ -4011,6 +4112,58 @@ components:
         updatedAt:
           type: string
           format: date-time
+    ReadingStatusPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - bookId
+        - status
+        - updatedAt
+      properties:
+        id:
+          type: integer
+          format: int64
+        bookId:
+          type: integer
+          format: int64
+        status:
+          type: string
+          enum:
+            - want_to_read
+            - reading
+            - read
+            - abandoned
+        startedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    ReadingStatusResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/ReadingStatusPayload"
+    SetReadingStatusRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - want_to_read
+            - reading
+            - read
+            - abandoned
     ProfileExportPayload:
       type: object
       additionalProperties: false

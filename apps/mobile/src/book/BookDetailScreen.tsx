@@ -1,5 +1,10 @@
 import { ApiError } from "@lit-ledger/api-client";
-import type { BookDetailPayload, LibraryEPUBAsset } from "@lit-ledger/domain";
+import {
+  READING_STATUSES,
+  type BookDetailPayload,
+  type LibraryEPUBAsset,
+  type ReadingStatusValue,
+} from "@lit-ledger/domain";
 import { useRouter } from "expo-router";
 import * as React from "react";
 import {
@@ -20,7 +25,13 @@ import {
   type EpubDownloadFailure,
   type EpubDownloadProgress,
 } from "./downloadEpub";
-import { useBook, useBookEpubAssets } from "./bookApi";
+import {
+  useBook,
+  useBookEpubAssets,
+  useClearReadingStatus,
+  useReadingStatus,
+  useSetReadingStatus,
+} from "./bookApi";
 import { openEpubSink, openEpubWithReader } from "./shareEpub";
 
 /**
@@ -186,6 +197,7 @@ export default function BookDetailScreen({
         {detail.summary ? (
           <Text style={styles.description}>{detail.summary}</Text>
         ) : null}
+        <ReadingStatusControl bookId={bookId} styles={styles} />
       </View>
 
       <View style={styles.filesSection}>
@@ -309,6 +321,139 @@ function ScreenShell({
       </Pressable>
       {children}
     </ScrollView>
+  );
+}
+
+const READING_STATUS_LABELS: Record<ReadingStatusValue, string> = {
+  abandoned: "Abandoned",
+  read: "Read",
+  reading: "Reading",
+  want_to_read: "Want to read",
+};
+
+function readingStatusLabel(value: ReadingStatusValue): string {
+  return READING_STATUS_LABELS[value];
+}
+
+/**
+ * The reading-status control (M4b). Until the status read settles it shows
+ * a loading note, and a failed read is distinct from an empty one: it
+ * offers a retry instead of pretending no status is recorded. Once read,
+ * one row of four choices shows plus a clear affordance that only shows
+ * while a status is recorded — no status means four unselected choices and
+ * no clear. While a write is in flight the whole row disables, so a double
+ * press cannot interleave two writes; a failed write surfaces a note and
+ * leaves the row editable for a retry.
+ */
+function ReadingStatusControl({
+  bookId,
+  styles,
+}: {
+  bookId: number;
+  styles: ReturnType<typeof createStyles>;
+}): React.JSX.Element {
+  const status = useReadingStatus(bookId);
+  const setStatus = useSetReadingStatus(bookId);
+  const clearStatus = useClearReadingStatus(bookId);
+  const busy = setStatus.isPending || clearStatus.isPending;
+
+  if (status.data === undefined) {
+    if (status.isError) {
+      return (
+        <View style={styles.statusControl} testID="book-status-control">
+          <Text
+            accessibilityRole="alert"
+            style={styles.statusError}
+            testID="book-status-error"
+          >
+            Couldn&apos;t load reading status.
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => void status.refetch()}
+            style={({ pressed }) => [
+              styles.statusChoice,
+              pressed ? styles.pressedButton : null,
+            ]}
+            testID="book-status-retry"
+          >
+            <Text style={styles.statusChoiceText}>Retry</Text>
+          </Pressable>
+        </View>
+      );
+    }
+    return (
+      <View style={styles.statusControl} testID="book-status-control">
+        <Text style={styles.stateText} testID="book-status-loading">
+          Loading status…
+        </Text>
+      </View>
+    );
+  }
+
+  const current = status.data?.status ?? null;
+  const saveFailure = clearStatus.isError
+    ? "Couldn't clear reading status."
+    : setStatus.isError
+      ? "Couldn't save reading status."
+      : null;
+
+  return (
+    <View style={styles.statusControl} testID="book-status-control">
+      <View accessibilityState={{ disabled: busy }} style={styles.statusRow}>
+        {READING_STATUSES.map((value) => (
+          <Pressable
+            key={value}
+            accessibilityRole="button"
+            accessibilityState={{
+              disabled: busy,
+              selected: current === value,
+            }}
+            disabled={busy}
+            onPress={() => setStatus.mutate(value)}
+            style={({ pressed }) => [
+              styles.statusChoice,
+              current === value ? styles.statusChoiceActive : null,
+              pressed ? styles.pressedButton : null,
+            ]}
+            testID={`book-status-${value}`}
+          >
+            <Text
+              style={
+                current === value
+                  ? styles.statusChoiceTextActive
+                  : styles.statusChoiceText
+              }
+            >
+              {readingStatusLabel(value)}
+            </Text>
+          </Pressable>
+        ))}
+        {current === null ? null : (
+          <Pressable
+            accessibilityRole="button"
+            disabled={busy}
+            onPress={() => clearStatus.mutate()}
+            style={({ pressed }) => [
+              styles.statusClear,
+              pressed ? styles.pressedButton : null,
+            ]}
+            testID="book-status-clear"
+          >
+            <Text style={styles.statusClearText}>Clear</Text>
+          </Pressable>
+        )}
+      </View>
+      {saveFailure === null ? null : (
+        <Text
+          accessibilityRole="alert"
+          style={styles.statusError}
+          testID="book-status-save-error"
+        >
+          {saveFailure}
+        </Text>
+      )}
+    </View>
   );
 }
 
@@ -548,6 +693,54 @@ function createStyles(theme: Theme) {
     retryButtonText: {
       ...typography.label,
       color: colors.fg1,
+    },
+    statusControl: {
+      gap: 8,
+    },
+    statusRow: {
+      flexDirection: "row",
+      flexWrap: "wrap",
+      alignItems: "center",
+      gap: 8,
+    },
+    statusChoice: {
+      minHeight: 36,
+      paddingHorizontal: 12,
+      borderRadius: radii.md,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.bgElev,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    statusChoiceActive: {
+      borderColor: colors.accent,
+    },
+    statusChoiceText: {
+      ...typography.label,
+      color: colors.fg2,
+    },
+    statusChoiceTextActive: {
+      ...typography.label,
+      color: colors.accent,
+    },
+    statusClear: {
+      minHeight: 36,
+      paddingHorizontal: 12,
+      borderRadius: radii.md,
+      borderWidth: 1,
+      borderColor: colors.borderStrong,
+      backgroundColor: colors.bgElev,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    statusClearText: {
+      ...typography.label,
+      color: colors.fg1,
+    },
+    statusError: {
+      ...typography.caption,
+      color: colors.error500,
     },
     pressedButton: {
       opacity: 0.82,
