@@ -35,15 +35,14 @@ func newJobLeaseTestRepository(t *testing.T) *db.JobLeaseRepository {
 func TestEnrichmentJobServiceLeaseLossLeavesJobForSuccessor(t *testing.T) {
 	// Block the enricher mid-apply so a book is provably in flight when the
 	// lease dies, then close the lease store: the run's renewal fails, the
-	// worker must stop dispatching, cancel the in-flight apply context, and
-	// — critically — leave the job row running and every book row pending
-	// for the successor instead of writing a cancellation or skips.
-	releaseBooks := make(chan struct{})
-	enricher := &fakeBookEnricher{fn: func(int64) error {
-		<-releaseBooks
-		return context.Canceled
-	}}
-	svc, repo := newTestEnrichmentService(t, []int64{1, 2, 3}, enricher)
+	// worker must stop dispatching, cancel the admitted books' apply
+	// context, and — critically — leave the job row running and every book
+	// row pending for the successor instead of writing a cancellation or
+	// skips. The enricher returns only after it observed its apply context
+	// cancelled, so the lease-loss recording skip is exercised
+	// deterministically rather than by timing.
+	enricher := &leaseLossEnricher{}
+	svc, repo := newTestEnrichmentServiceWithEnricher(t, []int64{1, 2, 3}, enricher)
 
 	d := dialect.NewSQLite()
 	leaseStore, err := db.NewDBWithDialect(d, filepath.Join(t.TempDir(), "lease-loss.db"), 1)
@@ -72,17 +71,20 @@ func TestEnrichmentJobServiceLeaseLossLeavesJobForSuccessor(t *testing.T) {
 		_ = svc.Stop(stopCtx)
 	})
 
-	waitFor(t, 2*time.Second, func() bool { return enricher.callCount() >= 1 })
+	waitFor(t, 2*time.Second, func() bool { return enricher.admitted() >= 1 })
 
-	// Kill the lease store. Within three cancel-check ticks the run's
-	// renewal fails, dispatch stops, and the admitted books' context is
-	// cancelled.
+	// Kill the lease store, then wait until the admitted books' apply
+	// context has actually been cancelled — that is the observable moment
+	// the run's renewal failed and the loss flag is set.
 	if err := leaseStore.Close(); err != nil {
 		t.Fatalf("closing the lease store returned error: %v", err)
 	}
-	time.Sleep(3 * svc.cancelCheck)
-	close(releaseBooks)
-	time.Sleep(3 * svc.cancelCheck)
+	waitFor(t, 2*time.Second, func() bool {
+		ctx, ok := enricher.applyContext()
+		return ok && ctx.Err() != nil
+	})
+	enricher.releaseAll()
+	waitFor(t, 2*time.Second, func() bool { return enricher.settled() >= enricher.admitted() && enricher.admitted() >= 1 })
 
 	repo.mu.Lock()
 	defer repo.mu.Unlock()
@@ -101,6 +103,96 @@ func TestEnrichmentJobServiceLeaseLossLeavesJobForSuccessor(t *testing.T) {
 	if len(repo.books[1]) != 3 {
 		t.Fatalf("job has %d book rows, want 3", len(repo.books[1]))
 	}
+}
+
+// leaseLossEnricher is an enrichmentBookEnricher whose applies park until
+// the test releases them, then answer with their apply context's error so
+// the run exercises exactly the lease-loss recording skip.
+type leaseLossEnricher struct {
+	mu       sync.Mutex
+	admits   int
+	applyCtx context.Context
+	release  chan struct{}
+	settledN int
+}
+
+func (e *leaseLossEnricher) EnrichAndApplyBook(ctx context.Context, _ int64, _ BulkApplyPolicy) (any, error) {
+	e.mu.Lock()
+	e.admits++
+	if e.applyCtx == nil {
+		e.applyCtx = ctx
+	}
+	e.mu.Unlock()
+	<-e.releaseChan()
+	e.mu.Lock()
+	e.settledN++
+	e.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+
+func (e *leaseLossEnricher) ResolveBulkApplyPolicy(context.Context) BulkApplyPolicy {
+	return BulkApplyPolicy{}
+}
+
+func (e *leaseLossEnricher) releaseChan() <-chan struct{} {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.release == nil {
+		e.release = make(chan struct{})
+	}
+	return e.release
+}
+
+func (e *leaseLossEnricher) releaseAll() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.release == nil {
+		e.release = make(chan struct{})
+	}
+	close(e.release)
+}
+
+func (e *leaseLossEnricher) admitted() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.admits
+}
+
+func (e *leaseLossEnricher) applyContext() (context.Context, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.applyCtx, e.applyCtx != nil
+}
+
+func (e *leaseLossEnricher) settled() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.settledN
+}
+
+// newTestEnrichmentServiceWithEnricher is newTestEnrichmentService with an
+// arbitrary enricher, so lease-loss tests can drive EnrichAndApplyBook with
+// a context-aware fake.
+func newTestEnrichmentServiceWithEnricher(t *testing.T, books []int64, enricher enrichmentBookEnricher) (*EnrichmentJobService, *fakeEnrichmentRepo) {
+	t.Helper()
+	repo := newFakeEnrichmentRepo()
+	known := map[int64]bool{}
+	for _, id := range books {
+		known[id] = true
+	}
+	booksRepo := &fakeBookFilterRepo{ids: books, known: known}
+	svc := newEnrichmentJobServiceInternal(
+		repo, enricher, booksRepo, discardLogger(),
+		EnrichmentJobConfig{
+			WorkerLimit:               2,
+			PollInterval:              50 * time.Millisecond,
+			CancellationCheckInterval: 10 * time.Millisecond,
+		},
+	)
+	return svc, repo
 }
 
 // waitFor polls condition until it holds or the timeout elapses.
