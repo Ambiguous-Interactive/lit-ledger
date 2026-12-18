@@ -4,9 +4,11 @@ import (
 	"context"
 	"log/slog"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
 	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
 
@@ -72,6 +74,7 @@ type IdentityCleanupService struct {
 	invitationRetention time.Duration
 	now                 func() models.UnixTime
 	logger              *slog.Logger
+	leases              *jobLeaseGuard
 
 	mu        sync.Mutex
 	started   bool
@@ -84,6 +87,15 @@ type IdentityCleanupService struct {
 // a [*slog.Logger] into the service at construction time.
 func (s *IdentityCleanupService) setLogger(logger *slog.Logger) {
 	s.logger = logger
+}
+
+// setJobLeases implements leaseSetter so the shared [WithJobLeases] option
+// can make the sweeper and the upload workers exclusive across processes:
+// during a rolling deploy the old and the new container both run this
+// service, and the DB-backed lease is what stops them from purging the
+// same tables or validating the same staged upload twice.
+func (s *IdentityCleanupService) setJobLeases(leases *db.JobLeaseRepository) {
+	s.leases = newJobLeaseGuard(leases, s.logger)
 }
 
 // NewIdentityCleanupService constructs the sweeper, substituting package
@@ -228,9 +240,38 @@ func (s *IdentityCleanupService) safeUploadWork(ctx context.Context, activity st
 			s.logger.Error("upload worker panic recovered", slog.String("worker", activity), slog.String("stack", string(debug.Stack())))
 		}
 	}()
-	if err := work(ctx, retry); err != nil && ctx.Err() == nil {
+	// Per-activity lease so each worker pass is exclusive across processes;
+	// the names are stable slugs of the human-readable activity so the old
+	// and the new container contend for the same row.
+	leaseName := jobLeaseUploadWorker + ":" + jobLeaseActivitySlug(activity)
+	if _, err := s.leases.runExclusive(ctx, leaseName, jobLeaseSweepTTL, func(workCtx context.Context) error {
+		return work(workCtx, retry)
+	}); err != nil && ctx.Err() == nil {
 		s.logger.Error("upload worker pass failed", slog.String("worker", activity), slog.Any("error", err))
 	}
+}
+
+// jobLeaseActivitySlug folds a worker's display activity into a stable
+// lease-name suffix: letters and digits survive (lowercased), every other
+// rune becomes a hyphen, repeated hyphens collapse, and the edges are
+// trimmed. "KOReader EPUB indexing" and "upload validation" become
+// "koreader-epub-indexing" and "upload-validation", so every process
+// computes the same name.
+func jobLeaseActivitySlug(activity string) string {
+	slug := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z' || r >= '0' && r <= '9':
+			return r
+		case r >= 'A' && r <= 'Z':
+			return r + ('a' - 'A')
+		default:
+			return '-'
+		}
+	}, activity)
+	for strings.Contains(slug, "--") {
+		slug = strings.ReplaceAll(slug, "--", "-")
+	}
+	return strings.Trim(slug, "-")
 }
 
 // safeSweep runs one sweep behind a panic boundary. Individual table purges
@@ -245,7 +286,18 @@ func (s *IdentityCleanupService) safeSweep(ctx context.Context) {
 				slog.String("stack", string(debug.Stack())))
 		}
 	}()
-	s.sweep(ctx)
+	// The lease makes the sweep exclusive across processes: during a deploy
+	// overlap only the lease holder purges, so the old and the new
+	// container never run the same delete pass twice. A lost lease skips
+	// this sweep; the holder's sweep already covers the interval.
+	if _, err := s.leases.runExclusive(ctx, jobLeaseIdentityCleanup, jobLeaseSweepTTL, func(sweepCtx context.Context) error {
+		s.sweep(sweepCtx)
+		return nil
+	}); err != nil {
+		if ctx.Err() == nil {
+			s.logger.Error("identity_cleanup: sweep pass failed", slog.Any("error", err))
+		}
+	}
 }
 
 // Stop cancels the workers and waits, bounded by ctx, for them to exit.

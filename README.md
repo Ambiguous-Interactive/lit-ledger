@@ -190,14 +190,47 @@ it stays readable until a successful replacement.
 | `STORAGE_PRODUCTION`                | `false`            | Marks this process as the managed AWS deployment, where task-local disk is not durable.                    |
 | `STORAGE_ALLOW_LOCAL_IN_PRODUCTION` | `false`            | Explicit escape hatch for running a production build on durable local disk outside the managed deployment. |
 
-Durability note: with `STORAGE_PRODUCTION=true`, the server refuses to start on
-`local` storage unless `STORAGE_ALLOW_LOCAL_IN_PRODUCTION=true`. The managed AWS
-runtime is disposable, so local media there would be discarded on every
-replacement; failing at boot turns silent data loss into an obvious
+Durability note: with `STORAGE_PRODUCTION=true` — or with
+`DEPLOYMENT_ENV=production`, which arms the same guard — the server refuses to
+start on `local` storage unless `STORAGE_ALLOW_LOCAL_IN_PRODUCTION=true`. The
+managed AWS runtime is disposable, so local media there would be discarded on
+every replacement; failing at boot turns silent data loss into an obvious
 misconfiguration. Self-hosted single-node installs on durable disk set both
 flags deliberately.
 
 S3 credentials are never read from application config — they come from the AWS
+SDK default chain (environment, shared credentials/config files, or an
+attached instance role), matching the deployment's least-privilege posture.
+
+### Deployment mode
+
+| Variable         | Default       | Description                                                                                                |
+| ---------------- | ------------- | ---------------------------------------------------------------------------------------------------------- |
+| `DEPLOYMENT_ENV` | `development` | `development` or `production`. `production` arms the durability guards described below. Anything else is refused. |
+
+`DEPLOYMENT_ENV=production` declares the managed deployment: hosts are
+disposable, so every durable byte must live in Postgres and S3. The server
+refuses to boot with the mode armed when durable state would silently sit on
+host-local disk:
+
+- the database must run on Postgres (`DB_DIALECT=postgres` with
+  `DATABASE_URL`): the SQLite file, its backup archives, upload scan state,
+  and asset metadata are durable host-local storage;
+- media and upload-session bytes must live on `s3` (`STORAGE_PROVIDER=s3`),
+  unless `STORAGE_ALLOW_LOCAL_IN_PRODUCTION=true` explicitly acknowledges a
+  durable single-node disk;
+- the storage guard also arms itself from the mode, so an explicit
+  `STORAGE_PRODUCTION=false` cannot weaken it.
+
+Self-hosted single-node installs on durable disk simply leave
+`DEPLOYMENT_ENV` unset (or `development`) and keep every default.
+
+Background jobs coordinate through DB-backed leases, so during a rolling
+deploy the old and the new container never run the same enrichment, sync,
+backup, or cleanup pass twice. `GET /api/health` is the readiness probe: it
+answers 200 only while the database answers a trivial read, and 503 once it
+does not, which is what the deploy pipeline's candidate-container health
+gate polls.
 task role or instance identity.
 
 For EPUB malware scanning, run ClamAV with current signatures and grant Lit

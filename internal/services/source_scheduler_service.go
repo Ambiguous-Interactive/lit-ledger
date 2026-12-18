@@ -60,6 +60,12 @@ type SourceSchedulerService struct {
 	// nowFn is indirection for time.Now so rate-limit cooldown behaviour is
 	// testable without sleeping. Nil defaults to time.Now at first use.
 	nowFn func() time.Time
+
+	// leases makes each config's sync tick exclusive across processes so a
+	// rolling deploy's old and new containers cannot both run the same
+	// source sync. Nil (service built without [WithJobLeases]) keeps the
+	// leaseless behavior.
+	leases *jobLeaseGuard
 }
 
 type sourceScheduledJob struct {
@@ -75,6 +81,7 @@ func NewSourceSchedulerService(
 	repo *db.SourceConfigRepository,
 	registry *connector.Registry,
 	logger *slog.Logger,
+	opts ...Option,
 ) (*SourceSchedulerService, error) {
 	if repo == nil {
 		return nil, errors.New("source scheduler: repo must not be nil")
@@ -93,7 +100,7 @@ func NewSourceSchedulerService(
 	if err != nil {
 		return nil, fmt.Errorf("source scheduler: creating gocron: %w", err)
 	}
-	return &SourceSchedulerService{
+	svc := &SourceSchedulerService{
 		repo:        repo,
 		registry:    registry,
 		scheduler:   sched,
@@ -101,7 +108,18 @@ func NewSourceSchedulerService(
 		cfg:         cfg,
 		jobs:        map[int64]sourceScheduledJob{},
 		pausedUntil: map[int64]time.Time{},
-	}, nil
+	}
+	applyOptions(svc, opts)
+	return svc, nil
+}
+
+// setJobLeases implements leaseSetter so [WithJobLeases] can make each
+// config's sync tick exclusive across processes: during a deploy overlap
+// the old and the new container both fire the same cron schedule, and the
+// per-config DB lease is what stops the same connector sync from running
+// twice.
+func (s *SourceSchedulerService) setJobLeases(leases *db.JobLeaseRepository) {
+	s.leases = newJobLeaseGuard(leases, s.logger)
 }
 
 // now returns the scheduler's clock, defaulting to time.Now if nowFn has
@@ -301,6 +319,20 @@ func (s *SourceSchedulerService) runTick(configID int64) {
 	// (WithStopTimeout) is the authoritative terminator for a live tick.
 	ctx, cancel := context.WithTimeout(detachedWorkerContext(rootCtx), jobTimeout)
 	defer cancel()
+
+	// Per-config exclusive lease: the old and the new container both fire
+	// this cron schedule during a deploy overlap, and only the holder may
+	// sync. The TTL covers the tick's job timeout plus its writeback with
+	// a margin, so a live holder never loses the lease mid-run.
+	lease := s.leases.acquireJobLease(
+		ctx,
+		fmt.Sprintf("%s:%d", jobLeaseSourceSync, configID),
+		jobTimeout+writebackTimeout+jobLeaseTickMargin,
+	)
+	if lease == nil {
+		return
+	}
+	defer lease.release(ctx)
 
 	var tickErr error
 	var tickReport *connector.SyncReport

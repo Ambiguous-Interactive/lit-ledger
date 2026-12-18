@@ -223,6 +223,7 @@ type SchedulerService struct {
 	runners   map[models.ScheduleKind]Runner
 	logger    *slog.Logger
 	cfg       SchedulerConfig
+	leases    *jobLeaseGuard
 
 	// bus is optional; when non-nil, schedule mutations and tick state
 	// changes publish [eventbus.TopicSchedules] frames so consumers can
@@ -280,6 +281,14 @@ type scheduledJob struct {
 // flag with identical cron/interval would force a pointless job rebuild.
 // setBus implements busSetter so [WithBus] can wire an [eventbus.Bus].
 func (s *SchedulerService) setBus(bus *eventbus.Bus) { s.bus = bus }
+
+// setJobLeases implements leaseSetter so [WithJobLeases] can make every
+// scheduled tick exclusive across processes: during a deploy overlap the
+// old and the new container both run gocron, and the per-schedule DB lease
+// is what stops the same sync or backup from running twice.
+func (s *SchedulerService) setJobLeases(leases *db.JobLeaseRepository) {
+	s.leases = newJobLeaseGuard(leases, s.logger)
+}
 
 // scheduleSubResource is the [eventbus.Resource.Type] value used for
 // schedule events.
@@ -802,6 +811,20 @@ func (s *SchedulerService) runTick(schedule models.CalibreSchedule) {
 	// via WithStopTimeout.
 	ctx, cancel := context.WithTimeout(detachedWorkerContext(rootCtx), jobTimeout)
 	defer cancel()
+
+	// Per-schedule exclusive lease: a tick the loser skips is one the
+	// holder runs exactly once. The TTL covers the tick's own job timeout
+	// plus its writeback with a margin, so a live holder never loses the
+	// lease mid-run and a crashed holder cannot block the schedule forever.
+	lease := s.leases.acquireJobLease(
+		ctx,
+		jobLeaseCalibreSchedule+":"+strconv.FormatInt(scheduleID, 10),
+		jobTimeout+writebackTimeout+jobLeaseTickMargin,
+	)
+	if lease == nil {
+		return
+	}
+	defer lease.release(ctx)
 
 	status := string(models.ScheduleStatusSuccess)
 	var tickErr error

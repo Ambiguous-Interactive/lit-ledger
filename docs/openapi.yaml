@@ -1757,6 +1757,12 @@ paths:
     get:
       operationId: getHealth
       summary: Check process readiness.
+      description: >
+        Readiness probe that checks the database: the server answers 200
+        only while the database still answers a trivial read, and 503 once
+        it does not. The route is public and unauthenticated; it exposes no
+        data beyond the status word. Launchers, container healthchecks, and
+        the deploy pipeline's candidate-container health gate poll it.
       tags:
         - system
       responses:
@@ -1766,6 +1772,11 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthResponse"
+        "503":
+          description: >
+            The database did not answer the readiness check; the body keeps
+            the HealthResponse shape with status `unavailable`. Pollers
+            branch on the status code.
   /api/server-info:
     get:
       operationId: getServerInfo
@@ -3917,6 +3928,9 @@ components:
           type: string
           enum:
             - ok
+          description: >
+            `ok` only while the database answers the readiness check; the
+            503 verdict carries the same shape with status `unavailable`.
     HealthResponse:
       type: object
       additionalProperties: false

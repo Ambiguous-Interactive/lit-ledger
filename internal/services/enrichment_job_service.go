@@ -131,6 +131,7 @@ type EnrichmentJobService struct {
 	workerLimit   int
 	pollInterval  time.Duration
 	cancelCheck   time.Duration
+	leases        *jobLeaseGuard
 
 	// bus is optional; when non-nil, the service emits jobs-topic events
 	// on enqueue, per-book completion, and terminal transitions so the
@@ -152,6 +153,23 @@ type EnrichmentJobService struct {
 // setBus implements busSetter so [WithBus] can attach an eventbus.Bus
 // after construction.
 func (s *EnrichmentJobService) setBus(bus *eventbus.Bus) { s.bus = bus }
+
+// setJobLeases implements leaseSetter so [WithJobLeases] can make the
+// worker's side effects exclusive across processes. A running enrichment
+// job has no fixed ceiling — it is a per-book loop over provider calls —
+// so the lease is renewed on the same cadence the worker checks for
+// cancellation, and a lost lease stops the run exactly like a cancel.
+func (s *EnrichmentJobService) setJobLeases(leases *db.JobLeaseRepository) {
+	s.leases = newJobLeaseGuard(leases, s.logger)
+}
+
+// enrichmentLeaseTTL is the lease lifetime for the worker's exclusive run.
+// It only has to outlast a couple of missed renewals: the job loop renews
+// on every cancellation check, so a dead holder's lease is stolen after
+// roughly three check intervals instead of blocking the queue for hours.
+func (s *EnrichmentJobService) enrichmentLeaseTTL() time.Duration {
+	return 3 * s.cancelCheck
+}
 
 // EnrichmentJobConfig tunes the service. Zero-valued fields fall back to
 // package defaults; tests use this to compress the cancellation check loop
@@ -742,11 +760,20 @@ func (s *EnrichmentJobService) workerLoop(repairPending bool) {
 		if s.rootCtx.Err() != nil {
 			return
 		}
-		if err := s.repairOrphans(s.rootCtx); err != nil {
+		// Startup repair is a side-effect sweep like any other: lease it so
+		// the old and the new container cannot both repair the same
+		// orphaned job rows during a deploy overlap.
+		repaired, err := s.leases.runExclusive(s.rootCtx, jobLeaseEnrichmentWorker, s.enrichmentLeaseTTL(), s.repairOrphans)
+		if err != nil {
 			if s.rootCtx.Err() == nil {
 				s.logger.Warn("enrichment job service: startup repair failed, will retry", "error", err)
 			}
 			continue
+		}
+		if !repaired {
+			// Another process is repairing; leave startup repair to it and
+			// fall through to the normal worker loop.
+			break
 		}
 		s.logger.Info("enrichment job service: startup repair recovered")
 		if s.bus != nil {
@@ -793,6 +820,16 @@ func (s *EnrichmentJobService) workerLoop(repairPending bool) {
 func (s *EnrichmentJobService) runOnePending() error {
 	ctx, cancel := context.WithCancel(s.rootCtx)
 	defer cancel()
+
+	// One exclusive lease per run: during a deploy overlap only the holder
+	// processes jobs, and a lost lease (acquire fails or renewal is refused
+	// later) skips or stops the run. Leaseless wiring keeps the old
+	// behavior: an empty session always renews and releases as a no-op.
+	lease := s.leases.acquireJobLease(ctx, jobLeaseEnrichmentWorker, s.enrichmentLeaseTTL())
+	if lease == nil {
+		return nil
+	}
+	defer lease.release(ctx)
 
 	job, err := s.repo.GetActiveJob(ctx)
 	if err != nil {
@@ -842,7 +879,7 @@ func (s *EnrichmentJobService) runOnePending() error {
 		return fmt.Errorf("list pending: %w", err)
 	}
 
-	cancelled, auditFailures := s.runJob(ctx, job.ID, pending, policy)
+	cancelled, auditFailures := s.runJob(ctx, job.ID, pending, policy, lease)
 	if auditFailures > 0 {
 		reason := fmt.Sprintf("Unconfirmed book audit outcomes: %d. Check books with unknown outcomes for applied metadata before retrying.", auditFailures)
 		return s.finishIncompleteAudit(ctx, job.ID, cancelled, reason)
@@ -958,7 +995,12 @@ func (s *EnrichmentJobService) recordIncompleteAudit(ctx context.Context, jobID 
 // the canonical `lit_ledger.activity.{kind,id}` attributes. This is
 // what powers the Activity drill-down filter
 // (`/api/otel/{logs,spans,events}?activityKind=enrichment_job&activityId=<jobID>`).
-func (s *EnrichmentJobService) runJob(ctx context.Context, jobID int64, bookIDs []int64, policy BulkApplyPolicy) (bool, int64) {
+// runJob dispatches the job's pending books to a bounded worker pool. The
+// lease session is renewed on the cancellation-check cadence so a live run
+// keeps its exclusive lease no matter how long the job runs; a renewal
+// failure stops dispatch exactly like a cancellation, because both mean
+// this process may no longer be the one allowed to run the job.
+func (s *EnrichmentJobService) runJob(ctx context.Context, jobID int64, bookIDs []int64, policy BulkApplyPolicy, lease *jobLeaseSession) (bool, int64) {
 	sem := make(chan struct{}, s.workerLimit)
 	var wg sync.WaitGroup
 	var auditFailures atomic.Int64
@@ -983,6 +1025,10 @@ func (s *EnrichmentJobService) runJob(ctx context.Context, jobID int64, bookIDs 
 			case <-checkCtx.Done():
 				return
 			case <-checkTicker.C:
+				if !lease.renew(checkCtx) {
+					cancelObserved.Store(true)
+					return
+				}
 				current, err := s.repo.GetJob(checkCtx, jobID)
 				if err != nil {
 					continue
