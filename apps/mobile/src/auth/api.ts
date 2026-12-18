@@ -3,6 +3,7 @@ import {
   getAuthMe as generatedGetAuthMe,
   getAuthStatus as generatedGetAuthStatus,
   logout as generatedLogout,
+  redeemInvitation as generatedRedeemInvitation,
   refreshSession as generatedRefreshSession,
   startNativeOidcLogin as generatedStartNativeOidcLogin,
   type ApiClientOptions,
@@ -12,6 +13,7 @@ import type {
   AuthStatusPayload,
   OidcCallbackPayload,
   OidcStartPayload,
+  RedeemInvitationPayload,
   RefreshSessionPayload,
   StatusPayload,
 } from "@lit-ledger/domain";
@@ -170,6 +172,17 @@ export async function refreshSession(
 ): Promise<RefreshSessionPayload> {
   const response = await generatedRefreshSession(
     withBearerHeaders(token, { baseUrl }),
+  );
+  return response.data;
+}
+
+export async function redeemInvitationForSession(
+  baseUrl: string,
+  invitationToken: string,
+): Promise<RedeemInvitationPayload> {
+  const response = await generatedRedeemInvitation(
+    { invitationToken },
+    { baseUrl },
   );
   return response.data;
 }
