@@ -1280,6 +1280,38 @@ jobs:
       - name: Check skill file sizes
         run: make lint-skill-sizes
 
+  site-links:
+    name: Site Link Check
+    # The docs site's required gate leg (C6): assemble the Pages artifact
+    # and crawl it. Making this part of CI Success means a broken link can
+    # never merge, instead of relying on the non-required Pages workflow.
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Assemble the site artifact
+        # Same layout the Pages workflow deploys: the site tree plus the
+        # API spec at the path api.html references.
+        run: |
+          mkdir -p _site/api
+          cp -r site/. _site/
+          cp docs/openapi.yaml _site/api/openapi.yaml
+
+      - name: Check site links
+        run: |
+          python3 -B -m http.server 8123 --bind 127.0.0.1 --directory _site &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:8123/index.html >/dev/null; then
+              break
+            fi
+            sleep 0.5
+          done
+          python3 -B scripts/check_site_links.py --base-url http://127.0.0.1:8123
+
   ci-success:
     name: CI Success
     # The gate runs on every event and only checks job verdicts, so it pays
@@ -1314,6 +1346,7 @@ jobs:
       - license-check
       - secret-scan
       - export-verification
+      - site-links
       - supervisor-integration
       - frontend-assets
       - build

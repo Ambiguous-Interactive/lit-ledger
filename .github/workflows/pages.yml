@@ -1,11 +1,12 @@
 name: Pages site
 
-# The C6 docs site (lit-ledger-cloud#2): assemble the static site with the
-# rendered OpenAPI spec, link-check it on every PR that touches the site,
-# and on main deploys it to GitHub Pages and link-checks the live
-# deployment. The deploy itself only ever runs on a push to this repository
-# (never on pull_request), matching the repo rule that no secret-reachable
-# deployment runs on untrusted refs.
+# The C6 docs site (lit-ledger-cloud#2): on main, deploy the static site
+# with the rendered OpenAPI spec to GitHub Pages and link-check the live
+# deployment. Pull requests are gated by the required `Site Link Check` job
+# in ci.yml — a broken link cannot merge — so this workflow only ever runs
+# on a push to this repository (never on pull_request), matching the repo
+# rule that no secret-reachable deployment runs on untrusted refs. It is
+# never cancelled mid-run: consecutive main pushes queue instead.
 
 on:
   push:
@@ -16,27 +17,11 @@ on:
       - "docs/openapi.yaml"
       - ".github/workflows/pages.yml"
       - "scripts/check_site_links.py"
-  pull_request:
-    types:
-      - opened
-      - synchronize
-      - reopened
-      - ready_for_review
-    branches:
-      - main
-    paths:
-      - "site/**"
-      - "docs/openapi.yaml"
-      - ".github/workflows/pages.yml"
-      - "scripts/check_site_links.py"
   workflow_dispatch:
 
 concurrency:
-  group: pages-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  # Cancel superseded PR runs, but never cancel a main run: a canceled main
-  # run can interrupt a live Pages deployment (the deploy job's own
-  # cancel-in-progress: false only governs its group, not this one).
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: pages-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -49,8 +34,8 @@ defaults:
     shell: bash
 
 jobs:
-  build-and-check:
-    name: Build and check links
+  build:
+    name: Build the Pages artifact
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -66,29 +51,14 @@ jobs:
           cp -r site/. _site/
           cp docs/openapi.yaml _site/api/openapi.yaml
 
-      - name: Check links on the built artifact
-        run: |
-          python3 -B -m http.server 8123 --bind 127.0.0.1 --directory _site &
-          server_pid=$!
-          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
-          for _ in $(seq 1 60); do
-            if curl -sf http://127.0.0.1:8123/index.html >/dev/null; then
-              break
-            fi
-            sleep 0.5
-          done
-          python3 -B scripts/check_site_links.py --base-url http://127.0.0.1:8123
-
       - name: Upload Pages artifact
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@v5
         with:
           path: _site
 
   deploy:
     name: Deploy to GitHub Pages
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: build-and-check
+    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -110,7 +80,6 @@ jobs:
 
   live-check:
     name: Check the deployed site
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: deploy
     runs-on: ubuntu-latest
     timeout-minutes: 15
