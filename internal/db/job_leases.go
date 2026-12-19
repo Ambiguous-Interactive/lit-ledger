@@ -54,14 +54,19 @@ type leaseClock struct {
 
 func newLeaseClock(d dialect.Dialect) leaseClock {
 	if d.Name() == dialect.NamePostgres {
-		return leaseClock{nowExpr: "(extract(epoch from now()) * 1000)::bigint"}
+		// clock_timestamp(), not now(): now() is frozen at the transaction
+		// start, so an acquire that waits on a conflicting row lock would
+		// compute its expiry from a stale clock and could hand out an
+		// already-expired lease. clock_timestamp() reads the wall clock at
+		// statement execution.
+		return leaseClock{nowExpr: "(extract(epoch from clock_timestamp()) * 1000)::bigint"}
 	}
 	return leaseClock{nowExpr: "?"}
 }
 
 func (c leaseClock) expiryArgs(d dialect.Dialect, ttl time.Duration) []any {
 	if d.Name() == dialect.NamePostgres {
-		return []any{ttl.Milliseconds()}
+		return []any{leaseTTLToMillis(ttl)}
 	}
 	now := time.Now().UnixMilli()
 	return []any{now, leaseTTLToMillis(ttl)}
