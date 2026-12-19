@@ -64,7 +64,18 @@ func (c leaseClock) expiryArgs(d dialect.Dialect, ttl time.Duration) []any {
 		return []any{ttl.Milliseconds()}
 	}
 	now := time.Now().UnixMilli()
-	return []any{now, ttl.Milliseconds()}
+	return []any{now, leaseTTLToMillis(ttl)}
+}
+
+// leaseTTLToMillis converts a validated positive TTL to whole milliseconds,
+// rounding sub-millisecond TTLs UP so a lease never stores an expiry that
+// has already passed at the moment of the write.
+func leaseTTLToMillis(ttl time.Duration) int64 {
+	ms := ttl.Milliseconds()
+	if ms < 1 {
+		return 1
+	}
+	return ms
 }
 
 func (c leaseClock) compareArgs(d dialect.Dialect) []any {
@@ -124,6 +135,7 @@ func (r *JobLeaseRepository) TryAcquire(ctx context.Context, jobName, ownerToken
 		),
 	)
 	args := append([]any{jobName, ownerToken}, append(clock.expiryArgs(d, ttl), clock.compareArgs(d)...)...)
+	start := time.Now()
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; every value is still bound as a parameter
 	result, err := r.db.Writer().ExecContext(ctx, query, args...)
 	if err != nil {
@@ -133,7 +145,20 @@ func (r *JobLeaseRepository) TryAcquire(ctx context.Context, jobName, ownerToken
 	if err != nil {
 		return false, fmt.Errorf("reading job lease %q acquire result: %w", jobName, err)
 	}
-	return affected == 1, nil
+	if affected != 1 {
+		return false, nil
+	}
+	// On SQLite the stored expiry was sampled before the write: a busy wait
+	// on the single writer longer than the TTL would store an expiry that
+	// has already passed while still reporting acquired=true — the exact
+	// double-run this table exists to prevent. Re-extend from the current
+	// clock; losing that renewal means someone took over during the wait,
+	// and the caller must not run the job. On Postgres the clock lives in
+	// the statement, so the commit-time now() already covers the wait.
+	if d.Name() != dialect.NamePostgres && time.Since(start) > ttl {
+		return r.Renew(ctx, jobName, ownerToken, ttl)
+	}
+	return true, nil
 }
 
 // Renew extends the caller's lease to clockNow+ttl and reports whether it

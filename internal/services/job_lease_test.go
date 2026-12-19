@@ -77,6 +77,7 @@ func TestEnrichmentJobServiceLeaseLossLeavesJobForSuccessor(t *testing.T) {
 // caller can assert on the job and book rows.
 func runLeaseLossScenario(t *testing.T, enricher *leaseLossEnricher) {
 	t.Helper()
+	enricher.startedAt = time.Now()
 	svc, repo := newTestEnrichmentServiceWithEnricher(t, []int64{1, 2, 3}, enricher)
 	enricher.repo = repo
 
@@ -115,12 +116,26 @@ func runLeaseLossScenario(t *testing.T, enricher *leaseLossEnricher) {
 	if err := leaseStore.Close(); err != nil {
 		t.Fatalf("closing the lease store returned error: %v", err)
 	}
+	if err := leaseStore.Close(); err != nil {
+		t.Fatalf("closing the lease store returned error: %v", err)
+	}
 	waitFor(t, 2*time.Second, func() bool {
 		ctx, ok := enricher.applyContext()
 		return ok && ctx.Err() != nil
 	})
 	enricher.releaseAll()
 	waitFor(t, 2*time.Second, func() bool { return enricher.settled() >= enricher.admitted() && enricher.admitted() >= 1 })
+
+	// Stop and join the worker BEFORE asserting: settledN increments before
+	// processOne returns, so the test must wait for the run itself to
+	// finish before reading the job and book rows. The cleanup release
+	// below unblocks any apply a failure path may have left parked.
+	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := svc.Stop(stopCtx); err != nil {
+		t.Fatalf("Stop returned error: %v", err)
+	}
+	t.Cleanup(enricher.releaseAll)
 }
 
 // leaseLossEnricher is an enrichmentBookEnricher whose applies park until
@@ -136,6 +151,8 @@ type leaseLossEnricher struct {
 	settledN        int
 	outcomeOnCancel error
 	repo            *fakeEnrichmentRepo
+	released        bool
+	startedAt       time.Time
 }
 
 func (e *leaseLossEnricher) EnrichAndApplyBook(ctx context.Context, _ int64, _ BulkApplyPolicy) (any, error) {
@@ -159,6 +176,19 @@ func (e *leaseLossEnricher) ResolveBulkApplyPolicy(context.Context) BulkApplyPol
 	return BulkApplyPolicy{}
 }
 
+// releaseAll unblocks every parked apply. Idempotent and safe from cleanup.
+func (e *leaseLossEnricher) releaseAll() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.release == nil {
+		e.release = make(chan struct{})
+	}
+	if !e.released {
+		e.released = true
+		close(e.release)
+	}
+}
+
 func (e *leaseLossEnricher) releaseChan() <-chan struct{} {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -166,15 +196,6 @@ func (e *leaseLossEnricher) releaseChan() <-chan struct{} {
 		e.release = make(chan struct{})
 	}
 	return e.release
-}
-
-func (e *leaseLossEnricher) releaseAll() {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.release == nil {
-		e.release = make(chan struct{})
-	}
-	close(e.release)
 }
 
 func (e *leaseLossEnricher) admitted() int {
@@ -328,56 +349,70 @@ func TestJobLeaseSessionReportsLostLeaseOnDatabaseFailure(t *testing.T) {
 	session.release(context.Background())
 }
 
-func TestJobLeaseSessionRenewReportsTheftWithoutError(t *testing.T) {
+// TestJobLeaseRepositoryRenewReportsTheftWithoutError pins the stolen-lease
+// renew verdict at the repository level, where the expiry timeline is free
+// of the session's background renewal ticker.
+func TestJobLeaseRepositoryRenewReportsTheftWithoutError(t *testing.T) {
 	repo := newJobLeaseTestRepository(t)
-	holder := newJobLeaseGuard(repo, discardLogger())
-	thief := newJobLeaseGuard(repo, discardLogger())
 
 	ctx := context.Background()
-	session := holder.acquireJobLease(ctx, "stolen-job", time.Nanosecond)
-	if session == nil {
-		t.Fatal("acquireJobLease returned nil on an uncontended lease, want a held session")
+	// A 1ns TTL rounds up to the 1ms floor and expires immediately.
+	acquired, err := repo.TryAcquire(ctx, "stolen-job", "holder", time.Nanosecond)
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquire = (%v, %v), want (true, nil)", acquired, err)
 	}
-	time.Sleep(20 * time.Millisecond) // let the nanosecond lease expire
-	thiefSession := thief.acquireJobLease(ctx, "stolen-job", time.Minute)
-	if thiefSession == nil {
-		t.Fatal("the thief failed to hold the expired lease it raced for, want a held session")
+	time.Sleep(20 * time.Millisecond)
+	stolen, err := repo.TryAcquire(ctx, "stolen-job", "thief", time.Minute)
+	if err != nil || !stolen {
+		t.Fatalf("thief TryAcquire = (%v, %v), want (true, nil)", stolen, err)
 	}
-	if !thiefSession.renew(ctx) {
-		t.Fatal("the thief could not hold the expired lease it just acquired")
+	renewed, err := repo.Renew(ctx, "stolen-job", "holder", time.Minute)
+	if err != nil {
+		t.Fatalf("Renew on a stolen lease returned error: %v", err)
 	}
-	if session.renew(ctx) {
+	if renewed {
 		t.Fatal("renew succeeded after another holder stole the expired lease, want false")
 	}
-	session.release(ctx)
+	releaseErr := repo.Release(ctx, "stolen-job", "thief")
+	if releaseErr != nil {
+		t.Fatalf("Release returned error: %v", releaseErr)
+	}
 }
 
 // TestJobLeaseRepositoryRenewExtendsExpiry pins the renew contract the
 // exclusivity gate cannot distinguish: a renewed lease must survive past
-// the ORIGINAL deadline, not just keep the same expiry value.
+// the ORIGINAL deadline, not just keep the same expiry value. Raw
+// repository calls keep the timeline free of the session's background
+// renewal ticker.
 func TestJobLeaseRepositoryRenewExtendsExpiry(t *testing.T) {
 	repo := newJobLeaseTestRepository(t)
-	holder := newJobLeaseGuard(repo, discardLogger())
-	contender := newJobLeaseGuard(repo, discardLogger())
 
 	ctx := context.Background()
-	session := holder.acquireJobLease(ctx, "renew-window-job", 2*time.Second)
-	if session == nil {
-		t.Fatal("acquireJobLease returned nil on an uncontended lease, want a held session")
+	acquired, err := repo.TryAcquire(ctx, "renew-window-job", "holder", 2*time.Second)
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquire = (%v, %v), want (true, nil)", acquired, err)
 	}
 	time.Sleep(1200 * time.Millisecond) // still before the original 2s deadline
-	if !session.renew(ctx) {
-		t.Fatal("renew before the original deadline returned false, want the lease extended to renew+2s")
+	renewed, err := repo.Renew(ctx, "renew-window-job", "holder", 2*time.Second)
+	if err != nil || !renewed {
+		t.Fatalf("Renew before the original deadline = (%v, %v), want (true, nil)", renewed, err)
 	}
-	// Past the ORIGINAL deadline (2s) but before the renewed one (~3.2s):
-	// a renew implementation that left expires_at unchanged loses here.
-	stolen := contender.acquireJobLease(ctx, "renew-window-job", 2*time.Second)
-	if stolen != nil {
+	// Probe at ~2.2s: past the ORIGINAL deadline (2s) but before the
+	// renewed one (~3.2s). A Renew implementation that left expires_at
+	// unchanged loses here.
+	stolen, err := repo.TryAcquire(ctx, "renew-window-job", "contender", 2*time.Second)
+	if err != nil {
+		t.Fatalf("contender TryAcquire returned error: %v", err)
+	}
+	if stolen {
 		t.Fatal("acquire succeeded after the original deadline on a renewed lease, want the renewal to have extended the expiry")
 	}
-	time.Sleep(2200 * time.Millisecond) // past the renewed deadline (~3.2s)
-	reacquired := contender.acquireJobLease(ctx, "renew-window-job", 2*time.Second)
-	if reacquired == nil {
+	time.Sleep(2200 * time.Millisecond) // past the renewed deadline (~3.4s)
+	reacquired, err := repo.TryAcquire(ctx, "renew-window-job", "contender", 2*time.Second)
+	if err != nil {
+		t.Fatalf("late TryAcquire returned error: %v", err)
+	}
+	if !reacquired {
 		t.Fatal("acquire failed even after the renewed lease expired, want the steal")
 	}
 }
@@ -450,10 +485,22 @@ func TestJobLeaseGuardRenewingKeepsLeasePastOriginalTTL(t *testing.T) {
 		})
 		holderDone <- verdict{ran: ran, err: err}
 	}()
-	<-started
+	// If the holder returns without starting its callback, fail on its
+	// verdict instead of blocking on started until the suite timeout.
+	var v verdict
+	select {
+	case <-started:
+	case result := <-holderDone:
+		t.Fatalf("holder runExclusiveRenewing finished without running the callback: ran=%v err=%v", result.ran, result.err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("holder neither started its callback nor returned within 5s")
+	}
 
-	// A mid-run contender must skip: the renewal keeps the original holder
-	// exclusive even after the TTL would have expired without it.
+	// The contender probes AFTER the original 100ms TTL has passed while
+	// the callback is still blocked — before the renewal, the lease would
+	// already be expired and the probe would steal, so this skip proves
+	// the renewal is what keeps the holder exclusive.
+	time.Sleep(150 * time.Millisecond)
 	ran, err := other.runExclusiveRenewing(context.Background(), "long-pass", 100*time.Millisecond, func(context.Context) error {
 		t.Error("a contender ran the pass while a renewing holder kept its lease")
 		return nil
@@ -465,7 +512,11 @@ func TestJobLeaseGuardRenewingKeepsLeasePastOriginalTTL(t *testing.T) {
 		t.Fatal("contender ran the pass mid-run, want the renewing holder to stay exclusive")
 	}
 
-	v := <-holderDone
+	select {
+	case v = <-holderDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("holder did not finish within 5s of the contender probe")
+	}
 	if v.err != nil {
 		t.Fatalf("holder runExclusiveRenewing returned error: %v", v.err)
 	}

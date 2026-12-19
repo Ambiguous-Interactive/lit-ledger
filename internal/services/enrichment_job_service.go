@@ -762,8 +762,10 @@ func (s *EnrichmentJobService) workerLoop(repairPending bool) {
 		}
 		// Startup repair is a side-effect sweep like any other: lease it so
 		// the old and the new container cannot both repair the same
-		// orphaned job rows during a deploy overlap.
-		repaired, err := s.leases.runExclusive(s.rootCtx, jobLeaseEnrichmentWorker, s.enrichmentLeaseTTL(), s.repairOrphans)
+		// orphaned job rows during a deploy overlap. The repair's length is
+		// not bounded by a known ceiling, so the lease renews for the whole
+		// pass instead of pinning the repair to the poll-sized TTL.
+		repaired, err := s.leases.runExclusiveRenewing(s.rootCtx, jobLeaseEnrichmentWorker, s.enrichmentLeaseTTL(), s.repairOrphans)
 		if err != nil {
 			if s.rootCtx.Err() == nil {
 				s.logger.Warn("enrichment job service: startup repair failed, will retry", "error", err)
@@ -771,9 +773,13 @@ func (s *EnrichmentJobService) workerLoop(repairPending bool) {
 			continue
 		}
 		if !repaired {
-			// Another process is repairing; leave startup repair to it and
-			// fall through to the normal worker loop.
-			break
+			// Another process holds the worker lease — it may be mid-job or
+			// mid-repair. Startup repair stays an obligation of THIS
+			// process: retry after the poll interval rather than entering
+			// the normal loop without repair evidence, because a peer that
+			// exits later can leave a running row only the repaired view
+			// may resume.
+			continue
 		}
 		s.logger.Info("enrichment job service: startup repair recovered")
 		if s.bus != nil {
@@ -1057,13 +1063,26 @@ func (s *EnrichmentJobService) runJob(ctx context.Context, jobID int64, bookIDs 
 			case <-checkCtx.Done():
 				return
 			case <-checkTicker.C:
+				// Renew on every tick, including while an API-cancellation
+				// drain is still finishing admitted books: the drain can
+				// outlive the lease TTL, and this process must stay the
+				// holder for as long as its applies can still commit.
 				if !lease.renew(checkCtx) {
 					// Losing the lease is not a cancellation: stop this
 					// holder's dispatch and the admitted books' applies,
-					// but leave the job row for the successor.
-					leaseLostObserved.Store(true)
+					// but leave the job row for the successor. Cancel the
+					// work context BEFORE publishing the loss flag so any
+					// apply that observes the flag also observes a
+					// cancelled context — the recording skip in processOne
+					// depends on seeing both.
 					cancelWork()
+					leaseLostObserved.Store(true)
 					return
+				}
+				if cancelObserved.Load() {
+					// API cancellation already observed: keep renewing
+					// through the drain, but stop polling the job status.
+					continue
 				}
 				current, err := s.repo.GetJob(checkCtx, jobID)
 				if err != nil {
@@ -1071,14 +1090,9 @@ func (s *EnrichmentJobService) runJob(ctx context.Context, jobID int64, bookIDs 
 				}
 				if current.Status == models.EnrichmentJobStatusCancelled {
 					cancelObserved.Store(true)
-					return
 				}
 			}
 		}
-	}()
-	defer func() {
-		stopCheck()
-		<-checkDone
 	}()
 
 dispatch:
@@ -1124,6 +1138,11 @@ dispatch:
 		}(bookID)
 	}
 	wg.Wait()
+	// Drain the checker BEFORE reading the final verdict: a deferred join
+	// would evaluate the return values first and could miss a renewal
+	// failure landing while the last admitted book finishes.
+	stopCheck()
+	<-checkDone
 	// A lease loss is deliberately NOT reported as a cancellation: the
 	// caller leaves the shared job state to the successor. Service stop
 	// and root-context cancellation keep the pre-lease cancellation

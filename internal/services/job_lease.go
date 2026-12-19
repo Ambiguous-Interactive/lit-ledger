@@ -102,8 +102,8 @@ func (g *jobLeaseGuard) runExclusiveRenewing(ctx context.Context, jobName string
 	workCtx, cancelWork := context.WithCancel(ctx)
 	defer cancelWork()
 	renewInterval := ttl / 3
-	if renewInterval <= 0 {
-		renewInterval = time.Second
+	if renewInterval < time.Millisecond {
+		renewInterval = time.Millisecond
 	}
 	renewTicker := time.NewTicker(renewInterval)
 	defer renewTicker.Stop()
@@ -155,19 +155,23 @@ func (g *jobLeaseGuard) release(ctx context.Context, jobName string) {
 	}
 }
 
-// jobLeaseSession is one held lease whose work is not bounded by a known
-// ceiling (the enrichment job's per-book loop): acquire once, renew while
-// the work progresses, release at the end. A nil session (lost acquire or
-// leaseless operation) means "do not run".
+// jobLeaseSession is one held lease: acquire once, keep it renewed from a
+// background ticker for the whole hold — so setup work between acquire and
+// the first explicit renewal cannot let the lease lapse — and stop the
+// renewal on release. A nil session (lost acquire or leaseless operation)
+// means "do not run".
 type jobLeaseSession struct {
-	guard   *jobLeaseGuard
-	jobName string
-	ttl     time.Duration
+	guard       *jobLeaseGuard
+	jobName     string
+	ttl         time.Duration
+	stopRenewal context.CancelFunc
+	renewDone   chan struct{}
 }
 
-// acquireJobLease returns a held session, or nil when another process owns
-// the job (or the service has no lease wiring, in which case the work runs
-// leaseless for backward compatibility).
+// acquireJobLease returns a held session with its background renewal
+// running, or nil when another process owns the job (or the service has no
+// lease wiring, in which case the work runs leaseless for backward
+// compatibility).
 func (g *jobLeaseGuard) acquireJobLease(ctx context.Context, jobName string, ttl time.Duration) *jobLeaseSession {
 	if g == nil || g.leases == nil {
 		return &jobLeaseSession{}
@@ -183,7 +187,48 @@ func (g *jobLeaseGuard) acquireJobLease(ctx context.Context, jobName string, ttl
 			slog.String("job", jobName))
 		return nil
 	}
-	return &jobLeaseSession{guard: g, jobName: jobName, ttl: ttl}
+	session := &jobLeaseSession{guard: g, jobName: jobName, ttl: ttl}
+	session.startRenewal(ctx)
+	return session
+}
+
+// startRenewal launches the session's renewal ticker: a third of the TTL
+// per tick, so the lease never lapses while the holder is alive no matter
+// how long the work between explicit renewals takes. A failed renewal
+// stops the ticker; the loss itself is surfaced by the holder's next
+// explicit renewal, which fences the work on ownership.
+func (s *jobLeaseSession) startRenewal(ctx context.Context) {
+	interval := s.ttl / 3
+	if interval < time.Millisecond {
+		interval = time.Millisecond
+	}
+	renewCtx, cancel := context.WithCancel(ctx)
+	s.stopRenewal = cancel
+	s.renewDone = make(chan struct{})
+	ticker := time.NewTicker(interval)
+	go func() {
+		defer close(s.renewDone)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-renewCtx.Done():
+				return
+			case <-ticker.C:
+				budget := s.ttl / 3
+				if budget < time.Second {
+					budget = time.Second
+				}
+				budgetCtx, cancelBudget := context.WithTimeout(renewCtx, budget)
+				renewed, renewErr := s.guard.leases.Renew(budgetCtx, s.jobName, s.guard.ownerToken, s.ttl)
+				cancelBudget()
+				if renewErr != nil || !renewed {
+					s.guard.logger.Warn("job lease renewal failed; stopping the renewal ticker",
+						slog.String("job", s.jobName))
+					return
+				}
+			}
+		}
+	}()
 }
 
 // renew extends the session's lease; false means it was lost (stolen after
@@ -218,10 +263,15 @@ func (s *jobLeaseSession) renew(ctx context.Context) bool {
 	return renewed
 }
 
-// release gives the lease back. Safe on a leaseless session.
+// release stops the background renewal and gives the lease back. Safe on a
+// leaseless session.
 func (s *jobLeaseSession) release(ctx context.Context) {
 	if s == nil || s.guard == nil {
 		return
+	}
+	if s.stopRenewal != nil {
+		s.stopRenewal()
+		<-s.renewDone
 	}
 	s.guard.release(ctx, s.jobName)
 }
