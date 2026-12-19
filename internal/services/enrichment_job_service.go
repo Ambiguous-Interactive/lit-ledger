@@ -1121,6 +1121,12 @@ dispatch:
 						"bookID", id,
 						"panic", r,
 						"stack", string(debug.Stack()))
+					// A panic after a lost lease must not record an outcome:
+					// the successor re-selects the still-pending book, and a
+					// stale failed row would hide it from that selection.
+					if leaseLostObserved.Load() {
+						return
+					}
 					// Keep the activity tag and give the audit write time
 					// to record the panic after worker cancellation.
 					auditCtx, auditCancel := context.WithTimeout(context.WithoutCancel(ctx), enrichmentAuditTimeout)

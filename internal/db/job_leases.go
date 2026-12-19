@@ -160,10 +160,18 @@ func (r *JobLeaseRepository) TryAcquire(ctx context.Context, jobName, ownerToken
 	// clock; losing that renewal means someone took over during the wait,
 	// and the caller must not run the job. On Postgres the clock lives in
 	// the statement, so the commit-time now() already covers the wait.
-	if d.Name() != dialect.NamePostgres && time.Since(start) > ttl {
+	if d.Name() != dialect.NamePostgres && time.Since(start) > storedTTL(ttl) {
 		return r.Renew(ctx, jobName, ownerToken, ttl)
 	}
 	return true, nil
+}
+
+// storedTTL is the TTL actually persisted by expiryArgs: whole
+// milliseconds, rounded up. The slow-write checks compare elapsed time
+// against this, not the raw duration, so a sub-millisecond TTL's 1ms
+// floor is what "outlived the TTL" means.
+func storedTTL(ttl time.Duration) time.Duration {
+	return time.Duration(leaseTTLToMillis(ttl)) * time.Millisecond
 }
 
 // Renew extends the caller's lease to clockNow+ttl and reports whether it
@@ -178,6 +186,7 @@ func (r *JobLeaseRepository) Renew(ctx context.Context, jobName, ownerToken stri
 	clock := newLeaseClock(d)
 	query := d.RewritePlaceholders(fmt.Sprintf(renewJobLeaseSQL, clock.nowExpr))
 	args := append(clock.expiryArgs(d, ttl), jobName, ownerToken)
+	start := time.Now()
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; every value is still bound as a parameter
 	result, err := r.db.Writer().ExecContext(ctx, query, args...)
 	if err != nil {
@@ -187,7 +196,21 @@ func (r *JobLeaseRepository) Renew(ctx context.Context, jobName, ownerToken stri
 	if err != nil {
 		return false, fmt.Errorf("reading job lease %q renew result: %w", jobName, err)
 	}
-	return affected == 1, nil
+	if affected != 1 {
+		return false, nil
+	}
+	// On SQLite the stored expiry was sampled before the write: a writer
+	// lock that blocked longer than the TTL stored an already-past expiry
+	// while reporting renewed=true — the successor can steal the lease
+	// while the original job keeps running. A renewal that outlived its own
+	// stored TTL is therefore a loss, not a success; the caller stops the
+	// work and the successor owns the next window. On Postgres the clock
+	// lives in the statement, so the commit-time clock_timestamp() already
+	// covers the wait.
+	if d.Name() != dialect.NamePostgres && time.Since(start) > storedTTL(ttl) {
+		return false, nil
+	}
+	return true, nil
 }
 
 // Release gives up the caller's lease so the next acquirer can take the job
