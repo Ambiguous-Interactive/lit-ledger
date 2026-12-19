@@ -23,7 +23,9 @@ vi.mock("expo-secure-store", () => ({
 import {
   clearPendingOidcServer,
   clearStoredSession,
+  forgetRememberedServer,
   readPendingOidcServer,
+  readRememberedServers,
   readStoredSession,
   writePendingOidcServer,
   writeStoredSession,
@@ -81,5 +83,108 @@ describe("mobile auth storage", () => {
       baseUrl: "https://legacy.example.com",
       nativeHandoffVerifier: "",
     });
+  });
+
+  it("remembers every saved session's server, most recent first, capped at three", async () => {
+    await writeStoredSession({
+      baseUrl: "https://first.example.com",
+      token: "token-1",
+    });
+    await writeStoredSession({
+      baseUrl: "https://second.example.com",
+      token: "token-2",
+    });
+    // Re-signing in to a remembered server moves it back to the front.
+    await writeStoredSession({
+      baseUrl: "https://first.example.com",
+      token: "token-3",
+    });
+    await writeStoredSession({
+      baseUrl: "https://third.example.com",
+      token: "token-4",
+    });
+    await writeStoredSession({
+      baseUrl: "https://fourth.example.com",
+      token: "token-5",
+    });
+
+    await expect(readRememberedServers()).resolves.toEqual([
+      "https://fourth.example.com",
+      "https://third.example.com",
+      "https://first.example.com",
+    ]);
+  });
+
+  it("ignores malformed remembered-server records", async () => {
+    secureStore.values.set("lit-ledger.mobile.servers.v1", "not json");
+    await expect(readRememberedServers()).resolves.toEqual([]);
+    secureStore.values.set(
+      "lit-ledger.mobile.servers.v1",
+      JSON.stringify([7, "", "  ", "https://kept.example.com"]),
+    );
+    await expect(readRememberedServers()).resolves.toEqual([
+      "https://kept.example.com",
+    ]);
+  });
+
+  it("keeps remembered servers when the session clears, so sign out can switch", async () => {
+    await writeStoredSession({
+      baseUrl: "https://library.example.com",
+      token: "token-1",
+    });
+
+    await clearStoredSession();
+
+    await expect(readRememberedServers()).resolves.toEqual([
+      "https://library.example.com",
+    ]);
+  });
+
+  it("keeps the session write authoritative when the servers write fails", async () => {
+    // Call order mirrors the implementation: the session record lands
+    // first, then the remembered-list write, which fails here.
+    secureStore.setItemAsync.mockImplementationOnce(
+      async (key: string, value: string) => {
+        secureStore.values.set(key, value);
+      },
+    );
+    secureStore.setItemAsync.mockImplementationOnce(async () => {
+      throw new Error("secure store refused the servers write");
+    });
+
+    await writeStoredSession({
+      baseUrl: "https://library.example.com",
+      token: "token-1",
+    });
+
+    // The session persisted; the failed convenience write must not reject
+    // the save or be reported as a saved server.
+    await expect(readStoredSession()).resolves.toEqual({
+      baseUrl: "https://library.example.com",
+      token: "token-1",
+    });
+    await expect(readRememberedServers()).resolves.toEqual([]);
+  });
+
+  it("drops exactly the removed saved server", async () => {
+    await writeStoredSession({
+      baseUrl: "https://library.example.com",
+      token: "token-1",
+    });
+    await writeStoredSession({
+      baseUrl: "https://other.example.com",
+      token: "token-2",
+    });
+
+    await forgetRememberedServer("https://library.example.com");
+
+    await expect(readRememberedServers()).resolves.toEqual([
+      "https://other.example.com",
+    ]);
+    // Removing an unknown server is a no-op, not a wipe.
+    await forgetRememberedServer("https://gone.example.com");
+    await expect(readRememberedServers()).resolves.toEqual([
+      "https://other.example.com",
+    ]);
   });
 });

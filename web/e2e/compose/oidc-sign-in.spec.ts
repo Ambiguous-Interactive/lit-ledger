@@ -209,6 +209,16 @@ test("an invited reader signs in through the test issuer on the web and the way 
     200,
   );
   expect(readerAssets.length).toBeGreaterThan(0);
+
+  // The book-detail capture photographs the reading-progress row (M4c), so
+  // the member records a position before the app signs in.
+  await readData(
+    await request.put(`/api/books/${String(duneId)}/progress`, {
+      headers: bearer(native.sessionToken),
+      data: { percentage: 0.42, device: "Pixel 6", deviceId: "e2e-emulator" },
+    }),
+    200,
+  );
 });
 
 /**

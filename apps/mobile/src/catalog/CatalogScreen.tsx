@@ -116,17 +116,32 @@ export default function CatalogScreen(): React.JSX.Element {
             {principal.user.email ? (
               <Text style={styles.metaText}>{principal.user.email}</Text>
             ) : null}
-            <Pressable
-              accessibilityRole="button"
-              onPress={onSignOut}
-              style={({ pressed }) => [
-                styles.signOutButton,
-                pressed ? styles.pressedButton : null,
-              ]}
-              testID="catalog-sign-out"
-            >
-              <Text style={styles.signOutButtonText}>Sign out</Text>
-            </Pressable>
+            <View style={styles.accountRow}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  router.push("/settings");
+                }}
+                style={({ pressed }) => [
+                  styles.settingsButton,
+                  pressed ? styles.pressedButton : null,
+                ]}
+                testID="catalog-settings"
+              >
+                <Text style={styles.settingsButtonText}>Settings</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                onPress={onSignOut}
+                style={({ pressed }) => [
+                  styles.signOutButton,
+                  pressed ? styles.pressedButton : null,
+                ]}
+                testID="catalog-sign-out"
+              >
+                <Text style={styles.signOutButtonText}>Sign out</Text>
+              </Pressable>
+            </View>
           </>
         ) : null}
       </View>
@@ -381,6 +396,27 @@ function createStyles(theme: Theme) {
     metaText: {
       ...typography.mono,
       color: colors.fg3,
+    },
+    accountRow: {
+      flexDirection: "row",
+      flexWrap: "wrap",
+      gap: 8,
+    },
+    settingsButton: {
+      alignSelf: "flex-start",
+      alignItems: "center",
+      justifyContent: "center",
+      minHeight: 40,
+      paddingHorizontal: 14,
+      borderRadius: radii.md,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.bgElev,
+      marginTop: 4,
+    },
+    settingsButtonText: {
+      ...typography.label,
+      color: colors.fg1,
     },
     signOutButton: {
       alignSelf: "flex-start",

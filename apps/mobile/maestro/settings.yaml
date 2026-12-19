@@ -1,0 +1,42 @@
+# Drives the settings screens for the M5 captures. emulator-sign-in.sh runs
+# it last, after book-detail.yaml leaves the app resting on the book detail
+# screen with the share sheet dismissed, so the flows before it keep their
+# signed-in session even if this one goes wrong.
+appId: io.litledger.app
+name: Open settings, the data export, and the delete confirmation
+---
+- pressKey: Back
+- extendedWaitUntil:
+    visible: "Your catalog"
+    timeout: 30000
+- tapOn:
+    id: "catalog-settings"
+- extendedWaitUntil:
+    visible: "Settings"
+    timeout: 30000
+- assertVisible: "reader@example.test"
+- assertVisible: "http://localhost:8080"
+- takeScreenshot: 11-settings
+- tapOn: "Export my data"
+# Android's resolver titles the sheet itself; the export hands the JSON
+# file to the same share sheet the EPUB download uses.
+- extendedWaitUntil:
+    visible: "Sharing 1 file"
+    timeout: 30000
+- assertVisible: "lit-ledger-export.json"
+- takeScreenshot: 12-export
+- pressKey: Back
+- extendedWaitUntil:
+    visible: "Export my data"
+    timeout: 30000
+- tapOn: "Delete account"
+- extendedWaitUntil:
+    visible: "Permanently delete account"
+    timeout: 30000
+- takeScreenshot: 13-delete-confirm
+# The flow stops here: the account survives, and the session stays valid
+# for any capture appended after this one.
+- tapOn: "Cancel"
+- extendedWaitUntil:
+    visible: "Delete account"
+    timeout: 30000
