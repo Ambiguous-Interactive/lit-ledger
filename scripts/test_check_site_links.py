@@ -14,7 +14,8 @@ import tempfile
 import threading
 import unittest
 
-from check_site_links import SiteChecker
+import check_site_links
+from check_site_links import SiteChecker, split_findings
 
 
 class _FixtureHandler(http.server.BaseHTTPRequestHandler):
@@ -219,6 +220,50 @@ class TestSiteChecker(SiteCheckerTestCase):
         )
         failures = self.check(entry="/index.html", required_paths=("privacy.html",))
         self.assertEqual([], failures)
+
+
+class TestSplitFindings(unittest.TestCase):
+    def test_notes_never_fail_the_run(self) -> None:
+        hard, notes = split_findings(
+            [
+                "NOTE: external https://example.com/x answered 429 (rate limited); treated as present",
+            ]
+        )
+        self.assertEqual([], hard)
+        self.assertEqual(1, len(notes))
+
+    def test_fail_lines_stay_hard(self) -> None:
+        hard, notes = split_findings(
+            ["FAIL: required path privacy.html resolved to HTTP 404", "NOTE: tolerated"]
+        )
+        self.assertEqual(1, len(hard))
+        self.assertEqual(1, len(notes))
+
+
+class TestMainExitCode(SiteCheckerTestCase):
+    def test_note_only_findings_exit_zero(self) -> None:
+        self.minimal_site()
+        self.status_overrides["/throttled"] = 429
+        code = check_site_links.main(
+            [
+                "--base-url",
+                self.base_url,
+                "--entry",
+                "/index.html",
+                "--require-url",
+                f"{self.base_url}/throttled",
+            ],
+            required_paths=("privacy.html",),
+        )
+        self.assertEqual(0, code)
+
+    def test_failure_exits_one(self) -> None:
+        self.minimal_site()
+        code = check_site_links.main(
+            ["--base-url", self.base_url, "--entry", "/index.html"],
+            required_paths=("privacy.html", "missing.html"),
+        )
+        self.assertEqual(1, code)
 
 
 if __name__ == "__main__":

@@ -248,7 +248,23 @@ class SiteChecker:
         return self.failures
 
 
-def main(argv: list[str] | None = None) -> int:
+def split_findings(failures: list[str]) -> tuple[list[str], list[str]]:
+    """Splits checker output into (hard failures, notes).
+
+    Notes (for example an external host answering 429) are recorded but
+    never fail the run; only ``FAIL:`` lines do.
+    """
+    hard = [line for line in failures if line.startswith("FAIL:")]
+    notes = [line for line in failures if not line.startswith("FAIL:")]
+    return hard, notes
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    required_paths: tuple[str, ...] | None = None,
+    required_urls: tuple[str, ...] | None = None,
+) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--base-url",
@@ -276,28 +292,28 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=15.0)
     args = parser.parse_args(argv)
 
-    required_paths = DEFAULT_REQUIRED_PATHS + tuple(args.require or ())
-    required_urls = DEFAULT_REQUIRED_URLS + tuple(args.require_url or ())
+    required = (
+        DEFAULT_REQUIRED_PATHS if required_paths is None else required_paths
+    ) + tuple(args.require or ())
+    required_urls = (
+        DEFAULT_REQUIRED_URLS if required_urls is None else required_urls
+    ) + tuple(args.require_url or ())
     checker = SiteChecker(
         base_url=args.base_url,
         entry=args.entry,
         timeout=args.timeout,
-        required_paths=required_paths,
+        required_paths=required,
         required_urls=required_urls,
     )
     failures = checker.run()
+    hard, notes = split_findings(failures)
     print(
         f"checked {checker.checked_urls} urls, crawled {len(checker.visited)} pages"
     )
     for line in failures:
         print(line)
-    if failures:
-        hard = [line for line in failures if line.startswith("FAIL:")]
-        notes = len(failures) - len(hard)
-        print(f"site link check: {len(hard)} failure(s), {notes} note(s)")
-        return 1
-    print("site link check: all links green")
-    return 0
+    print(f"site link check: {len(hard)} failure(s), {len(notes)} note(s)")
+    return 1 if hard else 0
 
 
 if __name__ == "__main__":
