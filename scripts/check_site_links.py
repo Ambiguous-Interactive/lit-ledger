@@ -44,7 +44,6 @@ DEFAULT_REQUIRED_PATHS = (
     "apps.html",
     "privacy.html",
     "support.html",
-    "404.html",
     "api/openapi.yaml",
 )
 
@@ -149,10 +148,11 @@ class SiteChecker:
         except urllib.error.HTTPError as error:
             final_url = url
             body = ""
-            if error.code == 429:
-                # Rate limited: the host answered deliberately, so this is
-                # not evidence of a broken link. Record a note, not a
-                # failure.
+            if error.code == 429 and not self.is_same_origin(url):
+                # Rate limited by an external host: the host answered
+                # deliberately, so this is not evidence of a broken link.
+                # A 429 from the site being checked is a real failure: the
+                # page did not load, so it stays an error below.
                 status = 200
                 self.failures.append(
                     f"NOTE: external {url} answered 429 (rate limited); treated as present"

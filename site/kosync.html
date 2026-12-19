@@ -71,18 +71,24 @@
     <h2>Limits worth knowing</h2>
     <ul>
       <li>
+        KOReader matches positions by rounded percentage: when a position it
+        receives rounds to the percentage the device already holds, KOReader
+        keeps the current location and reports the progress as already
+        synchronized. Two nearby positions can therefore read as the same
+        spot on an e-reader even though the server stored both.
+      </li>
+      <li>
         When a sampled checksum matches more than one present or former
         published copy, progress sync for that checksum is unavailable.
       </li>
       <li>
         After an upgrade, the server indexes existing copies in the
-        background; indexing is what makes a copy's positions available.
-      </li>
-      <li>
-        A missing or changed copy — including a detached one — keeps
-        progress sync unavailable for its library until the original bytes
-        are restored; the server logs the affected library so an
-        administrator can find it.
+        background — a copy's positions become available once its alias is
+        recorded. While published copies are still waiting for an alias, a
+        missing or changed copy keeps progress sync unavailable for its
+        whole library; a copy that already has an alias only loses its own
+        positions if its bytes go missing, and the rest of the library
+        keeps syncing.
       </li>
     </ul>
 

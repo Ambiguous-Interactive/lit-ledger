@@ -27,12 +27,14 @@
   <main>
     <h1>API reference</h1>
     <p>
-      Every HTTP route the server serves is described by one
-      <a href="api/openapi.yaml">OpenAPI document</a> — the same file the
-      repository's CI checks for two-way parity with the implementation, so
-      a route that is not in the document is a bug, not an undocumented
-      extra. The rendered reference loads below; the raw specification and
-      the source of truth live in the repo at
+      The server's public API surface is described by one
+      <a href="api/openapi.yaml">OpenAPI document</a>. CI enforces two-way
+      parity between the document and the implementation, so a route that
+      drifts from its documentation is a bug the build catches, and the
+      documented surface only grows deliberately: routes that are still
+      internal carry in a shrink-only undocumented-route allowlist until
+      they ship documented. The rendered reference loads below; the raw
+      specification and the source of truth live in the repo at
       <code>docs/openapi.yaml</code>.
     </p>
     <p>

@@ -142,9 +142,11 @@ docker compose -f docker/docker-compose.yml up --build --detach</code></pre>
       Point KOReader at your server with the
       <a href="opds.html">OPDS guide</a>, sync reading positions with the
       <a href="kosync.html">progress sync guide</a>, and hand family
-      members the <a href="apps.html">official apps</a>. When the compose
-      stack is reachable from outside your LAN, serve it over HTTPS — the
-      apps and e-readers expect an HTTPS address for anything remote.
+      members the <a href="apps.html">official apps</a>. Serve the stack
+      over HTTPS for anything besides the machine running the browser: the
+      official apps require HTTPS for every address that is not localhost —
+      including a server on your own LAN — and e-readers expect an HTTPS
+      address for remote catalogs.
     </p>
   </main>
 

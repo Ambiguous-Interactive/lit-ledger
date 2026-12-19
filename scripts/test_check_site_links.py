@@ -3,16 +3,17 @@
 
 Each test builds a tiny fixture site on a local HTTP server and asserts what
 the checker reports against it, so the checker's contract is exercised
-without any external network access.
+without any external network access: the helper below defaults to an empty
+required-URL list so the checker never fetches the production defaults.
 """
 
 from __future__ import annotations
 
 import http.server
-import os
 import tempfile
 import threading
 import unittest
+from pathlib import Path
 
 import check_site_links
 from check_site_links import SiteChecker, split_findings
@@ -38,8 +39,8 @@ class _FixtureHandler(http.server.BaseHTTPRequestHandler):
         relative = path.lstrip("/")
         if relative.endswith("/"):
             relative += "index.html"
-        full = os.path.join(self.server_dir, relative)
-        if not os.path.isfile(full):
+        full = Path(self.server_dir) / relative
+        if not full.is_file():
             self.send_response(404)
             self.send_header("Content-Type", "text/plain")
             body = b"not found"
@@ -47,12 +48,11 @@ class _FixtureHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        with open(full, "rb") as handle:
-            body = handle.read()
+        body = full.read_bytes()
         self.send_response(200)
-        if full.endswith(".yaml"):
+        if full.suffix == ".yaml":
             self.send_header("Content-Type", "text/yaml")
-        elif full.endswith(".css"):
+        elif full.suffix == ".css":
             self.send_header("Content-Type", "text/css")
         else:
             self.send_header("Content-Type", "text/html")
@@ -64,37 +64,57 @@ class _FixtureHandler(http.server.BaseHTTPRequestHandler):
         del format, args
 
 
+def _start_fixture_server(site_dir: str) -> http.server.ThreadingHTTPServer:
+    handler = type(
+        "Handler",
+        (_FixtureHandler,),
+        {"server_dir": site_dir, "status_overrides": {}},
+    )
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    # Cleanups run last-added-first: shutdown must run before join.
+    server._lit_thread = thread  # type: ignore[attr-defined]
+    return server
+
+
+def _stop_fixture_server(server: http.server.ThreadingHTTPServer) -> None:
+    server.shutdown()
+    server._lit_thread.join()  # type: ignore[attr-defined]
+    server.server_close()
+
+
 class SiteCheckerTestCase(unittest.TestCase):
     """Base class wiring a throwaway static server."""
 
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.site_dir = os.path.join(self.tmp.name, "site")
-        os.makedirs(self.site_dir)
-        self.status_overrides: dict[str, int] = {}
+        self.site_dir = Path(self.tmp.name) / "site"
+        self.site_dir.mkdir(parents=True)
+        self._site_server = _start_fixture_server(str(self.site_dir))
+        self.addCleanup(_stop_fixture_server, self._site_server)
+        self.base_url = f"http://127.0.0.1:{self._site_server.server_port}"
 
-        handler = type(
-            "Handler",
-            (_FixtureHandler,),
-            {"server_dir": self.site_dir, "status_overrides": self.status_overrides},
-        )
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
-        self.addCleanup(self.server.server_close)
-        thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        thread.start()
-        # Cleanups run last-added-first: shutdown must run before join.
-        self.addCleanup(thread.join)
-        self.addCleanup(self.server.shutdown)
-        self.base_url = f"http://127.0.0.1:{self.server.server_port}"
+    def external_server(self, status_overrides: dict[str, int]) -> str:
+        """Starts a second fixture server on a different port, so tests can
+        exercise how the checker treats a genuinely external origin."""
+        external_dir = Path(self.tmp.name) / "external"
+        external_dir.mkdir(exist_ok=True)
+        server = _start_fixture_server(str(external_dir))
+        self.addCleanup(_stop_fixture_server, server)
+        server.RequestHandlerClass.status_overrides = status_overrides
+        return f"http://127.0.0.1:{server.server_port}"
 
     def write(self, name: str, content: str) -> None:
-        full = os.path.join(self.site_dir, name)
-        os.makedirs(os.path.dirname(full), exist_ok=True)
-        with open(full, "w", encoding="utf-8") as handle:
-            handle.write(content)
+        full = self.site_dir / name
+        full.parent.mkdir(parents=True, exist_ok=True)
+        full.write_text(content, encoding="utf-8")
 
     def check(self, **kwargs: object) -> list[str]:
+        # Hermetic by default: fixture checks never fetch the production
+        # default URLs; a test that wants them passes required_urls itself.
+        kwargs.setdefault("required_urls", ())
         checker = SiteChecker(base_url=self.base_url, timeout=5.0, **kwargs)
         return checker.run()
 
@@ -161,6 +181,15 @@ class TestSiteChecker(SiteCheckerTestCase):
             failures,
         )
 
+    def test_same_origin_429_is_a_failure(self) -> None:
+        self.minimal_site()
+        self._site_server.RequestHandlerClass.status_overrides["/privacy.html"] = 429
+        failures = self.check(entry="/index.html", required_paths=("privacy.html",))
+        self.assertTrue(
+            any("privacy.html" in line and line.startswith("FAIL:") for line in failures),
+            failures,
+        )
+
     def test_required_external_url_404_fails(self) -> None:
         self.minimal_site()
         dead = f"{self.base_url}/no-such-page.html"
@@ -176,11 +205,11 @@ class TestSiteChecker(SiteCheckerTestCase):
 
     def test_rate_limited_external_url_is_tolerated(self) -> None:
         self.minimal_site()
-        self.status_overrides["/throttled"] = 429
+        external = self.external_server({"/throttled": 429})
         failures = self.check(
             entry="/index.html",
             required_paths=("privacy.html",),
-            required_urls=(f"{self.base_url}/throttled",),
+            required_urls=(f"{external}/throttled",),
         )
         self.assertFalse(
             any(line.startswith("FAIL:") for line in failures), failures
@@ -243,7 +272,7 @@ class TestSplitFindings(unittest.TestCase):
 class TestMainExitCode(SiteCheckerTestCase):
     def test_note_only_findings_exit_zero(self) -> None:
         self.minimal_site()
-        self.status_overrides["/throttled"] = 429
+        external = self.external_server({"/throttled": 429})
         code = check_site_links.main(
             [
                 "--base-url",
@@ -251,9 +280,10 @@ class TestMainExitCode(SiteCheckerTestCase):
                 "--entry",
                 "/index.html",
                 "--require-url",
-                f"{self.base_url}/throttled",
+                f"{external}/throttled",
             ],
             required_paths=("privacy.html",),
+            required_urls=(),
         )
         self.assertEqual(0, code)
 
@@ -262,6 +292,7 @@ class TestMainExitCode(SiteCheckerTestCase):
         code = check_site_links.main(
             ["--base-url", self.base_url, "--entry", "/index.html"],
             required_paths=("privacy.html", "missing.html"),
+            required_urls=(),
         )
         self.assertEqual(1, code)
 

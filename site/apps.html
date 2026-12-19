@@ -28,9 +28,11 @@
       repository. An app is pointed at a server, not an account: you enter
       or paste your server's address, the app checks
       <code>GET /api/server-info</code>, and everything after sign-in talks
-      to that server. This works with a self-hosted compose server on your
-      LAN, your own domain, or the managed family server at
-      <code>library.litledger.io</code> as it rolls out.
+      to that server. This works with any address the app accepts: a
+      self-hosted server over HTTPS — the apps require HTTPS for every
+      non-loopback address, including one on your own LAN —
+      <code>localhost</code> while you evaluate it, or the managed family
+      server at <code>library.litledger.io</code> as it rolls out.
     </p>
 
     <h2>What the apps do today</h2>

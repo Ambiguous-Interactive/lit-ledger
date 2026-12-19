@@ -33,7 +33,10 @@ on:
 
 concurrency:
   group: pages-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Cancel superseded PR runs, but never cancel a main run: a canceled main
+  # run can interrupt a live Pages deployment (the deploy job's own
+  # cancel-in-progress: false only governs its group, not this one).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
