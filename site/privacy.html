@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy — Lit Ledger</title>
+  <meta name="description" content="What the Lit Ledger software and the managed family server do and do not do with personal data.">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="site">
+    <div class="brand"><a href="index.html">Lit Ledger</a></div>
+    <nav class="site">
+      <a href="index.html">Home</a>
+      <a href="self-hosting.html">Self-hosting</a>
+      <a href="api.html">API</a>
+      <a href="opds.html">OPDS</a>
+      <a href="kosync.html">Progress sync</a>
+      <a href="apps.html">Apps</a>
+    </nav>
+  </header>
+
+  <main>
+    <h1>Privacy</h1>
+    <p><em>Last updated: December 2026.</em></p>
+
+    <h2>This website</h2>
+    <p>
+      This documentation site is static: it sets no cookies, runs no
+      analytics, loads no trackers, and collects no personal information.
+      The API reference page loads the Redoc renderer from a CDN to display
+      the specification in your browser; it sends nothing to a Lit Ledger
+      server.
+    </p>
+
+    <h2>The software you self-host</h2>
+    <p>
+      Lit Ledger is open source and, when you self-host it, your server
+      stores and processes all library and account data on the hardware you
+      choose. Ambiguous Interactive receives nothing: there is no telemetry
+      sent to us, no phone-home, and no account anywhere else. In that
+      setup you are the data controller; this page and the
+      <a href="https://github.com/Ambiguous-Interactive/lit-ledger">source
+      code</a> describe what the software stores.
+    </p>
+
+    <h2>The managed family server</h2>
+    <p>
+      When you use the managed family server at
+      <code>library.litledger.io</code> (rolled out to invited families),
+      Ambiguous Interactive operates the server for you. To provide the
+      service we store:
+    </p>
+    <ul>
+      <li>Your account identity: the subject identifier your sign-in provider (OIDC) returns, plus the email and verification status that provider shares, used to identify your account and deliver invitations.</li>
+      <li>Your library content: catalog metadata you or your family add, files you upload, and the editions published from them.</li>
+      <li>Your activity in the library: reviews, ratings, reading status, reading progress and device positions, loans, and memberships.</li>
+      <li>Operational logs and backups needed to run and restore the service.</li>
+    </ul>
+    <p>
+      We use this data only to operate the service for your family's
+      library. We do not sell it, share it with advertisers, or run
+      third-party analytics or tracking in the service. Uploaded files pass
+      background malware and format checks before they become visible to
+      readers; scan verdicts are stored with the upload.
+    </p>
+
+    <h2>Your controls</h2>
+    <ul>
+      <li>
+        <strong>Export:</strong> the apps' and web app's "Export my data"
+        downloads your profile, ratings, reviews, reading status, and
+        progress as JSON at any time.
+      </li>
+      <li>
+        <strong>Delete:</strong> account deletion in the settings screen
+        erases your account's personal data — identity, memberships,
+        reviews, ratings, statuses, progress — and ends your sessions. A
+        deletion marker keeps the account from being reused; content that
+        is part of the shared catalog (such as books you imported) stays
+        with the library.
+      </li>
+      <li>
+        <strong>Devices:</strong> reading-device credentials can be revoked
+        per device, which immediately stops catalog, download, and
+        progress-sync access for that device.
+      </li>
+    </ul>
+    <p>
+      Deleted data is removed from operational storage and excluded from
+      new backups; existing backups roll off on the schedule the operator
+      publishes for their deployment.
+    </p>
+
+    <h2>Contact</h2>
+    <p>
+      Questions about this policy, your data, or this site: open an issue on
+      the <a href="https://github.com/Ambiguous-Interactive/lit-ledger/issues">issue
+      tracker</a>. Security matters go through the private channel in
+      <a href="https://github.com/Ambiguous-Interactive/lit-ledger/blob/main/SECURITY.md">SECURITY.md</a>.
+    </p>
+  </main>
+
+  <footer class="site">
+    <div class="inner">
+      <a href="privacy.html">Privacy</a>
+      <a href="support.html">Support</a>
+      <a href="https://github.com/Ambiguous-Interactive/lit-ledger">Source on GitHub</a>
+      <span>MIT-0 · Ambiguous Interactive</span>
+    </div>
+  </footer>
+</body>
+</html>

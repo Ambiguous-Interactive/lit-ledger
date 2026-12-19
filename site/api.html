@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>API reference — Lit Ledger</title>
+  <meta name="description" content="The Lit Ledger HTTP API contract: the OpenAPI document rendered as reference documentation, plus capability discovery and the generated TypeScript client.">
+  <link rel="stylesheet" href="assets/style.css">
+  <style>
+    /* Redoc fills its own element; keep the page edge-to-edge. */
+    #redoc { margin: 0; }
+  </style>
+</head>
+<body>
+  <header class="site">
+    <div class="brand"><a href="index.html">Lit Ledger</a></div>
+    <nav class="site">
+      <a href="index.html">Home</a>
+      <a href="self-hosting.html">Self-hosting</a>
+      <a href="api.html">API</a>
+      <a href="opds.html">OPDS</a>
+      <a href="kosync.html">Progress sync</a>
+      <a href="apps.html">Apps</a>
+    </nav>
+  </header>
+
+  <main>
+    <h1>API reference</h1>
+    <p>
+      The server's public API surface is described by one
+      <a href="api/openapi.yaml">OpenAPI document</a>. CI enforces two-way
+      parity between the document and the implementation, so a route that
+      drifts from its documentation is a bug the build catches, and the
+      documented surface only grows deliberately: routes that are still
+      internal carry in a shrink-only undocumented-route allowlist until
+      they ship documented. The rendered reference loads below; the raw
+      specification and the source of truth live in the repo at
+      <code>docs/openapi.yaml</code>.
+    </p>
+    <p>
+      Client developers usually want two things first:
+      <code>GET /api/server-info</code> reports what a server supports
+      (deployment mode, native-app sign-in availability) before any
+      sign-in, and the repository generates the official TypeScript client
+      (<code>packages/api-client</code>) from the same document, so typed
+      methods always match the reference.
+    </p>
+    <p>
+      Sessions authenticate with a bearer token from the OIDC sign-in flow;
+      device credentials for OPDS and progress sync authenticate their own
+      routes and are created per device in the account menu's
+      <strong>Reading devices</strong> page.
+    </p>
+  </main>
+
+  <redoc spec-url="api/openapi.yaml" suppress-warnings lazy-rendering id="redoc"></redoc>
+  <!-- Redoc 2.5.4: the last classic-script standalone bundle; v3+ ships an
+       ES module that cannot upgrade the <redoc> element from a plain tag.
+       Pinned so a "latest" bump cannot silently break the render. -->
+  <script src="https://unpkg.com/redoc@2.5.4/bundles/redoc.standalone.js"></script>
+
+  <footer class="site">
+    <div class="inner">
+      <a href="privacy.html">Privacy</a>
+      <a href="support.html">Support</a>
+      <a href="https://github.com/Ambiguous-Interactive/lit-ledger">Source on GitHub</a>
+      <span>MIT-0 · Ambiguous Interactive</span>
+    </div>
+  </footer>
+</body>
+</html>

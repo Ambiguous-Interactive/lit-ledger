@@ -1,0 +1,93 @@
+name: Pages site
+
+# The C6 docs site (lit-ledger-cloud#2): on main, deploy the static site
+# with the rendered OpenAPI spec to GitHub Pages and link-check the live
+# deployment. Pull requests are gated by the required `Site Link Check` job
+# in ci.yml — a broken link cannot merge — so this workflow only ever runs
+# on a push to this repository (never on pull_request), matching the repo
+# rule that no secret-reachable deployment runs on untrusted refs. It is
+# never cancelled mid-run: consecutive main pushes queue instead.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "site/**"
+      - "docs/openapi.yaml"
+      - ".github/workflows/pages.yml"
+      - "scripts/check_site_links.py"
+  workflow_dispatch:
+
+concurrency:
+  group: pages-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build the Pages artifact
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Assemble the Pages artifact
+        # The site links relatively (project Pages serve under a subpath),
+        # so the artifact is exactly the site tree plus the API spec at the
+        # path api.html references.
+        run: |
+          mkdir -p _site/api
+          cp -r site/. _site/
+          cp docs/openapi.yaml _site/api/openapi.yaml
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    # Pages serves one deployment at a time; never cancel a live deploy.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    outputs:
+      page_url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v5
+
+  live-check:
+    name: Check the deployed site
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Crawl the live deployment
+        run: >-
+          python3 -B scripts/check_site_links.py
+          --base-url "${{ needs.deploy.outputs.page_url }}"
