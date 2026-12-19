@@ -10,8 +10,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"strings"
 	"testing"
+
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/testutil"
 )
 
 func TestMainAppliesGlobalBodyLimit(t *testing.T) {
@@ -77,8 +78,8 @@ func TestHealthRouteUsesItemResponseEnvelope(t *testing.T) {
 	typeInfo := buildTypeInfo(fset, file)
 
 	foundHealthRoute := false
-	usesItemResponse := false
-	apiImportAliases, hasDotAPIImport := collectImportAliases(file, "github.com/Ambiguous-Interactive/lit-ledger/internal/api")
+	usesReadinessHandler := false
+	apiNames, apiDotImported, _ := testutil.ImportLocalNames(file, "github.com/Ambiguous-Interactive/lit-ledger/internal/api")
 
 	ast.Inspect(file, func(node ast.Node) bool {
 		call, ok := node.(*ast.CallExpr)
@@ -97,160 +98,54 @@ func TestHealthRouteUsesItemResponseEnvelope(t *testing.T) {
 		}
 		foundHealthRoute = true
 
-		handlerBody, ok := findRouteHandlerBody(file, call.Args[1:])
-		if !ok || handlerBody == nil {
-			return false
-		}
-
-		usesItemResponse = functionReturnsJSONItemResponse(handlerBody, typeInfo, apiImportAliases, hasDotAPIImport)
+		// The readiness handler owns the ItemResponse envelope (pinned to
+		// exact JSON bodies by internal/api health handler tests), so the
+		// route must be wired to api.NewHealthHandler(...).Health rather
+		// than an ad-hoc closure whose body the envelope contract cannot
+		// see.
+		usesReadinessHandler = healthRouteUsesReadinessHandler(call.Args[1], apiNames, apiDotImported)
 		return false
 	})
 
 	if !foundHealthRoute {
 		t.Fatal("/api/health route must be registered")
 	}
-	if !usesItemResponse {
-		t.Fatal("/api/health handler must return c.JSON with api.ItemResponse payload")
+	if !usesReadinessHandler {
+		t.Fatal("/api/health must be wired to api.NewHealthHandler(...).Health, whose ItemResponse envelope (ok / 503 unavailable) is pinned by the internal/api handler tests")
 	}
 }
 
-func functionReturnsJSONItemResponse(body *ast.BlockStmt, typeInfo *types.Info, apiImportAliases map[string]bool, hasDotAPIImport bool) bool {
-	found := false
-
-	ast.Inspect(body, func(node ast.Node) bool {
-		call, ok := node.(*ast.CallExpr)
-		if !ok || len(call.Args) < 2 {
-			return true
-		}
-
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok || sel.Sel == nil || sel.Sel.Name != "JSON" {
-			return true
-		}
-
-		if jsonPayloadIsAPIItemResponse(call.Args[1], typeInfo, apiImportAliases, hasDotAPIImport) {
-			found = true
+// healthRouteUsesReadinessHandler reports whether expr is the method value
+// <api>.NewHealthHandler(<ping>).Health, resolving the API package's local
+// names through [testutil.ImportLocalNames] (rule 19) so aliased and
+// dot-imported spellings pass the same way the real build resolves them.
+func healthRouteUsesReadinessHandler(expr ast.Expr, apiNames map[string]struct{}, apiDotImported bool) bool {
+	sel, ok := expr.(*ast.SelectorExpr)
+	if !ok || sel.Sel == nil || sel.Sel.Name != "Health" {
+		return false
+	}
+	constructor, ok := sel.X.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	if constructorSel, ok := constructor.Fun.(*ast.SelectorExpr); ok {
+		if constructorSel.Sel == nil || constructorSel.Sel.Name != "NewHealthHandler" {
 			return false
 		}
-
-		return true
-	})
-
-	return found
-}
-
-func jsonPayloadIsAPIItemResponse(expr ast.Expr, typeInfo *types.Info, apiImportAliases map[string]bool, hasDotAPIImport bool) bool {
-	expr = unwrapParenExpr(expr)
-
-	if typeInfo != nil {
-		if tv, ok := typeInfo.Types[expr]; ok && typeIsAPIItemResponse(tv.Type) {
-			return true
-		}
-	}
-
-	payload, ok := expr.(*ast.CompositeLit)
-	if !ok {
-		return false
-	}
-
-	index, ok := unwrapParenExpr(payload.Type).(*ast.IndexExpr)
-	if !ok {
-		return false
-	}
-
-	return isAPIItemResponseType(index.X, apiImportAliases, hasDotAPIImport)
-}
-
-func typeIsAPIItemResponse(t types.Type) bool {
-	if t == nil {
-		return false
-	}
-
-	if ptr, ok := t.(*types.Pointer); ok {
-		return typeIsAPIItemResponse(ptr.Elem())
-	}
-
-	named, ok := t.(*types.Named)
-	if !ok {
-		return false
-	}
-
-	obj := named.Obj()
-	if obj == nil || obj.Pkg() == nil {
-		return false
-	}
-
-	return obj.Name() == "ItemResponse" && obj.Pkg().Path() == "github.com/Ambiguous-Interactive/lit-ledger/internal/api"
-}
-
-func isAPIItemResponseType(expr ast.Expr, apiImportAliases map[string]bool, hasDotAPIImport bool) bool {
-	expr = unwrapParenExpr(expr)
-
-	if sel, ok := expr.(*ast.SelectorExpr); ok {
-		pkgIdent, ok := sel.X.(*ast.Ident)
-		if !ok || sel.Sel == nil {
-			return false
-		}
-		return sel.Sel.Name == "ItemResponse" && apiImportAliases[pkgIdent.Name]
-	}
-
-	if hasDotAPIImport {
-		if ident, ok := expr.(*ast.Ident); ok {
-			return ident.Name == "ItemResponse"
-		}
-	}
-
-	return false
-}
-
-func findRouteHandlerBody(file *ast.File, args []ast.Expr) (*ast.BlockStmt, bool) {
-	for i := len(args) - 1; i >= 0; i-- {
-		arg := unwrapParenExpr(args[i])
-
-		handler, ok := arg.(*ast.FuncLit)
-		if ok && handler.Body != nil {
-			return handler.Body, true
-		}
-
-		handlerName, ok := arg.(*ast.Ident)
+		pkg, ok := constructorSel.X.(*ast.Ident)
 		if !ok {
-			continue
+			return false
 		}
-
-		handlerDecl := findFunctionByName(file, handlerName.Name)
-		if handlerDecl != nil && handlerDecl.Body != nil {
-			return handlerDecl.Body, true
-		}
+		_, aliased := apiNames[pkg.Name]
+		return aliased
 	}
-	return nil, false
-}
-
-func collectImportAliases(file *ast.File, importPath string) (map[string]bool, bool) {
-	aliases := map[string]bool{}
-	hasDotImport := false
-
-	for _, imp := range file.Imports {
-		path, ok := stringExprValue(imp.Path, nil)
-		if !ok || path != importPath {
-			continue
-		}
-
-		if imp.Name == nil {
-			aliases[defaultImportName(importPath)] = true
-			continue
-		}
-
-		switch imp.Name.Name {
-		case ".":
-			hasDotImport = true
-		case "_":
-			// Ignore blank imports for alias matching.
-		default:
-			aliases[imp.Name.Name] = true
-		}
+	// A dot-imported API package spells the constructor as a bare
+	// identifier.
+	if apiDotImported {
+		ident, ok := constructor.Fun.(*ast.Ident)
+		return ok && ident.Name == "NewHealthHandler"
 	}
-
-	return aliases, hasDotImport
+	return false
 }
 
 func buildTypeInfo(fset *token.FileSet, file *ast.File) *types.Info {
@@ -269,14 +164,6 @@ func buildTypeInfo(fset *token.FileSet, file *ast.File) *types.Info {
 
 	_, _ = cfg.Check(file.Name.Name, fset, []*ast.File{file}, info)
 	return info
-}
-
-func defaultImportName(importPath string) string {
-	parts := strings.Split(importPath, "/")
-	if len(parts) == 0 {
-		return ""
-	}
-	return parts[len(parts)-1]
 }
 
 func unwrapParenExpr(expr ast.Expr) ast.Expr {

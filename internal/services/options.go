@@ -4,6 +4,7 @@ import (
 	"io"
 	"log/slog"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db"
 	"github.com/Ambiguous-Interactive/lit-ledger/internal/services/eventbus"
 )
 
@@ -47,6 +48,32 @@ type busSetter interface {
 // constructors.
 type loggerSetter interface {
 	setLogger(*slog.Logger)
+}
+
+// leaseSetter is the unexported interface implemented by the background
+// services that coordinate DB-backed exclusive job leases via the
+// [WithJobLeases] option. Package-private for the same reason as
+// [busSetter]: external packages cannot satisfy it and inject a lease
+// repository through the Option surface.
+type leaseSetter interface {
+	setJobLeases(*db.JobLeaseRepository)
+}
+
+// WithJobLeases wires the given [*db.JobLeaseRepository] into every
+// background service that coordinates its work through an exclusive job
+// lease (calibre scheduler, source scheduler, enrichment worker, identity
+// cleanup). Pass nil to keep those services leaseless (the default, used
+// by tests and embedded runs). The option is a no-op for services that do
+// not implement the lease setter.
+func WithJobLeases(leases *db.JobLeaseRepository) Option {
+	return func(svc any) {
+		if leases == nil {
+			return
+		}
+		if setter, ok := svc.(leaseSetter); ok {
+			setter.setJobLeases(leases)
+		}
+	}
 }
 
 // WithLogger wires the given [*slog.Logger] into any service whose

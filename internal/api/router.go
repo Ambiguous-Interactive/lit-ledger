@@ -180,7 +180,12 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	if providers != nil && providers.Slog != nil {
 		routerLogger = providers.Slog
 	}
-	commonOpts := []services.Option{services.WithLogger(routerLogger)}
+	// DB-backed job leases: every background loop this router constructs
+	// (identity cleanup, enrichment worker, source scheduler) coordinates
+	// its side effects through an exclusive lease so a rolling deploy's old
+	// and new containers never run the same job twice.
+	jobLeaseRepo := db.NewJobLeaseRepository(database)
+	commonOpts := []services.Option{services.WithLogger(routerLogger), services.WithJobLeases(jobLeaseRepo)}
 	if bus != nil {
 		commonOpts = append(commonOpts, services.WithBus(bus))
 	}
@@ -216,7 +221,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 		sessionRepo,
 		invitationRepo,
 		services.IdentityCleanupConfig{},
-		services.WithLogger(routerLogger),
+		commonOpts...,
 	)
 
 	const configReadTimeout = 2 * time.Second
@@ -1081,7 +1086,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	// no-op slog.Logger to keep the scheduler logger non-nil without
 	// leaking output.
 	sourceSchedLogger := routerLogger
-	sourceSched, err := services.NewSourceSchedulerService(sourceConfigRepo, connectorRegistry, sourceSchedLogger)
+	sourceSched, err := services.NewSourceSchedulerService(sourceConfigRepo, connectorRegistry, sourceSchedLogger, commonOpts...)
 	if err != nil {
 		e.Logger.Error(fmt.Sprintf("constructing source scheduler: %v", err))
 		// Even on a scheduler construction failure, the deps registry

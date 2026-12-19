@@ -1,0 +1,194 @@
+package db
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/db/dialect"
+)
+
+// acquireJobLeaseHeadSQL is the single source of truth for the
+// exclusive-lease acquire statement's INSERT head. The conditional upsert is
+// the whole locking protocol: INSERT when no row exists yet, and
+// ON CONFLICT overwrite the row only when the stored lease has expired, so
+// an unexpired holder can never lose the lease to a racing acquirer. The %s
+// tokens are the lease clock expressions — see leaseClock. `excluded` and
+// the `WHERE` tail are valid in both SQLite (3.24+) and Postgres (9.5+),
+// keeping one portable statement shape.
+const acquireJobLeaseHeadSQL = `
+INSERT INTO job_leases (job_name, owner_token, expires_at)
+VALUES (?, ?, %s + ?)
+`
+
+// renewJobLeaseSQL extends only the caller's own lease; a stolen or released
+// lease no longer matches owner_token, so the write affects zero rows. The
+// %s token is the lease clock expression.
+const renewJobLeaseSQL = `
+UPDATE job_leases
+SET expires_at = %s + ?
+WHERE job_name = ? AND owner_token = ?`
+
+// releaseJobLeaseSQL deletes only the caller's own lease; rows held by
+// another process are left untouched.
+const releaseJobLeaseSQL = `
+DELETE FROM job_leases
+WHERE job_name = ? AND owner_token = ?`
+
+// leaseClock reads the lease clock in unix milliseconds inside the SQL
+// statement itself, on both dialects. On Postgres the database's clock is
+// authoritative: the deploy topology is multi-host, and two containers
+// comparing one row's expiry with their own host clocks could disagree by
+// their skew — a fast clock would steal a live lease and double-run the
+// job. On SQLite the host clock is the only clock (the single-node dialect
+// by contract), but it is still read in-statement via julianday('now') so
+// the expiry is sampled AFTER the writer lock is granted: a statement that
+// waited on a busy writer grants the full TTL from the moment it commits
+// instead of an expiry partially consumed by the wait.
+//
+// expiryArgs binds only the TTL; the clock always lives in the SQL.
+type leaseClock struct {
+	nowExpr string
+}
+
+func newLeaseClock(d dialect.Dialect) leaseClock {
+	if d.Name() == dialect.NamePostgres {
+		// clock_timestamp(), not now(): now() is frozen at the transaction
+		// start, so an acquire that waits on a conflicting row lock would
+		// compute its expiry from a stale clock and could hand out an
+		// already-expired lease. clock_timestamp() reads the wall clock at
+		// statement execution.
+		return leaseClock{nowExpr: "(extract(epoch from clock_timestamp()) * 1000)::bigint"}
+	}
+	// Unix milliseconds from SQLite's own clock, evaluated when the
+	// statement runs on the writer connection.
+	return leaseClock{nowExpr: "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"}
+}
+
+func (c leaseClock) expiryArgs(d dialect.Dialect, ttl time.Duration) []any {
+	return []any{leaseTTLToMillis(ttl)}
+}
+
+// leaseTTLToMillis converts a validated positive TTL to whole milliseconds,
+// rounding sub-millisecond TTLs UP so a lease never stores an expiry that
+// has already passed at the moment of the write.
+func leaseTTLToMillis(ttl time.Duration) int64 {
+	ms := int64(ttl / time.Millisecond)
+	if ttl%time.Millisecond != 0 {
+		ms++
+	}
+	if ms < 1 {
+		return 1
+	}
+	return ms
+}
+
+// JobLeaseRepository hands out exclusive, TTL-bounded leases for background
+// jobs. During a rolling deploy the old and the new container both run
+// in-process tickers; the lease row in the shared database is what stops
+// them from running the same side effects twice. A lease is a hint with a
+// deadline, not a lock: the TTL must outlast the longest expected job run,
+// and a crashed holder's lease is stolen after it expires.
+type JobLeaseRepository struct {
+	db *DB
+}
+
+// NewJobLeaseRepository returns a JobLeaseRepository backed by the given DB.
+func NewJobLeaseRepository(db *DB) *JobLeaseRepository {
+	return &JobLeaseRepository{db: db}
+}
+
+// validateLeaseArgs rejects the lease identities that would otherwise
+// silently collide (an empty job name or owner token would let unrelated
+// callers share or steal one another's rows) and non-positive TTLs that
+// would expire before the acquire is even observed.
+func validateLeaseArgs(jobName, ownerToken string, ttl time.Duration) error {
+	switch {
+	case jobName == "":
+		return errors.New("job lease: job name must not be empty")
+	case ownerToken == "":
+		return errors.New("job lease: owner token must not be empty")
+	case ttl <= 0:
+		return errors.New("job lease: ttl must be positive")
+	}
+	return nil
+}
+
+// TryAcquire grants the named job's lease to ownerToken for ttl when it is
+// free or held by an expired lease, and reports whether the caller now owns
+// it. A live (unexpired) holder always wins: acquired=false means another
+// process owns the job and this caller must skip its run. Expiry is judged
+// by the database's clock on Postgres (see leaseClock) so host clock skew
+// cannot steal a live lease.
+func (r *JobLeaseRepository) TryAcquire(ctx context.Context, jobName, ownerToken string, ttl time.Duration) (bool, error) {
+	if err := validateLeaseArgs(jobName, ownerToken, ttl); err != nil {
+		return false, err
+	}
+	d := r.db.Dialect()
+	clock := newLeaseClock(d)
+	query := d.RewritePlaceholders(
+		fmt.Sprintf(acquireJobLeaseHeadSQL, clock.nowExpr) + r.db.Dialect().OnConflictDoUpdate(
+			" (job_name)",
+			"owner_token = excluded.owner_token, expires_at = excluded.expires_at WHERE job_leases.expires_at <= "+clock.nowExpr,
+		),
+	)
+	args := append([]any{jobName, ownerToken}, clock.expiryArgs(d, ttl)...)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; every value is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, args...)
+	if err != nil {
+		return false, fmt.Errorf("acquiring job lease %q: %w", jobName, err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("reading job lease %q acquire result: %w", jobName, err)
+	}
+	// The clock is evaluated inside the statement on the writer connection
+	// (after any busy-wait), so a slow write grants the full TTL from the
+	// moment it commits — no post-write repair is needed on either dialect.
+	return affected == 1, nil
+}
+
+// Renew extends the caller's lease to clockNow+ttl and reports whether it
+// still belongs to ownerToken. renewed=false means the lease was lost
+// (stolen after expiry, or released); the caller must stop the job run.
+// Expiry is judged by the database's clock on Postgres (see leaseClock).
+func (r *JobLeaseRepository) Renew(ctx context.Context, jobName, ownerToken string, ttl time.Duration) (bool, error) {
+	if err := validateLeaseArgs(jobName, ownerToken, ttl); err != nil {
+		return false, err
+	}
+	d := r.db.Dialect()
+	clock := newLeaseClock(d)
+	query := d.RewritePlaceholders(fmt.Sprintf(renewJobLeaseSQL, clock.nowExpr))
+	args := append(clock.expiryArgs(d, ttl), jobName, ownerToken)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; every value is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, args...)
+	if err != nil {
+		return false, fmt.Errorf("renewing job lease %q: %w", jobName, err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("reading job lease %q renew result: %w", jobName, err)
+	}
+	// Same as the acquire: the clock is evaluated in-statement after any
+	// busy-wait, so a slow renewal grants the full TTL from commit.
+	return affected == 1, nil
+}
+
+// Release gives up the caller's lease so the next acquirer can take the job
+// immediately instead of waiting for the TTL. It is owner-scoped and
+// idempotent: releasing a lease this process does not hold changes nothing.
+func (r *JobLeaseRepository) Release(ctx context.Context, jobName, ownerToken string) error {
+	if jobName == "" {
+		return errors.New("job lease: job name must not be empty")
+	}
+	if ownerToken == "" {
+		return errors.New("job lease: owner token must not be empty")
+	}
+	query := r.db.Dialect().RewritePlaceholders(releaseJobLeaseSQL)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; every value is still bound as a parameter
+	if _, err := r.db.Writer().ExecContext(ctx, query, jobName, ownerToken); err != nil {
+		return fmt.Errorf("releasing job lease %q: %w", jobName, err)
+	}
+	return nil
+}

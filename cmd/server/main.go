@@ -233,6 +233,7 @@ func run() error {
 	// We also register the Stop defer BEFORE calling Start(ctx): a Start
 	// failure would otherwise leak the scheduler. SchedulerService.Stop is
 	// idempotent and safe on a never-Started instance.
+	mainOpts = append(mainOpts, services.WithJobLeases(db.NewJobLeaseRepository(database)))
 	scheduler, err := services.NewSchedulerService(
 		calibreRepo,
 		services.NewSyncRunner(calibreSvc),
@@ -345,11 +346,7 @@ func run() error {
 		}
 	}
 
-	e.GET("/api/health", func(c *echo.Context) error {
-		return c.JSON(http.StatusOK, api.ItemResponse[api.StatusPayload]{
-			Data: api.StatusPayload{Status: "ok"},
-		})
-	})
+	e.GET("/api/health", api.NewHealthHandler(database.PingReadiness).Health)
 
 	// /api/system/status is registered inside RegisterRoutes alongside
 	// every other API route — the only side door retained at this scope

@@ -102,7 +102,8 @@ func (c Config) validateLocal() error {
 	if c.Production && !c.AllowLocalInProduction {
 		return errors.New(
 			"storage: local storage is not durable in the managed AWS deployment; " +
-				"use s3, or set the explicit single-node escape hatch when running production on durable disk",
+				"use s3, or set STORAGE_ALLOW_LOCAL_IN_PRODUCTION=true to acknowledge durable local disk " +
+				"when running production on a single node",
 		)
 	}
 	return nil

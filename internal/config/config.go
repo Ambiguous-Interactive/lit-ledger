@@ -76,6 +76,13 @@ type Config struct {
 	OllamaModel            string
 	OllamaEmbedModel       string
 
+	// Production reports whether the process runs in the managed production
+	// deployment (DEPLOYMENT_ENV=production), where the host is disposable
+	// and every durable byte must live in Postgres and S3. Load refuses to
+	// boot the mode with durable host-local storage — see
+	// validateProductionDurability.
+	Production bool
+
 	// OPDSPublicOrigin is the optional canonical origin for absolute OPDS search templates.
 	OPDSPublicOrigin string
 
@@ -150,6 +157,16 @@ func Load() (*Config, error) {
 	}
 
 	if err := loadDatabaseConfig(cfg); err != nil {
+		return nil, err
+	}
+
+	// Parse the deployment mode before any storage parsing so the
+	// production durability rules can drive both their own validation and
+	// the storage guard's Production flag.
+	if err := loadDeploymentMode(cfg); err != nil {
+		return nil, err
+	}
+	if err := validateProductionDurability(cfg); err != nil {
 		return nil, err
 	}
 
@@ -886,6 +903,64 @@ func dbPathIsUnderDir(dbPath, dir string) (bool, error) {
 	return pathutil.HasPathPrefix(absDB, absDir), nil
 }
 
+// Deployment mode values accepted by DEPLOYMENT_ENV. Anything else is a
+// configuration error so a typo like "prodution" cannot silently boot what
+// looks like production to the operator but like development to the guard.
+const (
+	// DeploymentDevelopment is the implicit default: a self-hosted or
+	// developer machine that may keep durable state on local disk.
+	DeploymentDevelopment = "development"
+
+	// DeploymentProduction is the managed deployment: disposable hosts,
+	// durable data only in Postgres and S3.
+	DeploymentProduction = "production"
+)
+
+// loadDeploymentMode reads DEPLOYMENT_ENV. The empty value is the
+// development default so existing single-node installs keep booting
+// unchanged; only an explicit value can arm the production guard.
+func loadDeploymentMode(cfg *Config) error {
+	mode := strings.TrimSpace(os.Getenv("DEPLOYMENT_ENV"))
+	switch mode {
+	case "":
+		mode = DeploymentDevelopment
+	case DeploymentDevelopment, DeploymentProduction:
+	default:
+		return fmt.Errorf("DEPLOYMENT_ENV must be %q or %q, got %q", DeploymentDevelopment, DeploymentProduction, mode)
+	}
+	cfg.Production = mode == DeploymentProduction
+	return nil
+}
+
+// validateProductionDurability is the fail-closed boot guard for
+// DEPLOYMENT_ENV=production. The managed runtime is disposable, so every
+// surface that would silently keep durable bytes on host-local disk must
+// refuse the mode at boot instead of discarding data at the first host
+// replacement:
+//
+//   - the SQLite database file (which also holds asset metadata, upload
+//     scan state, and KOReader positions),
+//   - the SQLite-file backup archives the built-in backup engine writes
+//     under DATA_DIR (reachable only on the SQLite dialect; on Postgres the
+//     backup API already refuses),
+//   - media and upload-session staged bytes, which the storage guard
+//     (storage.Config.Validate via the Storage.Production flag set below in
+//     loadStorageConfig) refuses unless the operator points STORAGE_PROVIDER
+//     at s3 or passes the explicit single-node escape hatch.
+func validateProductionDurability(cfg *Config) error {
+	if !cfg.Production {
+		return nil
+	}
+	if cfg.DBDialect != DBDialectPostgres {
+		return errors.New(
+			"DEPLOYMENT_ENV=production requires DB_DIALECT=postgres: the SQLite database file, its backup " +
+				"archives, upload scan state, and asset metadata are durable host-local storage a disposable " +
+				"host discards on replacement",
+		)
+	}
+	return nil
+}
+
 // loadStorageConfig reads the STORAGE_* environment contract into cfg.Storage
 // and validates it.
 //
@@ -935,6 +1010,14 @@ func loadStorageConfig(cfg *Config) error {
 			return fmt.Errorf("parsing STORAGE_PRODUCTION: %w", err)
 		}
 		cfg.Storage.Production = b
+	}
+	// The deployment mode drives the storage guard too: production with the
+	// default local provider must fail closed even when STORAGE_PRODUCTION
+	// was never set. An explicit STORAGE_PRODUCTION=false cannot defeat the
+	// mode's guard; STORAGE_ALLOW_LOCAL_IN_PRODUCTION stays the only way to
+	// acknowledge durable local disk.
+	if cfg.Production {
+		cfg.Storage.Production = true
 	}
 	if v := os.Getenv("STORAGE_ALLOW_LOCAL_IN_PRODUCTION"); v != "" {
 		b, err := strconv.ParseBool(v)

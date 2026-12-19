@@ -549,6 +549,28 @@ func (db *DB) Reader() *sql.DB {
 	return db.reader
 }
 
+// readinessProbeTimeout bounds the readiness probe so a wedged database
+// turns into a fast 503 verdict instead of a hung healthcheck.
+const readinessProbeTimeout = 3 * time.Second
+
+// PingReadiness reports whether the database answers a trivial read within
+// the readiness probe timeout. It runs on the reader pool (SQLite WAL
+// readers proceed while a long writer such as a backup holds the write
+// lock) so the probe never queues behind durable writes. The server's
+// GET /api/health wires this as its dependency check.
+func (db *DB) PingReadiness(ctx context.Context) error {
+	pingCtx, cancel := context.WithTimeout(ctx, readinessProbeTimeout)
+	defer cancel()
+	var one int
+	if err := db.reader.QueryRowContext(pingCtx, "SELECT 1").Scan(&one); err != nil {
+		return fmt.Errorf("readiness probe: %w", err)
+	}
+	if one != 1 {
+		return fmt.Errorf("readiness probe: expected 1, got %d", one)
+	}
+	return nil
+}
+
 // Close closes the writer and reader connection pools. When the dialect is
 // SQLite it first runs `PRAGMA optimize` against the writer so the database
 // can defragment/analyse on shutdown. The pragma is gated on dialect because
