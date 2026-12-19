@@ -1,0 +1,121 @@
+name: Pages site
+
+# The C6 docs site (lit-ledger-cloud#2): assemble the static site with the
+# rendered OpenAPI spec, link-check it on every PR that touches the site,
+# and on main deploys it to GitHub Pages and link-checks the live
+# deployment. The deploy itself only ever runs on a push to this repository
+# (never on pull_request), matching the repo rule that no secret-reachable
+# deployment runs on untrusted refs.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "site/**"
+      - "docs/openapi.yaml"
+      - ".github/workflows/pages.yml"
+      - "scripts/check_site_links.py"
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+    branches:
+      - main
+    paths:
+      - "site/**"
+      - "docs/openapi.yaml"
+      - ".github/workflows/pages.yml"
+      - "scripts/check_site_links.py"
+  workflow_dispatch:
+
+concurrency:
+  group: pages-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-and-check:
+    name: Build and check links
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Assemble the Pages artifact
+        # The site links relatively (project Pages serve under a subpath),
+        # so the artifact is exactly the site tree plus the API spec at the
+        # path api.html references.
+        run: |
+          mkdir -p _site/api
+          cp -r site/. _site/
+          cp docs/openapi.yaml _site/api/openapi.yaml
+
+      - name: Check links on the built artifact
+        run: |
+          python3 -B -m http.server 8123 --bind 127.0.0.1 --directory _site &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:8123/index.html >/dev/null; then
+              break
+            fi
+            sleep 0.5
+          done
+          python3 -B scripts/check_site_links.py --base-url http://127.0.0.1:8123
+
+      - name: Upload Pages artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build-and-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    # Pages serves one deployment at a time; never cancel a live deploy.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    outputs:
+      page_url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v5
+
+  live-check:
+    name: Check the deployed site
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Crawl the live deployment
+        run: >-
+          python3 -B scripts/check_site_links.py
+          --base-url "${{ needs.deploy.outputs.page_url }}"

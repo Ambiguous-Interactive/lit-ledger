@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lit Ledger — your library, your server</title>
+  <meta name="description" content="Lit Ledger is an open-source library manager for family collections: Calibre integration, lending, reading progress, and apps for iOS and Android.">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="site">
+    <div class="brand"><a href="index.html">Lit Ledger</a></div>
+    <nav class="site">
+      <a href="index.html">Home</a>
+      <a href="self-hosting.html">Self-hosting</a>
+      <a href="api.html">API</a>
+      <a href="opds.html">OPDS</a>
+      <a href="kosync.html">Progress sync</a>
+      <a href="apps.html">Apps</a>
+    </nav>
+  </header>
+
+  <main>
+    <h1>Your library, on your own server</h1>
+    <p>
+      Lit Ledger is a library manager for personal and family collections:
+      a catalog with first-class
+      <a href="https://github.com/Ambiguous-Interactive/lit-ledger#features">Calibre
+      integration</a>, lending with return tracking, reading status and
+      progress, EPUB publishing with malware scanning, OPDS catalogs for
+      e-ink readers, and official mobile apps.
+    </p>
+    <p>
+      The server, the web app, and the apps are open source under the
+      <a href="https://github.com/Ambiguous-Interactive/lit-ledger/blob/main/LICENSE">MIT-0
+      license</a>. Run it on your own hardware, or point the apps at any
+      Lit Ledger server you trust — including the managed family server at
+      <code>library.litledger.io</code> as it rolls out.
+    </p>
+
+    <ul class="cards">
+      <li>
+        <h2><a href="self-hosting.html">Self-host it</a></h2>
+        <p>Bring up the compose stack, run the setup wizard, invite your family. Windows builds are on the releases page.</p>
+      </li>
+      <li>
+        <h2><a href="api.html">Build on the API</a></h2>
+        <p>The full HTTP contract is an OpenAPI document, rendered here, with a generated TypeScript client.</p>
+      </li>
+      <li>
+        <h2><a href="opds.html">Read on an e-reader</a></h2>
+        <p>Download published EPUBs in KOReader over OPDS and sync reading positions between devices.</p>
+      </li>
+      <li>
+        <h2><a href="apps.html">Official apps</a></h2>
+        <p>Sign in to any Lit Ledger server from iOS or Android, redeem an invite with one tap.</p>
+      </li>
+    </ul>
+
+    <h2>What a server does</h2>
+    <p>
+      One Lit Ledger server serves one trusted group: members sign in, browse
+      the shared catalog, borrow books, and read published EPUBs in the
+      browser or in a connected e-reader app. Instance administrators
+      register Calibre libraries and storage, library administrators invite
+      members, and every signed-in member gets per-book reading status,
+      progress, reviews, and ratings. <code>GET /api/server-info</code>
+      tells a client what the server supports before sign-in.
+    </p>
+
+    <div class="note">
+      New to self-hosting? Start with the
+      <a href="self-hosting.html">self-hosting quickstart</a> — it is one
+      <code>docker compose</code> command away.
+    </div>
+  </main>
+
+  <footer class="site">
+    <div class="inner">
+      <a href="privacy.html">Privacy</a>
+      <a href="support.html">Support</a>
+      <a href="https://github.com/Ambiguous-Interactive/lit-ledger">Source on GitHub</a>
+      <span>MIT-0 · Ambiguous Interactive</span>
+    </div>
+  </footer>
+</body>
+</html>

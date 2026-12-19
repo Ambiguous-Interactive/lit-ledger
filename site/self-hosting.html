@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Self-hosting quickstart — Lit Ledger</title>
+  <meta name="description" content="Run a Lit Ledger server for your family with Docker Compose, or download a Windows build, then configure sign-in and reading devices.">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="site">
+    <div class="brand"><a href="index.html">Lit Ledger</a></div>
+    <nav class="site">
+      <a href="index.html">Home</a>
+      <a href="self-hosting.html">Self-hosting</a>
+      <a href="api.html">API</a>
+      <a href="opds.html">OPDS</a>
+      <a href="kosync.html">Progress sync</a>
+      <a href="apps.html">Apps</a>
+    </nav>
+  </header>
+
+  <main>
+    <h1>Self-hosting quickstart</h1>
+    <p>
+      A single Node-free command brings up the whole stack: the Lit Ledger
+      server, its supervisor sidecar (which brokers optional Calibre and
+      local-LLM containers), and the bundled observability stack. Your data
+      — the SQLite catalog and uploaded media — lives in a Docker named
+      volume, so nothing on the host needs chowning.
+    </p>
+
+    <h2>1. Start the stack</h2>
+    <pre><code>git clone https://github.com/Ambiguous-Interactive/lit-ledger.git
+cd lit-ledger
+docker compose -f docker/docker-compose.yml up --build --detach</code></pre>
+    <p>
+      The first start builds the images and pulls the pinned sidecars, then
+      the app listens on <code>http://localhost:8080</code>. Health is at
+      <code>GET /api/health</code>: 200 once the database answers.
+    </p>
+
+    <h2>2. Run the setup wizard</h2>
+    <p>
+      Open <code>http://localhost:8080</code> and the setup wizard walks you
+      through the data directory, an optional Calibre integration toggle
+      (leaving it off skips all Calibre configuration), sync and backup
+      paths, and a color theme. Every wizard input is mirrored on the
+      Settings page, so you can revisit it later.
+    </p>
+
+    <h2>3. Invite your readers</h2>
+    <p>
+      In <strong>Memberships</strong>, select a library and create an
+      invitation, then share the single-use link. Members sign in through
+      your server's single sign-on provider when one is configured, or by
+      redeeming the token link. The mobile app also opens
+      <code>litledger://invite/&lt;token&gt;</code> links directly — see
+      <a href="apps.html">Apps</a>.
+    </p>
+
+    <h2>Alternative: Windows builds</h2>
+    <p>
+      When a tagged release is available, download the ZIP for your
+      processor from the
+      <a href="https://github.com/Ambiguous-Interactive/lit-ledger/releases">releases
+      page</a>, compare it with its entry in <code>checksums.txt</code>
+      using <code>Get-FileHash</code>, extract, run <code>lit-ledger.exe</code>,
+      and open <code>http://localhost:8080</code>.
+    </p>
+
+    <h2>Where your data lives</h2>
+    <p>
+      The compose stack stores the catalog in the <code>app-data</code>
+      named volume mounted at <code>/app/data</code>. A
+      <code>docker compose down</code> <em>without</em> <code>-v</code>
+      preserves it across restarts. To move an older bind-mount deployment
+      onto the named volume, follow the
+      <a href="https://github.com/Ambiguous-Interactive/lit-ledger/blob/main/docs/runbooks/migrate-docker-app-data.md">data
+      migration runbook</a>. To restore a library from backups, see the
+      <a href="https://github.com/Ambiguous-Interactive/lit-ledger/blob/main/docs/restore-library.md">restore
+      guide</a>.
+    </p>
+
+    <h2>Common configuration</h2>
+    <table>
+      <tr>
+        <th>Goal</th>
+        <th>What to set</th>
+      </tr>
+      <tr>
+        <td>Single sign-on for the web and the apps</td>
+        <td>
+          <code>OIDC_ISSUER_URL</code>, <code>OIDC_CLIENT_ID</code>,
+          <code>OIDC_CLIENT_SECRET</code>,
+          <code>OIDC_REDIRECT_URL</code>. Mobile sign-in additionally uses
+          the native callback list in <code>OIDC_NATIVE_REDIRECT_URLS</code>
+          (the official app's callback is the default).
+        </td>
+      </tr>
+      <tr>
+        <td>Run on Postgres instead of SQLite</td>
+        <td>
+          <code>DB_DIALECT=postgres</code> and <code>DATABASE_URL</code>;
+          apply migrations first with the one-shot
+          <code>lit-ledger migrate</code> command.
+        </td>
+      </tr>
+      <tr>
+        <td>Store media on S3</td>
+        <td>
+          <code>STORAGE_PROVIDER=s3</code> with
+          <code>STORAGE_S3_BUCKET</code> and <code>STORAGE_S3_REGION</code>;
+          credentials come from the AWS SDK default chain.
+        </td>
+      </tr>
+      <tr>
+        <td>EPUB malware scanning</td>
+        <td>
+          <code>STORAGE_CLAMD_SOCKET</code> pointing at a private ClamAV
+          socket with current signatures.
+        </td>
+      </tr>
+      <tr>
+        <td>KOReader catalog search on a remote server</td>
+        <td>
+          <code>OPDS_PUBLIC_ORIGIN</code> set to the server's HTTPS origin,
+          so readers that need an absolute search template can build one.
+        </td>
+      </tr>
+    </table>
+
+    <div class="note">
+      The environment variable tables in the
+      <a href="https://github.com/Ambiguous-Interactive/lit-ledger#readme">README</a>
+      are the complete reference; this page covers the settings most family
+      servers touch.
+    </div>
+
+    <h2>Connect readers and apps</h2>
+    <p>
+      Point KOReader at your server with the
+      <a href="opds.html">OPDS guide</a>, sync reading positions with the
+      <a href="kosync.html">progress sync guide</a>, and hand family
+      members the <a href="apps.html">official apps</a>. When the compose
+      stack is reachable from outside your LAN, serve it over HTTPS — the
+      apps and e-readers expect an HTTPS address for anything remote.
+    </p>
+  </main>
+
+  <footer class="site">
+    <div class="inner">
+      <a href="privacy.html">Privacy</a>
+      <a href="support.html">Support</a>
+      <a href="https://github.com/Ambiguous-Interactive/lit-ledger">Source on GitHub</a>
+      <span>MIT-0 · Ambiguous Interactive</span>
+    </div>
+  </footer>
+</body>
+</html>

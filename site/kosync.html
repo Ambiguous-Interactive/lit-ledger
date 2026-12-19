@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reading progress sync — Lit Ledger</title>
+  <meta name="description" content="Point KOReader's progress sync at a Lit Ledger device credential to resume reading at the exact position on another device.">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="site">
+    <div class="brand"><a href="index.html">Lit Ledger</a></div>
+    <nav class="site">
+      <a href="index.html">Home</a>
+      <a href="self-hosting.html">Self-hosting</a>
+      <a href="api.html">API</a>
+      <a href="opds.html">OPDS</a>
+      <a href="kosync.html">Progress sync</a>
+      <a href="apps.html">Apps</a>
+    </nav>
+  </header>
+
+  <main>
+    <h1>Resume reading on another KOReader device</h1>
+    <p>
+      Alongside the <a href="opds.html">OPDS catalog</a>, a Lit Ledger
+      device credential can sync reading positions: KOReader's progress
+      sync talks to the server's progress-sync endpoint, and the position
+      you push on one device is what the other device pulls. The same
+      positions also appear as the book's progress in the web app and the
+      mobile apps.
+    </p>
+
+    <h2>1. Turn on position sync for the credential</h2>
+    <p>
+      Turn on <strong>Sync reading positions</strong> when you create the
+      device credential in <strong>Reading devices</strong> (or create a
+      second credential with it enabled). The page then shows the
+      <strong>Progress sync server</strong> URL along with the credential's
+      username and password.
+    </p>
+
+    <h2>2. Point KOReader at the server</h2>
+    <p>
+      In each KOReader client, open <strong>Progress sync</strong>, set
+      <strong>Custom sync server</strong> to the Progress sync server URL,
+      then log in with that device's credential. Choose <strong>Binary
+      matching</strong>.
+    </p>
+
+    <h2>3. Read the same copy on both devices</h2>
+    <p>
+      Download the same published EPUB from OPDS on both devices —
+      progress sync matches by the copy's checksum, so both devices need
+      the same bytes. Download the copy again if you acquired it before
+      turning on progress sync. Push progress on the first device and pull
+      progress on the second to resume at the exact position.
+    </p>
+
+    <h2>How positions are stored</h2>
+    <p>
+      Each device can use its own credential for the same Lit Ledger
+      account and library, and revoking a credential also disables
+      progress reads and writes from that device. Published editions have
+      independent positions, and the first position recorded for a book
+      also marks it as reading in your library without overwriting a
+      status you already chose. Your profile data export includes your
+      saved positions, even for editions no longer available to download.
+    </p>
+
+    <h2>Limits worth knowing</h2>
+    <ul>
+      <li>
+        When a sampled checksum matches more than one present or former
+        published copy, progress sync for that checksum is unavailable.
+      </li>
+      <li>
+        After an upgrade, the server indexes existing copies in the
+        background; indexing is what makes a copy's positions available.
+      </li>
+      <li>
+        A missing or changed copy — including a detached one — keeps
+        progress sync unavailable for its library until the original bytes
+        are restored; the server logs the affected library so an
+        administrator can find it.
+      </li>
+    </ul>
+
+    <div class="note">
+      Client-neutral, session-authenticated progress routes
+      (<code>GET</code>/<code>PUT</code>/<code>DELETE
+      /api/books/&#123;id&#125;/progress</code>) are documented in the
+      <a href="api.html">API reference</a> for building your own reader
+      integrations.
+    </div>
+  </main>
+
+  <footer class="site">
+    <div class="inner">
+      <a href="privacy.html">Privacy</a>
+      <a href="support.html">Support</a>
+      <a href="https://github.com/Ambiguous-Interactive/lit-ledger">Source on GitHub</a>
+      <span>MIT-0 · Ambiguous Interactive</span>
+    </div>
+  </footer>
+</body>
+</html>

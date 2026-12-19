@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OPDS catalogs for reading devices — Lit Ledger</title>
+  <meta name="description" content="Create a device credential in Lit Ledger and add its OPDS catalog to KOReader to browse and download published EPUBs on an e-reader.">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="site">
+    <div class="brand"><a href="index.html">Lit Ledger</a></div>
+    <nav class="site">
+      <a href="index.html">Home</a>
+      <a href="self-hosting.html">Self-hosting</a>
+      <a href="api.html">API</a>
+      <a href="opds.html">OPDS</a>
+      <a href="kosync.html">Progress sync</a>
+      <a href="apps.html">Apps</a>
+    </nav>
+  </header>
+
+  <main>
+    <h1>OPDS catalogs for reading devices</h1>
+    <p>
+      Lit Ledger serves your library's published EPUBs over OPDS, so
+      e-reader apps like KOReader can browse and download them without a
+      browser. Access uses per-device credentials you create and revoke in
+      Lit Ledger, not your sign-in session.
+    </p>
+
+    <h2>1. Create a device credential</h2>
+    <p>
+      Open <strong>Reading devices</strong> in the signed-in account menu.
+      Select a library, name the credential for your device, and select
+      <strong>Create credential</strong>. Save the displayed URLs, username,
+      and password before leaving the page. You can create a separate
+      credential for each device or library.
+    </p>
+
+    <h2>2. Add the catalog in KOReader</h2>
+    <p>
+      In KOReader, open <strong>OPDS catalog</strong> from the file manager,
+      choose <strong>Add catalog</strong>, and enter the <strong>Catalog
+      URL</strong>, the username, and the password. Use the server's HTTPS
+      address for a remote catalog. An empty catalog means the selected
+      library has no published EPUB copies to download.
+    </p>
+
+    <h2>Sync newly published EPUBs in bulk</h2>
+    <p>
+      To download new EPUBs in bulk, add the <strong>KOReader download sync
+      URL</strong> as a catalog with the same username and password, then
+      select <strong>Sync catalog</strong> for that entry. In the OPDS menu,
+      choose <strong>Set sync folder</strong>, then <strong>Sync all
+      catalogs</strong>.
+    </p>
+    <p>
+      If you already have a credential, append <code>?sort=recent</code> to
+      its <code>/opds</code> URL so the feed lists newest-first; KOReader
+      stops a sync at the copy that was first in the previous sync, and an
+      alphabetical feed can miss new EPUBs. Before syncing a large batch,
+      use <strong>Set max number of files to sync</strong> to raise
+      KOReader's default limit of 50; later syncs skip copies beyond the
+      limit, so download any missed copies directly from the catalog.
+    </p>
+
+    <h2>Revoking a device</h2>
+    <p>
+      <strong>Revoke</strong> in Lit Ledger removes the credential and
+      blocks future catalog and download requests from that device. Each
+      device can use its own credential, so revoking one e-reader leaves
+      the others working. See the
+      <a href="kosync.html">progress sync guide</a> for the same
+      credential's position-sync side.
+    </p>
+
+    <h2>Search templates on remote servers</h2>
+    <p>
+      Readers that require an absolute search template need
+      <code>OPDS_PUBLIC_ORIGIN</code> set on the server to its public HTTPS
+      origin. With it set, title search works in the catalog; without it,
+      browsing and downloading still work everywhere.
+    </p>
+
+    <div class="note">
+      The full guide, including audit-trail details for administrators,
+      lives in the repository at
+      <a href="https://github.com/Ambiguous-Interactive/lit-ledger/blob/main/docs/opds.md">docs/opds.md</a>.
+    </div>
+  </main>
+
+  <footer class="site">
+    <div class="inner">
+      <a href="privacy.html">Privacy</a>
+      <a href="support.html">Support</a>
+      <a href="https://github.com/Ambiguous-Interactive/lit-ledger">Source on GitHub</a>
+      <span>MIT-0 · Ambiguous Interactive</span>
+    </div>
+  </footer>
+</body>
+</html>

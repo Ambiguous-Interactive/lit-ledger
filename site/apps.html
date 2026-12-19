@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Official apps — Lit Ledger</title>
+  <meta name="description" content="The official Lit Ledger iOS and Android apps sign in to any server, redeem family invites with one tap, and read published EPUBs.">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="site">
+    <div class="brand"><a href="index.html">Lit Ledger</a></div>
+    <nav class="site">
+      <a href="index.html">Home</a>
+      <a href="self-hosting.html">Self-hosting</a>
+      <a href="api.html">API</a>
+      <a href="opds.html">OPDS</a>
+      <a href="kosync.html">Progress sync</a>
+      <a href="apps.html">Apps</a>
+    </nav>
+  </header>
+
+  <main>
+    <h1>Official apps</h1>
+    <p>
+      The official Lit Ledger apps for iOS and Android (bundle id
+      <code>io.litledger.app</code>) are built from this same open-source
+      repository. An app is pointed at a server, not an account: you enter
+      or paste your server's address, the app checks
+      <code>GET /api/server-info</code>, and everything after sign-in talks
+      to that server. This works with a self-hosted compose server on your
+      LAN, your own domain, or the managed family server at
+      <code>library.litledger.io</code> as it rolls out.
+    </p>
+
+    <h2>What the apps do today</h2>
+    <ul>
+      <li>Sign in through the server's single sign-on provider, with the authorization-code flow over a native callback.</li>
+      <li>Browse the shared catalog, switch libraries, search, and open a book's detail with status, progress, and downloads.</li>
+      <li>Record reading status and reading progress, with progress also visible on the book detail screen.</li>
+      <li>Redeem a family invite: opening <code>litledger://invite/&lt;token&gt;</code> lands on a redemption screen that checks the server carried on the link and turns the one-use code into a signed-in session on an explicit press.</li>
+      <li>Manage your account from the settings screen: export your data as JSON through the share sheet, delete the account behind an explicit two-press confirmation, sign out, and switch among the last three servers you signed in to.</li>
+    </ul>
+
+    <h2>Store availability</h2>
+    <p>
+      TestFlight and Google Play internal builds are being prepared — the
+      store tracks are the last leg of the mobile rollout. Until then, the
+      apps build from source: the mobile workspace lives at
+      <code>apps/mobile</code> in the
+      <a href="https://github.com/Ambiguous-Interactive/lit-ledger">repository</a>,
+      and CI on every change bundles the app and exercises a full
+      auth-to-reading journey on an emulator.
+    </p>
+
+    <h2>Server configuration the apps expect</h2>
+    <table>
+      <tr>
+        <th>Behavior</th>
+        <th>Server setting</th>
+      </tr>
+      <tr>
+        <td>Sign-in (web and mobile)</td>
+        <td>An OIDC provider: <code>OIDC_ISSUER_URL</code>, <code>OIDC_CLIENT_ID</code>, <code>OIDC_CLIENT_SECRET</code>, <code>OIDC_REDIRECT_URL</code>.</td>
+      </tr>
+      <tr>
+        <td>Native app sign-in callback</td>
+        <td>
+          <code>OIDC_NATIVE_REDIRECT_URLS</code> — the official app's
+          callback <code>litledger:///auth/callback</code> is the default;
+          the server reports whether native sign-in is available in
+          <code>GET /api/server-info</code>.
+        </td>
+      </tr>
+      <tr>
+        <td>Invite deep links</td>
+        <td>
+          No extra setting: <code>litledger://invite/&lt;token&gt;</code>
+          links come from the Memberships page's
+          <strong>Copy invitation link</strong>.
+        </td>
+      </tr>
+    </table>
+
+    <div class="note">
+      On mobile platforms any installed app can claim a custom scheme, so
+      the server binds the native exchange to a one-use handoff verifier
+      only the starting app holds, together with PKCE — an intercepted
+      response cannot produce a session. The
+      <a href="https://github.com/Ambiguous-Interactive/lit-ledger#single-sign-on-and-the-official-mobile-app">README</a>
+      has the details.
+    </div>
+  </main>
+
+  <footer class="site">
+    <div class="inner">
+      <a href="privacy.html">Privacy</a>
+      <a href="support.html">Support</a>
+      <a href="https://github.com/Ambiguous-Interactive/lit-ledger">Source on GitHub</a>
+      <span>MIT-0 · Ambiguous Interactive</span>
+    </div>
+  </footer>
+</body>
+</html>
