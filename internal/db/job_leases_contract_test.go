@@ -349,3 +349,20 @@ func runJobLeaseExclusivityGate(t *testing.T, first, second *DB) {
 		}
 	}
 }
+
+// TestLeaseTTLToMillisRoundsUpWithoutOverflow pins the TTL conversion:
+// fractional milliseconds round up (a 1.5ms lease stores 2ms), and the
+// maximum duration cannot overflow the rounding addition into the 1ms
+// floor.
+func TestLeaseTTLToMillisRoundsUpWithoutOverflow(t *testing.T) {
+	if got := leaseTTLToMillis(1500 * time.Microsecond); got != 2 {
+		t.Errorf("leaseTTLToMillis(1.5ms) = %d, want 2", got)
+	}
+	want := int64((1<<63 - 1) / int64(time.Millisecond))
+	if got := leaseTTLToMillis(time.Duration(1<<63 - 1)); got != want+1 {
+		t.Errorf("leaseTTLToMillis(max) = %d, want %d (full count plus the rounding step, no overflow)", got, want+1)
+	}
+	if got := leaseTTLToMillis(time.Nanosecond); got != 1 {
+		t.Errorf("leaseTTLToMillis(1ns) = %d, want the 1ms floor", got)
+	}
+}

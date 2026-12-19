@@ -74,7 +74,10 @@ func (c leaseClock) expiryArgs(d dialect.Dialect, ttl time.Duration) []any {
 // rounding sub-millisecond TTLs UP so a lease never stores an expiry that
 // has already passed at the moment of the write.
 func leaseTTLToMillis(ttl time.Duration) int64 {
-	ms := int64((ttl + time.Millisecond - 1) / time.Millisecond)
+	ms := int64(ttl / time.Millisecond)
+	if ttl%time.Millisecond != 0 {
+		ms++
+	}
 	if ms < 1 {
 		return 1
 	}
