@@ -81,13 +81,6 @@ func leaseTTLToMillis(ttl time.Duration) int64 {
 	return ms
 }
 
-func (c leaseClock) compareArgs(d dialect.Dialect) []any {
-	if d.Name() == dialect.NamePostgres {
-		return nil
-	}
-	return []any{time.Now().UnixMilli()}
-}
-
 // JobLeaseRepository hands out exclusive, TTL-bounded leases for background
 // jobs. During a rolling deploy the old and the new container both run
 // in-process tickers; the lease row in the shared database is what stops
