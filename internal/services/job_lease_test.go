@@ -16,6 +16,12 @@ import (
 
 func newJobLeaseTestRepository(t *testing.T) *db.JobLeaseRepository {
 	t.Helper()
+	_, repo := newJobLeaseTestStore(t)
+	return repo
+}
+
+func newJobLeaseTestStore(t *testing.T) (*db.DB, *db.JobLeaseRepository) {
+	t.Helper()
 	d := dialect.NewSQLite()
 	database, err := db.NewDBWithDialect(d, filepath.Join(t.TempDir(), "job-lease-guard.db"), 1)
 	if err != nil {
@@ -29,7 +35,7 @@ func newJobLeaseTestRepository(t *testing.T) *db.JobLeaseRepository {
 	if err := db.RunMigrationsWithDialect(context.Background(), database.Writer(), d); err != nil {
 		t.Fatalf("RunMigrationsWithDialect(sqlite) returned error: %v", err)
 	}
-	return db.NewJobLeaseRepository(database)
+	return database, db.NewJobLeaseRepository(database)
 }
 
 func TestEnrichmentJobServiceLeaseLossLeavesJobForSuccessor(t *testing.T) {
@@ -350,18 +356,23 @@ func TestJobLeaseSessionReportsLostLeaseOnDatabaseFailure(t *testing.T) {
 }
 
 // TestJobLeaseRepositoryRenewReportsTheftWithoutError pins the stolen-lease
-// renew verdict at the repository level, where the expiry timeline is free
-// of the session's background renewal ticker.
+// renew verdict at the repository level. The lease is expired explicitly
+// through the store instead of by a sub-millisecond TTL, so a slow first
+// write cannot fail the setup.
 func TestJobLeaseRepositoryRenewReportsTheftWithoutError(t *testing.T) {
-	repo := newJobLeaseTestRepository(t)
+	store, repo := newJobLeaseTestStore(t)
 
 	ctx := context.Background()
-	// A 1ns TTL rounds up to the 1ms floor and expires immediately.
-	acquired, err := repo.TryAcquire(ctx, "stolen-job", "holder", time.Nanosecond)
+	acquired, err := repo.TryAcquire(ctx, "stolen-job", "holder", time.Minute)
 	if err != nil || !acquired {
 		t.Fatalf("TryAcquire = (%v, %v), want (true, nil)", acquired, err)
 	}
-	time.Sleep(20 * time.Millisecond)
+	// Expire the row directly, then let the thief take it.
+	expire := store.Dialect().RewritePlaceholders("UPDATE job_leases SET expires_at = 0 WHERE job_name = ?")
+	//#nosec G701 -- test-owned SQL with a literal column assignment; the job name is bound as a parameter
+	if _, err := store.Writer().ExecContext(ctx, expire, "stolen-job"); err != nil {
+		t.Fatalf("expiring the lease row returned error: %v", err)
+	}
 	stolen, err := repo.TryAcquire(ctx, "stolen-job", "thief", time.Minute)
 	if err != nil || !stolen {
 		t.Fatalf("thief TryAcquire = (%v, %v), want (true, nil)", stolen, err)

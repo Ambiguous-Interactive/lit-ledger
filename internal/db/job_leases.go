@@ -36,18 +36,18 @@ const releaseJobLeaseSQL = `
 DELETE FROM job_leases
 WHERE job_name = ? AND owner_token = ?`
 
-// leaseClock reads the lease clock in unix milliseconds. On Postgres the
-// database's clock is authoritative: the deploy topology is multi-host, and
-// two containers comparing one row's expiry with their own host clocks
-// could disagree by their skew — a fast clock would steal a live lease and
-// double-run the job. SQLite is the single-node dialect by contract, so the
-// shared host clock is the only clock and binds as a parameter.
+// leaseClock reads the lease clock in unix milliseconds inside the SQL
+// statement itself, on both dialects. On Postgres the database's clock is
+// authoritative: the deploy topology is multi-host, and two containers
+// comparing one row's expiry with their own host clocks could disagree by
+// their skew — a fast clock would steal a live lease and double-run the
+// job. On SQLite the host clock is the only clock (the single-node dialect
+// by contract), but it is still read in-statement via julianday('now') so
+// the expiry is sampled AFTER the writer lock is granted: a statement that
+// waited on a busy writer grants the full TTL from the moment it commits
+// instead of an expiry partially consumed by the wait.
 //
-// expiryArgs returns the bound values for an "expires_at = clock + ttl"
-// operand: SQLite binds now and ttl separately, Postgres binds only the ttl
-// (the expression supplies now). compareArgs returns the extra "now" value
-// the conditional acquire's WHERE tail needs on SQLite; on Postgres the
-// expression supplies it.
+// expiryArgs binds only the TTL; the clock always lives in the SQL.
 type leaseClock struct {
 	nowExpr string
 }
@@ -61,22 +61,20 @@ func newLeaseClock(d dialect.Dialect) leaseClock {
 		// statement execution.
 		return leaseClock{nowExpr: "(extract(epoch from clock_timestamp()) * 1000)::bigint"}
 	}
-	return leaseClock{nowExpr: "?"}
+	// Unix milliseconds from SQLite's own clock, evaluated when the
+	// statement runs on the writer connection.
+	return leaseClock{nowExpr: "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"}
 }
 
 func (c leaseClock) expiryArgs(d dialect.Dialect, ttl time.Duration) []any {
-	if d.Name() == dialect.NamePostgres {
-		return []any{leaseTTLToMillis(ttl)}
-	}
-	now := time.Now().UnixMilli()
-	return []any{now, leaseTTLToMillis(ttl)}
+	return []any{leaseTTLToMillis(ttl)}
 }
 
 // leaseTTLToMillis converts a validated positive TTL to whole milliseconds,
 // rounding sub-millisecond TTLs UP so a lease never stores an expiry that
 // has already passed at the moment of the write.
 func leaseTTLToMillis(ttl time.Duration) int64 {
-	ms := ttl.Milliseconds()
+	ms := int64((ttl + time.Millisecond - 1) / time.Millisecond)
 	if ms < 1 {
 		return 1
 	}
@@ -139,8 +137,7 @@ func (r *JobLeaseRepository) TryAcquire(ctx context.Context, jobName, ownerToken
 			"owner_token = excluded.owner_token, expires_at = excluded.expires_at WHERE job_leases.expires_at <= "+clock.nowExpr,
 		),
 	)
-	args := append([]any{jobName, ownerToken}, append(clock.expiryArgs(d, ttl), clock.compareArgs(d)...)...)
-	start := time.Now()
+	args := append([]any{jobName, ownerToken}, clock.expiryArgs(d, ttl)...)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; every value is still bound as a parameter
 	result, err := r.db.Writer().ExecContext(ctx, query, args...)
 	if err != nil {
@@ -150,28 +147,10 @@ func (r *JobLeaseRepository) TryAcquire(ctx context.Context, jobName, ownerToken
 	if err != nil {
 		return false, fmt.Errorf("reading job lease %q acquire result: %w", jobName, err)
 	}
-	if affected != 1 {
-		return false, nil
-	}
-	// On SQLite the stored expiry was sampled before the write: a busy wait
-	// on the single writer longer than the TTL would store an expiry that
-	// has already passed while still reporting acquired=true — the exact
-	// double-run this table exists to prevent. Re-extend from the current
-	// clock; losing that renewal means someone took over during the wait,
-	// and the caller must not run the job. On Postgres the clock lives in
-	// the statement, so the commit-time now() already covers the wait.
-	if d.Name() != dialect.NamePostgres && time.Since(start) > storedTTL(ttl) {
-		return r.Renew(ctx, jobName, ownerToken, ttl)
-	}
-	return true, nil
-}
-
-// storedTTL is the TTL actually persisted by expiryArgs: whole
-// milliseconds, rounded up. The slow-write checks compare elapsed time
-// against this, not the raw duration, so a sub-millisecond TTL's 1ms
-// floor is what "outlived the TTL" means.
-func storedTTL(ttl time.Duration) time.Duration {
-	return time.Duration(leaseTTLToMillis(ttl)) * time.Millisecond
+	// The clock is evaluated inside the statement on the writer connection
+	// (after any busy-wait), so a slow write grants the full TTL from the
+	// moment it commits — no post-write repair is needed on either dialect.
+	return affected == 1, nil
 }
 
 // Renew extends the caller's lease to clockNow+ttl and reports whether it
@@ -186,7 +165,6 @@ func (r *JobLeaseRepository) Renew(ctx context.Context, jobName, ownerToken stri
 	clock := newLeaseClock(d)
 	query := d.RewritePlaceholders(fmt.Sprintf(renewJobLeaseSQL, clock.nowExpr))
 	args := append(clock.expiryArgs(d, ttl), jobName, ownerToken)
-	start := time.Now()
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; every value is still bound as a parameter
 	result, err := r.db.Writer().ExecContext(ctx, query, args...)
 	if err != nil {
@@ -196,21 +174,9 @@ func (r *JobLeaseRepository) Renew(ctx context.Context, jobName, ownerToken stri
 	if err != nil {
 		return false, fmt.Errorf("reading job lease %q renew result: %w", jobName, err)
 	}
-	if affected != 1 {
-		return false, nil
-	}
-	// On SQLite the stored expiry was sampled before the write: a writer
-	// lock that blocked longer than the TTL stored an already-past expiry
-	// while reporting renewed=true — the successor can steal the lease
-	// while the original job keeps running. A renewal that outlived its own
-	// stored TTL is therefore a loss, not a success; the caller stops the
-	// work and the successor owns the next window. On Postgres the clock
-	// lives in the statement, so the commit-time clock_timestamp() already
-	// covers the wait.
-	if d.Name() != dialect.NamePostgres && time.Since(start) > storedTTL(ttl) {
-		return false, nil
-	}
-	return true, nil
+	// Same as the acquire: the clock is evaluated in-statement after any
+	// busy-wait, so a slow renewal grants the full TTL from commit.
+	return affected == 1, nil
 }
 
 // Release gives up the caller's lease so the next acquirer can take the job

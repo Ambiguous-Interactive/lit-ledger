@@ -1198,6 +1198,15 @@ func (s *EnrichmentJobService) processOne(ctx context.Context, jobID, bookID int
 	}
 	auditCtx, auditCancel := context.WithTimeout(context.WithoutCancel(ctx), enrichmentAuditTimeout)
 	defer auditCancel()
+	// Re-probe the loss at the write: a renewal failure that landed while
+	// the apply was finishing must still suppress this outcome, whatever
+	// the apply returned (the residual window is a loss detected after the
+	// write has started — see the item's recorded fencing follow-up).
+	if leaseLost != nil && leaseLost() {
+		s.logger.WarnContext(ctx, "enrichment job service: book outcome suppressed by lease loss; leaving it pending",
+			"jobID", jobID, "bookID", bookID)
+		return true
+	}
 	status := models.EnrichmentJobBookStatusSucceeded
 	var reason string
 	switch {
