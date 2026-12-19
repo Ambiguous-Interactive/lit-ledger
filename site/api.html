@@ -7,9 +7,8 @@
   <meta name="description" content="The Lit Ledger HTTP API contract: the OpenAPI document rendered as reference documentation, plus capability discovery and the generated TypeScript client.">
   <link rel="stylesheet" href="assets/style.css">
   <style>
-    /* Redoc fills its own element; give it the remaining viewport. */
+    /* Redoc fills its own element; keep the page edge-to-edge. */
     #redoc { margin: 0; }
-    redoc-display { background: var(--card); }
   </style>
 </head>
 <body>
@@ -53,7 +52,10 @@
   </main>
 
   <redoc spec-url="api/openapi.yaml" suppress-warnings lazy-rendering id="redoc"></redoc>
-  <script src="https://cdn.redoc.ly/redoc/latest/bundles/redoc.standalone.js"></script>
+  <!-- Redoc 2.5.4: the last classic-script standalone bundle; v3+ ships an
+       ES module that cannot upgrade the <redoc> element from a plain tag.
+       Pinned so a "latest" bump cannot silently break the render. -->
+  <script src="https://unpkg.com/redoc@2.5.4/bundles/redoc.standalone.js"></script>
 
   <footer class="site">
     <div class="inner">
