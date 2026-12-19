@@ -165,6 +165,72 @@ func runServerSmoke(t *testing.T, dialectName string, env []string) {
 		smokeEPUBIntake(t, client, admin, member, credential, library, book)
 	}
 
+	// M5 exercises the store-required account surfaces end to end on a
+	// second member, so the family journey's own rows stay intact: the
+	// member exports their data, deletes the account, and the deleted
+	// session stops authenticating while the first member's session keeps
+	// working.
+	invitation2 := client.do(http.MethodPost, "/api/auth/invitations", admin, map[string]any{
+		"role":         "reader",
+		"label":        "Family",
+		"libraryScope": fmt.Sprintf("library:%d", library),
+	}, http.StatusCreated)
+	// The public redemption endpoint rate-limits by caller bucket, so the
+	// second redemption waits out the cooldown the first one started.
+	var member2 string
+	for attempt := 0; ; attempt++ {
+		status, payload := client.request(http.MethodPost, "/api/auth/invitations/redeem", "", map[string]any{
+			"invitationToken": smokeString(t, invitation2, "invitationToken"),
+			"displayName":     "Family Member Two",
+		})
+		if status == http.StatusTooManyRequests && attempt < 5 {
+			time.Sleep(2 * time.Second)
+			continue
+		}
+		if status != http.StatusCreated {
+			t.Fatalf("POST /api/auth/invitations/redeem = %d, want 201: %s", status, bytes.TrimSpace(payload))
+		}
+		var envelope struct {
+			Data map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(payload, &envelope); err != nil {
+			t.Fatalf("decoding the second redemption: %v", err)
+		}
+		member2 = smokeString(t, envelope.Data, "sessionToken")
+		break
+	}
+
+	exported := client.do(http.MethodGet, "/api/profile/export", member2, nil, http.StatusOK)
+	if exportedAt := smokeString(t, exported, "exportedAt"); exportedAt == "" {
+		t.Error("GET /api/profile/export returned an empty exportedAt")
+	}
+	profileExport, ok := exported["profile"].(map[string]any)
+	if !ok {
+		t.Fatalf("profile export carries no profile object: %v", exported["profile"])
+	}
+	exportedUser, ok := profileExport["user"].(map[string]any)
+	if !ok {
+		t.Fatalf("profile export carries no user object: %v", profileExport)
+	}
+	if exportedUser["displayName"] != "Family Member Two" {
+		t.Errorf("profile export carries displayName %v, want Family Member Two", exportedUser["displayName"])
+	}
+	for _, field := range []string{"ratings", "reviews", "readingStatus", "uploadSessions"} {
+		if _, ok := exported[field].([]any); !ok {
+			t.Errorf("profile export field %q is not a JSON array: %v", field, exported[field])
+		}
+	}
+
+	client.do(http.MethodPost, "/api/profile/delete", member2, nil, http.StatusNoContent)
+	status, _ := client.request(http.MethodGet, "/api/auth/me", member2, nil)
+	if status != http.StatusUnauthorized {
+		t.Errorf("GET /api/auth/me with the deleted member's session = %d, want 401", status)
+	}
+	status, _ = client.request(http.MethodGet, "/api/auth/me", member, nil)
+	if status != http.StatusOK {
+		t.Errorf("GET /api/auth/me with the surviving member's session = %d, want 200", status)
+	}
+
 	wantBackup := http.StatusCreated
 	if dialectName == dialect.NamePostgres {
 		wantBackup = http.StatusConflict

@@ -14,6 +14,7 @@ import {
 } from "react-native";
 
 import { useMobileAuth } from "../src/auth/AuthProvider";
+import { useRememberedServers } from "../src/auth/useRememberedServers";
 import { useTheme } from "../src/theme/ThemeProvider";
 import type { Theme } from "../src/theme/tokens";
 
@@ -28,6 +29,7 @@ export default function Home(): React.JSX.Element {
     completeOidcSignIn,
     clearError,
   } = useMobileAuth();
+  const rememberedServers = useRememberedServers();
   const [serverUrl, setServerUrl] = React.useState(serverBaseUrl ?? "");
   const [submitting, setSubmitting] = React.useState(false);
   const [formError, setFormError] = React.useState<string | null>(null);
@@ -37,6 +39,16 @@ export default function Home(): React.JSX.Element {
       setServerUrl(serverBaseUrl);
     }
   }, [serverBaseUrl]);
+
+  React.useEffect(() => {
+    // A returning user switches servers by picking a saved one; the field
+    // only seeds while it is empty, never over what is being typed.
+    setServerUrl((current) =>
+      current === "" && rememberedServers.length > 0
+        ? rememberedServers[0]
+        : current,
+    );
+  }, [rememberedServers]);
 
   const onSignIn = async () => {
     setSubmitting(true);
@@ -115,6 +127,40 @@ export default function Home(): React.JSX.Element {
             value={serverUrl}
             editable={!submitting}
           />
+          {rememberedServers.length > 0 ? (
+            <View style={styles.savedServers}>
+              <Text style={styles.label}>Saved servers</Text>
+              <View style={styles.savedServerRow}>
+                {rememberedServers.map((url, index) => (
+                  <Pressable
+                    accessibilityLabel={`Use saved server ${url}`}
+                    accessibilityRole="button"
+                    key={url}
+                    onPress={() => {
+                      setServerUrl(url);
+                    }}
+                    style={({ pressed }) => [
+                      styles.savedServerChip,
+                      pressed ? styles.pressedButton : null,
+                      url === serverUrl ? styles.savedServerChipActive : null,
+                    ]}
+                    testID={`saved-server-${String(index)}`}
+                  >
+                    <Text
+                      style={[
+                        styles.savedServerChipText,
+                        url === serverUrl
+                          ? styles.savedServerChipTextActive
+                          : null,
+                      ]}
+                    >
+                      {url}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+            </View>
+          ) : null}
         </View>
 
         <StatusMessage styles={styles} message={formError ?? authError} />
@@ -226,6 +272,33 @@ function createStyles(theme: Theme) {
       ...typography.caption,
       color: colors.error500,
       marginTop: 16,
+    },
+    savedServers: {
+      marginTop: 12,
+      gap: 8,
+    },
+    savedServerRow: {
+      flexDirection: "row",
+      flexWrap: "wrap",
+      gap: 8,
+    },
+    savedServerChip: {
+      borderRadius: radii.pill,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.bgElev,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+    },
+    savedServerChipActive: {
+      borderColor: colors.accent,
+    },
+    savedServerChipText: {
+      ...typography.caption,
+      color: colors.fg2,
+    },
+    savedServerChipTextActive: {
+      color: colors.accent,
     },
     primaryButton: {
       alignItems: "center",

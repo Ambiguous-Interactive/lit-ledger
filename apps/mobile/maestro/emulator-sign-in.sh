@@ -72,5 +72,10 @@ started=$(date +%s)
   maestro test --format junit --output "$out/maestro-report-book-detail.xml" \
     --test-output-dir "$out/maestro" --debug-output "$out/maestro-debug" \
     "$maestro_dir/book-detail.yaml"
+  # Settings runs last: its flow must not delete the account the other
+  # captures signed in with, and any later flow needs that session.
+  maestro test --format junit --output "$out/maestro-report-settings.xml" \
+    --test-output-dir "$out/maestro" --debug-output "$out/maestro-debug" \
+    "$maestro_dir/settings.yaml"
 )
 summary "Maestro sign-in and catalog flows: $(($(date +%s) - started))s"

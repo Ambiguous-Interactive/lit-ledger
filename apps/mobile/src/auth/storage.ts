@@ -19,6 +19,8 @@ const SESSION_EXPIRES_AT_KEY = "lit-ledger.mobile.session.expiresAt";
 const SESSION_ABSOLUTE_EXPIRES_AT_KEY =
   "lit-ledger.mobile.session.absoluteExpiresAt";
 const PENDING_OIDC_SERVER_KEY_PREFIX = "lit-ledger.mobile.oidc.server.";
+const REMEMBERED_SERVERS_KEY = "lit-ledger.mobile.servers.v1";
+const REMEMBERED_SERVER_LIMIT = 3;
 
 export async function readStoredSession(): Promise<StoredMobileSession | null> {
   const serializedSession = await SecureStore.getItemAsync(SESSION_KEY);
@@ -50,6 +52,7 @@ export async function writeStoredSession(
 ): Promise<void> {
   await Promise.all([
     SecureStore.setItemAsync(SESSION_KEY, JSON.stringify(session)),
+    rememberServer(session.baseUrl),
     SecureStore.deleteItemAsync(SESSION_BASE_URL_KEY),
     SecureStore.deleteItemAsync(SESSION_TOKEN_KEY),
     SecureStore.deleteItemAsync(SESSION_EXPIRES_AT_KEY),
@@ -65,6 +68,62 @@ export async function clearStoredSession(): Promise<void> {
     SecureStore.deleteItemAsync(SESSION_EXPIRES_AT_KEY),
     SecureStore.deleteItemAsync(SESSION_ABSOLUTE_EXPIRES_AT_KEY),
   ]);
+}
+
+function parseRememberedServers(serialized: string | null): string[] {
+  if (!serialized) {
+    return [];
+  }
+  try {
+    const parsed: unknown = JSON.parse(serialized);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed
+      .filter((entry): entry is string => typeof entry === "string")
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0)
+      .slice(0, REMEMBERED_SERVER_LIMIT);
+  } catch {
+    return [];
+  }
+}
+
+/** The servers this device has signed in to, most recent first. */
+export async function readRememberedServers(): Promise<string[]> {
+  return parseRememberedServers(
+    await SecureStore.getItemAsync(REMEMBERED_SERVERS_KEY),
+  );
+}
+
+/**
+ * Records a signed-in server for the sign-in screen's saved-server list.
+ * Server URLs are not secrets, so the list lives in its own record; only
+ * sign-in writes join it, and a server the user signs in to again moves
+ * back to the front.
+ */
+async function rememberServer(baseUrl: string): Promise<void> {
+  const remembered = await readRememberedServers();
+  const next = [
+    baseUrl,
+    ...remembered.filter((entry) => entry !== baseUrl),
+  ].slice(0, REMEMBERED_SERVER_LIMIT);
+  await SecureStore.setItemAsync(REMEMBERED_SERVERS_KEY, JSON.stringify(next));
+}
+
+/**
+ * Forgets one saved server ("Remove saved server"). Sign out keeps the
+ * record so the user can switch back; removal is the explicit drop.
+ */
+export async function forgetRememberedServer(baseUrl: string): Promise<void> {
+  const remembered = await readRememberedServers();
+  if (!remembered.includes(baseUrl)) {
+    return;
+  }
+  await SecureStore.setItemAsync(
+    REMEMBERED_SERVERS_KEY,
+    JSON.stringify(remembered.filter((entry) => entry !== baseUrl)),
+  );
 }
 
 export async function writePendingOidcServer(

@@ -15,6 +15,13 @@ name: Open a book's EPUB in an external reader
     timeout: 30000
 - assertVisible: "EPUB"
 - takeScreenshot: 08-book-detail
+# The compose spec records 42% progress for the member before the app
+# signs in, so the detail screen shows the reading-progress row.
+- extendedWaitUntil:
+    visible: "42%"
+    timeout: 30000
+- assertVisible: "Pixel 6"
+- takeScreenshot: 09-progress
 - tapOn: "Open in reader"
 # The download streams the EPUB and hands the saved file to the system
 # share sheet. Android's resolver titles the sheet itself ("Sharing 1
@@ -24,4 +31,8 @@ name: Open a book's EPUB in an external reader
     visible: "Sharing 1 file"
     timeout: 30000
 - assertVisible: "Dune-.*"
-- takeScreenshot: 09-open-in-reader
+- takeScreenshot: 10-open-in-reader
+- pressKey: Back
+- extendedWaitUntil:
+    visible: "42%"
+    timeout: 30000
