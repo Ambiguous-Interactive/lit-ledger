@@ -52,12 +52,14 @@ export async function writeStoredSession(
 ): Promise<void> {
   await Promise.all([
     SecureStore.setItemAsync(SESSION_KEY, JSON.stringify(session)),
-    rememberServer(session.baseUrl),
     SecureStore.deleteItemAsync(SESSION_BASE_URL_KEY),
     SecureStore.deleteItemAsync(SESSION_TOKEN_KEY),
     SecureStore.deleteItemAsync(SESSION_EXPIRES_AT_KEY),
     SecureStore.deleteItemAsync(SESSION_ABSOLUTE_EXPIRES_AT_KEY),
   ]);
+  // The remembered-server list is a convenience, never an authority: its
+  // write must not reject a session write that already persisted.
+  await rememberServer(session.baseUrl).catch(() => {});
 }
 
 export async function clearStoredSession(): Promise<void> {

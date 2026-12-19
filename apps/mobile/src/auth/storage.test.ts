@@ -140,6 +140,32 @@ describe("mobile auth storage", () => {
     ]);
   });
 
+  it("keeps the session write authoritative when the servers write fails", async () => {
+    // Call order mirrors the implementation: the session record lands
+    // first, then the remembered-list write, which fails here.
+    secureStore.setItemAsync.mockImplementationOnce(
+      async (key: string, value: string) => {
+        secureStore.values.set(key, value);
+      },
+    );
+    secureStore.setItemAsync.mockImplementationOnce(async () => {
+      throw new Error("secure store refused the servers write");
+    });
+
+    await writeStoredSession({
+      baseUrl: "https://library.example.com",
+      token: "token-1",
+    });
+
+    // The session persisted; the failed convenience write must not reject
+    // the save or be reported as a saved server.
+    await expect(readStoredSession()).resolves.toEqual({
+      baseUrl: "https://library.example.com",
+      token: "token-1",
+    });
+    await expect(readRememberedServers()).resolves.toEqual([]);
+  });
+
   it("drops exactly the removed saved server", async () => {
     await writeStoredSession({
       baseUrl: "https://library.example.com",

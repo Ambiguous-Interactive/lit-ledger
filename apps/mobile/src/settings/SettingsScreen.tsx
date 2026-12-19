@@ -74,12 +74,15 @@ export default function SettingsScreen(): React.JSX.Element {
 
   const endSession = async () => {
     setServerError(null);
+    setServerBusy(true);
     try {
       await logout();
       return true;
     } catch {
       setServerError("Signing out failed. Please try again.");
       return false;
+    } finally {
+      setServerBusy(false);
     }
   };
 
@@ -98,6 +101,7 @@ export default function SettingsScreen(): React.JSX.Element {
   // saved-server list, so the next sign-in starts from an empty field.
   const onRemoveServer = async () => {
     setServerError(null);
+    setServerBusy(true);
     try {
       if (serverBaseUrl) {
         await forgetRememberedServer(serverBaseUrl);
@@ -105,6 +109,8 @@ export default function SettingsScreen(): React.JSX.Element {
       await logout();
     } catch {
       setServerError("Removing the saved server failed. Please try again.");
+    } finally {
+      setServerBusy(false);
     }
   };
 

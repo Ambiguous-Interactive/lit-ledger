@@ -840,12 +840,21 @@ func assertSmokeRowsInPostgres(t *testing.T, dsn string) {
 		t.Fatalf("opening smoke database: %v", err)
 	}
 	defer func() { _ = conn.Close() }()
+	// The M5 deletion stage erases the second member's owned rows but the
+	// users row only tombstones (status "deleted"), so three users remain.
 	var users int
 	if err := conn.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM users").Scan(&users); err != nil {
 		t.Fatalf("counting smoke users in Postgres: %v", err)
 	}
-	if users != 2 {
-		t.Fatalf("Postgres smoke database has %d users, want the admin and the family member", users)
+	if users != 3 {
+		t.Fatalf("Postgres smoke database has %d users, want the admin, the family member, and the tombstoned erased member", users)
+	}
+	var tombstoned int
+	if err := conn.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM users WHERE status = $1", models.UserStatusDeleted).Scan(&tombstoned); err != nil {
+		t.Fatalf("counting tombstoned smoke users in Postgres: %v", err)
+	}
+	if tombstoned != 1 {
+		t.Fatalf("Postgres smoke database has %d tombstoned users, want exactly the erased member", tombstoned)
 	}
 }
 

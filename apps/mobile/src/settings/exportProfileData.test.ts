@@ -60,13 +60,17 @@ describe("exportAndShareProfileData", () => {
   it("writes the export payload into the sink and hands the file to the sheet", async () => {
     const { recorded, sink } = recordingSink();
     const opened: string[] = [];
+    const savedFileNames: string[] = [];
 
     await exportAndShareProfileData({
       options: {
         baseUrl: "https://library.example.com",
         headers: { Authorization: "Bearer token-a" },
       },
-      saveExport: async () => sink,
+      saveExport: async (fileName) => {
+        savedFileNames.push(fileName);
+        return sink;
+      },
       openExport: async (uri) => {
         opened.push(uri);
       },
@@ -74,7 +78,9 @@ describe("exportAndShareProfileData", () => {
 
     expect(JSON.parse(recorded.contents)).toEqual(exportPayload);
     expect(recorded.finished).toBe(true);
-    expect(opened).toEqual([`file:///cache/${PROFILE_EXPORT_FILE_NAME}`]);
+    // The share-sheet name comes from the save call, not a separate constant.
+    expect(savedFileNames).toEqual(["lit-ledger-export.json"]);
+    expect(opened).toEqual(["file:///cache/lit-ledger-export.json"]);
     expect(recorded.discarded).toBe(0);
   });
 
@@ -115,9 +121,5 @@ describe("exportAndShareProfileData", () => {
     ).rejects.toThrow("share sheet refused");
 
     expect(recorded.discarded).toBe(1);
-  });
-
-  it("names the export file for the share sheet", () => {
-    expect(PROFILE_EXPORT_FILE_NAME).toBe("lit-ledger-export.json");
   });
 });

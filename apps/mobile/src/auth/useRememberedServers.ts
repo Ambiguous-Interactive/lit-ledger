@@ -11,11 +11,16 @@ export function useRememberedServers(): string[] {
   const [servers, setServers] = React.useState<string[]>([]);
   React.useEffect(() => {
     let mounted = true;
-    void readRememberedServers().then((remembered) => {
-      if (mounted) {
-        setServers(remembered);
-      }
-    });
+    void readRememberedServers()
+      .then((remembered) => {
+        if (mounted) {
+          setServers(remembered);
+        }
+      })
+      .catch(() => {
+        // A SecureStore read failure leaves the saved-server list empty;
+        // the user can still type the server by hand.
+      });
     return () => {
       mounted = false;
     };
