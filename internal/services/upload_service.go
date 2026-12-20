@@ -34,14 +34,13 @@ type UploadReservation struct {
 }
 
 // UploadService stores and checks private uploads and publishes reviewed EPUBs.
-// Staging stays on the host while the published assets live in the durable
-// library-asset store; generated covers keep their local namespace until the
-// cover paths follow the asset store onto the provider boundary.
+// Staging stays on the host while the published assets and their derived
+// covers live in the durable stores behind the configured provider boundary.
 type UploadService struct {
 	sessions       *db.UploadSessionRepository
 	staging        storage.UploadStager
 	assets         storage.LibraryAssetStore
-	covers         *storage.LocalProvider
+	covers         storage.GeneratedCoverStore
 	assetProvider  storage.Kind
 	bus            *eventbus.Bus
 	validationWake chan struct{}
@@ -64,9 +63,10 @@ type UploadStores struct {
 	// disables the intake.
 	Assets storage.LibraryAssetStore
 
-	// Covers indexes generated covers in the local namespace until cover
-	// paths follow the asset store onto the provider boundary.
-	Covers *storage.LocalProvider
+	// Covers holds the generated cover art derived from published assets:
+	// local media on a single host, object storage where hosts keep no
+	// durable state. A nil store disables the intake.
+	Covers storage.GeneratedCoverStore
 
 	// AssetProvider names the durable backend Assets serves, recorded per
 	// copy in the publication ledger. Empty disables the intake.
@@ -97,8 +97,12 @@ func NewUploadService(sessions *db.UploadSessionRepository, stores UploadStores,
 
 // NewLocalUploadService creates the intake over one local provider serving
 // every intake role: ephemeral staging, durable published assets, and
-// generated covers. A nil local disables the intake.
+// generated covers. A nil local disables the intake: a typed-nil pointer
+// must not enter the role interfaces, where a plain nil check cannot see it.
 func NewLocalUploadService(sessions *db.UploadSessionRepository, local *storage.LocalProvider, opts ...Option) *UploadService {
+	if local == nil {
+		return NewUploadService(sessions, UploadStores{}, opts...)
+	}
 	return NewUploadService(sessions, UploadStores{
 		Staging: local, Assets: local, Covers: local, AssetProvider: storage.KindLocal,
 	}, opts...)

@@ -258,21 +258,27 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	// The intake's staging role stays host-local scratch on every
 	// deployment: reserved uploads are ephemeral copies while validation and
 	// scanning run, and an interrupted stage must leave nothing behind. The
-	// same provider also serves the generated-cover namespace until covers
-	// follow the asset store onto the provider boundary.
+	// durable roles — published assets and their derived covers — follow the
+	// configured provider.
 	var uploadScratch *storage.LocalProvider
 	if scratch, err := storage.NewLocalProvider(cfg.Storage.LocalRoot); err != nil {
 		routerLogger.Error("failed to configure upload staging", slog.Any("error", err))
 	} else {
 		uploadScratch = scratch
 	}
-	// The durable asset store follows the configured provider: local media
-	// on a single host, object storage on a deployment whose hosts keep no
-	// durable state.
+	// The durable roles follow the configured provider: local media on a
+	// single host, object storage on a deployment whose hosts keep no
+	// durable state. Both variables are bare interfaces assigned only on a
+	// success path, so a failed configuration disables the intake instead of
+	// boxing a nil concrete provider into the role.
 	var uploadAssets storage.LibraryAssetStore
+	var uploadCovers storage.GeneratedCoverStore
 	switch cfg.Storage.Kind {
 	case storage.KindLocal:
-		uploadAssets = uploadScratch
+		if uploadScratch != nil {
+			uploadAssets = uploadScratch
+			uploadCovers = uploadScratch
+		}
 	case storage.KindS3:
 		if err := cfg.Storage.Validate(); err != nil {
 			routerLogger.Error("failed to configure the library asset store", slog.Any("error", err))
@@ -284,14 +290,21 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 			break
 		}
 		uploadAssets = storage.NewS3LibraryAssetStore(provider)
+		uploadCovers = storage.NewS3GeneratedCoverStore(provider)
 	}
 	uploadSessionRepo := db.NewUploadSessionRepository(database)
-	uploadSvc := services.NewUploadService(uploadSessionRepo, services.UploadStores{
-		Staging:       uploadScratch,
+	// Staging is a concrete variable: a failed local-root configuration must
+	// leave the role unset instead of boxing a nil provider into the
+	// interface, where a plain nil check cannot see it.
+	uploadStores := services.UploadStores{
 		Assets:        uploadAssets,
-		Covers:        uploadScratch,
+		Covers:        uploadCovers,
 		AssetProvider: cfg.Storage.Kind,
-	}, commonOpts...).WithClamAV(cfg.Storage.ClamdSocket)
+	}
+	if uploadScratch != nil {
+		uploadStores.Staging = uploadScratch
+	}
+	uploadSvc := services.NewUploadService(uploadSessionRepo, uploadStores, commonOpts...).WithClamAV(cfg.Storage.ClamdSocket)
 	uploads := uploadSessionHandler{
 		service: uploadSvc, audit: auditRepo,
 		trustProxyHeaders: cfg.TrustProxyHeaders, trustedProxyCIDRs: cfg.TrustedProxyCIDRs,
