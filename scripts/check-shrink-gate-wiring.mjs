@@ -154,6 +154,11 @@ const runScalar = (lines, headerIndex) => {
   return blockOf(lines, headerIndex).join("\n");
 };
 
+// BASE_SHA must come from the event's base revision, never a checkout-controlled
+// value: "HEAD" would make the archive extract this PR's own checker copies.
+const BASE_SHA_EXPRESSION =
+  "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}";
+
 // The wiring invariants, evaluated against the workflow's stable shape.
 // Every broken invariant is one entry; an unrecognizable shape is itself a
 // failure, because a workflow this verifier cannot read must not pass it.
@@ -248,6 +253,21 @@ export const inspectWorkflow = (text) => {
           failures.push(mismatchMessage(index, expected, got));
           break;
         }
+      }
+      // BASE_SHA must come from the event's base revision; a checkout-controlled
+      // value would make the archive extract this PR's own checker copies. The
+      // check runs on a well-formed step: shape defects are the chain's verdict.
+      const envHeader = findLine(step, (line) => line.trim() === "env:");
+      const env =
+        envHeader !== undefined ? blockOf(step, envHeader) : undefined;
+      const envKeys = (env ?? [])
+        .filter((line) => line.trim() !== "")
+        .map((line) => normalizeLine(line));
+      const expectedEnv = `BASE_SHA: ${BASE_SHA_EXPRESSION}`;
+      if (envKeys.length !== 1 || envKeys[0] !== expectedEnv) {
+        failures.push(
+          `the ${SHRINK_JOB} gate step must set exactly env ${expectedEnv} — got ${envKeys.length === 0 ? "no env" : envKeys.map((line) => `"${line}"`).join(", ")}`,
+        );
       }
     }
   }

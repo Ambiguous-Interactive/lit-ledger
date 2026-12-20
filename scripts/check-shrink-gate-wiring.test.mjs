@@ -81,7 +81,7 @@ jobs:
         uses: actions/setup-node@v7.2.0
       - name: ${GATE_STEP_NAME}
         env:
-          BASE_SHA: \${{ github.event.pull_request.base.sha || '' }}
+          BASE_SHA: \${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
 ${runBody(ARMING_SEQUENCE)}
       - name: Test allowlist shrink guard
         run: node --test scripts/check-openapi-allowlist-shrink-only.test.mjs
@@ -326,6 +326,8 @@ test("a workflow the scanner cannot recognize fails loudly", () => {
     `  ${SHRINK_JOB}:`,
     "    steps:",
     `      - name: ${GATE_STEP_NAME}`,
+    "        env:",
+    `          BASE_SHA: \${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}`,
     runBody(ARMING_SEQUENCE),
   ].join("\n");
   assert.deepEqual(inspectWorkflow(noGateJob).failures, [
@@ -364,6 +366,8 @@ test("a needs list at end of file still reads past the trailing newline", () => 
     `  ${SHRINK_JOB}:`,
     "    steps:",
     `      - name: ${GATE_STEP_NAME}`,
+    "        env:",
+    `          BASE_SHA: \${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}`,
     runBody(ARMING_SEQUENCE),
     `  ${GATE_JOB}:`,
     "    needs:",
