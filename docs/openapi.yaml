@@ -3979,7 +3979,10 @@ components:
           type: string
           description: >
             Build version, such as `v1.4.0` or a Go pseudo-version, or `dev`
-            for a build without version control information.
+            for a build without version control information. Docker images
+            built by the release workflow report the release tag stamped at
+            image build time; other builds report the version Go stamps from
+            version control.
         apiVersion:
           type: integer
           minimum: 1
