@@ -30,8 +30,14 @@ RUN go mod download
 COPY . .
 COPY --from=frontend-builder /app/web/dist ./web/dist
 
+# LIT_LEDGER_VERSION is the release tag the release workflow passes as a
+# build argument and the backend build links into /api/server-info's version;
+# without it the image would report "dev" because .dockerignore drops .git.
+# Declared inside this stage: ARGs are stage-scoped.
+ARG LIT_LEDGER_VERSION=dev
+
 ENV CGO_ENABLED=0
-RUN go build -tags fts5 -ldflags="-s -w" -o /app/bin/lit-ledger ./cmd/server
+RUN go build -tags fts5 -ldflags="-s -w -X github.com/Ambiguous-Interactive/lit-ledger/internal/api.stampedVersion=${LIT_LEDGER_VERSION}" -o /app/bin/lit-ledger ./cmd/server
 
 # Stage 3: Minimal runtime image
 FROM alpine:3.25

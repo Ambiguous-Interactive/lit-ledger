@@ -95,6 +95,8 @@ jobs:
           tags: |
             ${{ steps.release.outputs.image }}:${{ github.ref_name }}
             ${{ steps.release.outputs.image }}:latest
+          build-args: |
+            LIT_LEDGER_VERSION=${{ github.ref_name }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
