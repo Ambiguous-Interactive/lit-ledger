@@ -3,15 +3,20 @@
 //
 // The general workflow guard (check-ci-workflow-guards.mjs) pins the gate
 // job's exact shape, but it runs from the PR checkout, so the PR under test
-// can weaken it — or edit ci.yml to drop the gate from CI Success — in the
-// same change that adds allowlist lines. The shrink-gate step therefore
-// extracts THIS verifier from the BASE revision and points it at the head
-// workflow, where it fails once ci.yml no longer wires the gate. It uses
-// only node builtins and the repo's ./lib helpers — no npm dependency, so
-// the extracted copy runs standalone — and it reads only the stable shape
-// of this repository's ci.yml: a top-level `jobs:` key, job keys at
-// two-space indent, ci-success's block `needs:` list, and the gate step's
-// `run:` scalar. Anything else reads as "unexpected shape" and fails
+// could weaken it — or edit ci.yml to drop the gate from CI Success — in
+// the same change that adds allowlist lines. The arming change therefore
+// gives the shrink-gate step a run block that extracts THIS verifier from
+// the BASE revision and points it at the head workflow, where it fails once
+// ci.yml no longer wires the gate. Stage 1 (this change) lands the verifier
+// and the checker ahead of arming, so both exist at the base the arming
+// change diffs against; until then the repository's own ci.yml
+// intentionally fails the first invariant below.
+//
+// It uses only node builtins and the repo's ./lib helpers — no npm
+// dependency, so the extracted copy runs standalone — and it reads only the
+// stable shape of this repository's ci.yml: a top-level `jobs:` key, job
+// keys at two-space indent, ci-success's block `needs:` list, and the gate
+// step's `run:` scalar. Anything else reads as "unexpected shape" and fails
 // loudly rather than passing.
 //
 // Exit codes: 0 the shrink gate is wired, 1 the wiring is broken or the
@@ -103,6 +108,25 @@ const blockListItems = (lines, headerIndex) => {
 // or the inline value.
 const runHeaderMatches = (line) => /^run:\s*\S/.test(line.trim());
 
+// A node invocation line of the gate's scripts must not end in a
+// failure-masking fallback: once the gate is armed, the BASE-owned copy of
+// this verifier enforces this against the head workflow, and a masked
+// failure would turn a broken gate into a green one. Any `||` counts —
+// `|| true`, `|| :`, `|| echo ...`, `|| exit 0` — and `set +e` anywhere in
+// the step would do the same job.
+const nodeInvocationMatches = (line) =>
+  /(^|\s)node\s+\S*check-(?:openapi-allowlist-shrink-only|shrink-gate-wiring)\.mjs\b/.test(
+    line,
+  );
+const MASKING_MESSAGE = `the ${SHRINK_JOB} gate step must not mask gate failures (no "||" on a node invocation line, no "set +e")`;
+
+const maskingFailures = (run) => {
+  const masked = run
+    .split("\n")
+    .filter((line) => nodeInvocationMatches(line) && line.includes("||"));
+  return masked.length > 0 || run.includes("set +e") ? [MASKING_MESSAGE] : [];
+};
+
 const runScalar = (lines, headerIndex) => {
   const inline = /^run:\s*(.+)$/.exec(lines[headerIndex].trim());
   if (!inline) return undefined;
@@ -173,17 +197,22 @@ export const inspectWorkflow = (text) => {
       failures.push(
         unexpectedShape(`no run scalar under the ${SHRINK_JOB} gate step`),
       );
-    } else if (
-      !run.includes("git archive") ||
-      !(
-        run.includes(
-          `git show "$BASE":scripts/check-openapi-allowlist-shrink-only.mjs`,
-        ) || run.includes(`git archive "$BASE"`)
-      )
-    ) {
-      failures.push(
-        `the ${SHRINK_JOB} gate step must still extract and run the checker from the base revision`,
-      );
+    } else {
+      // (c) the base-ownership invariant
+      if (
+        !run.includes("git archive") ||
+        !(
+          run.includes(
+            `git show "$BASE":scripts/check-openapi-allowlist-shrink-only.mjs`,
+          ) || run.includes(`git archive "$BASE"`)
+        )
+      ) {
+        failures.push(
+          `the ${SHRINK_JOB} gate step must still extract and run the checker from the base revision`,
+        );
+      }
+      // (d) the required strings can survive while the verdict is masked away
+      failures.push(...maskingFailures(run));
     }
   }
 

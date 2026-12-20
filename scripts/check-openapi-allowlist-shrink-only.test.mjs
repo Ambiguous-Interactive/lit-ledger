@@ -339,39 +339,55 @@ test("a -diff gitattributes rule cannot turn the added entry into a binary notic
 
 test("a copy of the checker extracted to another tree runs standalone against --repo", (t) => {
   const repo = initRepo(t);
-  // The CI gate step extracts the base's checker together with its ./lib
-  // imports into a temp dir; reproduce that shape and point the copy back at
-  // the fixture repository.
-  mkdirSync(join(repo, "scripts", "lib"), { recursive: true });
+  // The extraction lives in a second temp dir OUTSIDE the fixture repo, as
+  // the CI gate step's extracted copy does: a broken --repo override must
+  // be detectable, not hidden by the copy defaulting to the fixture repo.
+  const extracted = tempDir(t, "openapi-allowlist-extracted-");
+  mkdirSync(join(extracted, "scripts", "lib"), { recursive: true });
   copyFileSync(
     scriptPath,
-    join(repo, "scripts", "check-openapi-allowlist-shrink-only.mjs"),
+    join(extracted, "scripts", "check-openapi-allowlist-shrink-only.mjs"),
   );
   for (const lib of ["cli-argv.mjs", "esm-entrypoint.mjs"]) {
     copyFileSync(
       join(repoRoot, "scripts", "lib", lib),
-      join(repo, "scripts", "lib", lib),
+      join(extracted, "scripts", "lib", lib),
     );
   }
   const base = commitAllowlist(repo, baseAllowlist);
   commitAllowlist(repo, baseAllowlist.concat("GET /api/authors\n"));
-  const result = spawnSync(
+  const copy = join(
+    extracted,
+    "scripts",
+    "check-openapi-allowlist-shrink-only.mjs",
+  );
+  const overriding = spawnSync(
     process.execPath,
-    [
-      join(repo, "scripts", "check-openapi-allowlist-shrink-only.mjs"),
-      `--repo=${repo}`,
-      `--base=${base}`,
-      "--head=HEAD",
-    ],
+    [copy, `--repo=${repo}`, `--base=${base}`, "--head=HEAD"],
     {
-      // A cwd outside the fixture proves --repo, not the working directory,
+      // A cwd outside both trees proves --repo, not the working directory,
       // selects the repository the diff runs in.
       cwd: tmpdir(),
       encoding: "utf8",
     },
   );
-  assert.equal(result.status, 1, `${result.stdout}\n${result.stderr}`);
-  assert.match(result.stderr, /\+ GET \/api\/authors/);
+  assert.equal(
+    overriding.status,
+    1,
+    `${overriding.stdout}\n${overriding.stderr}`,
+  );
+  assert.match(overriding.stderr, /\+ GET \/api\/authors/);
+
+  // Without the override the copy would diff inside its own tree, which is
+  // no git repository: the loud failure proves --repo is what selected the
+  // fixture repository.
+  const unoverridden = spawnSync(
+    process.execPath,
+    [copy, `--base=${base}`, "--head=HEAD"],
+    { cwd: tmpdir(), encoding: "utf8" },
+  );
+  assert.equal(unoverridden.status, 2);
+  assert.match(unoverridden.stderr, /failed \(exit/);
 });
 
 test("the default base is HEAD^ and an empty --base falls back to it", async (t) => {
