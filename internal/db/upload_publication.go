@@ -30,8 +30,13 @@ const epubAssetColumns = `id, COALESCE(library_id, 0), COALESCE(edition_id, 0), 
 	published_at, storage_key, COALESCE(source_upload_key, '')`
 
 // PrepareEPUBPublication records the asset before the caller copies any bytes.
-// The caller holds the stage guard through the copy and finalization.
-func (r *UploadSessionRepository) PrepareEPUBPublication(ctx context.Context, owner UploadOwner, id, assetID string, expected *models.UploadEditionReview) (EPUBPublication, error) {
+// provider names the configured durable backend the copy is about to land in;
+// the ledger stores it so an operator can audit where every copy lives. The
+// caller holds the stage guard through the copy and finalization.
+func (r *UploadSessionRepository) PrepareEPUBPublication(ctx context.Context, owner UploadOwner, id, assetID, provider string, expected *models.UploadEditionReview) (EPUBPublication, error) {
+	if provider == "" {
+		return EPUBPublication{}, fmt.Errorf("prepare EPUB publication: no storage provider is configured")
+	}
 	return withDurablePublicationTx(ctx, r.db, "prepare EPUB publication", func(tx *sql.Tx) (EPUBPublication, error) {
 		session, err := r.get(ctx, tx, owner, id)
 		if err != nil {
@@ -64,11 +69,11 @@ func (r *UploadSessionRepository) PrepareEPUBPublication(ctx context.Context, ow
 		insert := r.db.Dialect().RewritePlaceholders(`
 			INSERT INTO storage_assets (id, library_id, uploader_user_id, source_upload_key, storage_key,
 				provider, format, content_type, size_bytes, sha256, original_filename, scan_status, created_at)
-			VALUES (?, ?, ?, ?, ?, 'local', 'epub', 'application/epub+zip', ?, ?, ?, ?, ?)
+			VALUES (?, ?, ?, ?, ?, ?, 'epub', 'application/epub+zip', ?, ?, ?, ?, ?)
 			RETURNING ` + epubAssetColumns)
 		//#nosec G701 -- fixed, dialect-rewritten SQL with bound record values
 		asset, err := scanEPUBAsset(tx.QueryRowContext(ctx, insert, assetID, owner.LibraryID, owner.UserID, session.StorageKey,
-			"library-asset-"+assetID+".epub", session.SizeBytes, session.SHA256, session.FileName, session.ScanStatus, models.Now()))
+			"library-asset-"+assetID+".epub", provider, session.SizeBytes, session.SHA256, session.FileName, session.ScanStatus, models.Now()))
 		return EPUBPublication{Upload: session, Asset: asset}, err
 	})
 }

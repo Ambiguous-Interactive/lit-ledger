@@ -101,7 +101,7 @@ type RouterServices struct {
 	// StopBackground nil-checks it as defense-in-depth.
 	MetadataProvider *metadata.OpenLibraryProvider
 
-	uploadStorage *storage.LocalProvider
+	uploadScratch *storage.LocalProvider
 }
 
 // StopBackground releases the router's process-scoped background resources
@@ -122,8 +122,8 @@ func (s *RouterServices) StopBackground() {
 	if s.MetadataProvider != nil {
 		s.MetadataProvider.Close()
 	}
-	if s.uploadStorage != nil {
-		_ = s.uploadStorage.Close()
+	if s.uploadScratch != nil {
+		_ = s.uploadScratch.Close()
 	}
 }
 
@@ -255,17 +255,43 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	audit := NewAuditHandler(auditRepo)
 	libraries := NewLibraryHandler(libraryRepo, libraryMembershipRepo, userRepo).WithAudit(cfg.TrustProxyHeaders, cfg.TrustedProxyCIDRs)
 	collections := NewCollectionHandler(db.NewCollectionRepository(database), libraryRepo)
-	var uploadStorage *storage.LocalProvider
-	if cfg.Storage.Kind == storage.KindLocal && cfg.Storage.Validate() == nil {
-		local, err := storage.NewLocalProvider(cfg.Storage.LocalRoot)
-		if err != nil {
-			routerLogger.Error("failed to configure upload staging", slog.Any("error", err))
-		} else {
-			uploadStorage = local
+	// The intake's staging role stays host-local scratch on every
+	// deployment: reserved uploads are ephemeral copies while validation and
+	// scanning run, and an interrupted stage must leave nothing behind. The
+	// same provider also serves the generated-cover namespace until covers
+	// follow the asset store onto the provider boundary.
+	var uploadScratch *storage.LocalProvider
+	if scratch, err := storage.NewLocalProvider(cfg.Storage.LocalRoot); err != nil {
+		routerLogger.Error("failed to configure upload staging", slog.Any("error", err))
+	} else {
+		uploadScratch = scratch
+	}
+	// The durable asset store follows the configured provider: local media
+	// on a single host, object storage on a deployment whose hosts keep no
+	// durable state.
+	var uploadAssets storage.LibraryAssetStore
+	switch cfg.Storage.Kind {
+	case storage.KindLocal:
+		uploadAssets = uploadScratch
+	case storage.KindS3:
+		if err := cfg.Storage.Validate(); err != nil {
+			routerLogger.Error("failed to configure the library asset store", slog.Any("error", err))
+			break
 		}
+		provider, err := storage.NewS3Provider(cfg.Storage)
+		if err != nil {
+			routerLogger.Error("failed to configure the library asset store", slog.Any("error", err))
+			break
+		}
+		uploadAssets = storage.NewS3LibraryAssetStore(provider)
 	}
 	uploadSessionRepo := db.NewUploadSessionRepository(database)
-	uploadSvc := services.NewUploadService(uploadSessionRepo, uploadStorage, commonOpts...).WithClamAV(cfg.Storage.ClamdSocket)
+	uploadSvc := services.NewUploadService(uploadSessionRepo, services.UploadStores{
+		Staging:       uploadScratch,
+		Assets:        uploadAssets,
+		Covers:        uploadScratch,
+		AssetProvider: cfg.Storage.Kind,
+	}, commonOpts...).WithClamAV(cfg.Storage.ClamdSocket)
 	uploads := uploadSessionHandler{
 		service: uploadSvc, audit: auditRepo,
 		trustProxyHeaders: cfg.TrustProxyHeaders, trustedProxyCIDRs: cfg.TrustedProxyCIDRs,
@@ -303,7 +329,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 		OIDC:           identitySvc.OIDCEnabled(),
 		NativeRedirect: auth.nativeOIDCConfigured(),
 		Invitations:    true,
-	}, uploadStorage != nil)
+	}, uploadSvc.IntakeReady())
 	serverInfoRateLimit := middleware.RateLimiterWithConfig(middleware.RateLimiterConfig{
 		Store: middleware.NewRateLimiterMemoryStoreWithConfig(middleware.RateLimiterMemoryStoreConfig{
 			Rate:      5,
@@ -1104,7 +1130,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 			Providers:        providers,
 			MetadataCache:    metadataCache,
 			MetadataProvider: olProvider,
-			uploadStorage:    uploadStorage,
+			uploadScratch:    uploadScratch,
 		}
 	}
 	sourcesV2Handler.SetReloader(sourceSched)
@@ -1119,6 +1145,6 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 		Providers:        providers,
 		MetadataCache:    metadataCache,
 		MetadataProvider: olProvider,
-		uploadStorage:    uploadStorage,
+		uploadScratch:    uploadScratch,
 	}
 }

@@ -247,7 +247,7 @@ func TestIdentityCleanupServiceStartsLegacyIndexBeforeInitialSweepCompletes(t *t
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	uploads := NewUploadService(db.NewUploadSessionRepository(database), store)
+	uploads := NewLocalUploadService(db.NewUploadSessionRepository(database), store)
 	principal := &AuthPrincipal{
 		User: UserView{ID: user.ID}, LibraryRoles: map[int64]string{library.ID: models.InvitationRoleContributor},
 	}

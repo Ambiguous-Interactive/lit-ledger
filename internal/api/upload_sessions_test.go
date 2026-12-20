@@ -371,7 +371,7 @@ func TestLocalUploadSessionRecoversAfterStagingAuditFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = provider.Close() })
-	cleaner := services.NewUploadService(db.NewUploadSessionRepository(database), provider)
+	cleaner := services.NewLocalUploadService(db.NewUploadSessionRepository(database), provider)
 	if count, err := cleaner.Cleanup(t.Context()); err != nil || count != 0 {
 		t.Fatalf("scratch cleanup released %d reservations, error=%v", count, err)
 	}
@@ -453,7 +453,7 @@ func TestLocalUploadSessionErasureAndRevocationCleanup(t *testing.T) {
 	t.Cleanup(func() { _ = provider.Close() })
 	// A fresh service can recover the private files from the durable cleanup
 	// records without either uploader's token or active grants.
-	cleaner := services.NewUploadService(db.NewUploadSessionRepository(database), provider)
+	cleaner := services.NewLocalUploadService(db.NewUploadSessionRepository(database), provider)
 	if count, err := cleaner.Cleanup(t.Context()); err != nil || count != 2 {
 		t.Fatalf("recovered local upload cleanup = %d, err=%v", count, err)
 	}
