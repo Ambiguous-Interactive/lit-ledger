@@ -68,6 +68,15 @@ func (s *UploadService) validateUpload(ctx context.Context, key string) (bool, e
 		return false, err
 	}
 	err = s.sessions.FinishValidation(ctx, key, metadata, validationError)
+	if err == nil && validationError == "" && metadata.Title != "" && s.clamdSocket == "" {
+		// No scanner is configured: record the explicit unscanned verdict so
+		// review is reachable on scannerless servers. With clamd configured
+		// the scan worker owns the verdict and the pending status keeps
+		// waiting for it, so this marker never competes with a real scan.
+		if markErr := s.sessions.MarkUnscanned(ctx, key); markErr != nil {
+			return false, markErr
+		}
+	}
 	return err == nil && metadata.Title != "", err
 }
 

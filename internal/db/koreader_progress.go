@@ -71,7 +71,7 @@ func (r *OPDSRepository) resolveKOReaderDocument(ctx context.Context, reader edi
 	FROM indexed x
 	LEFT JOIN candidate d ON d.library_id = x.id
 	LEFT JOIN storage_assets a ON a.id = d.asset_id AND a.library_id = x.id
-		AND a.published_at IS NOT NULL AND a.scan_status = 'clean'
+		AND a.published_at IS NOT NULL AND a.scan_status IN ('clean', 'unscanned')
 	LEFT JOIN editions e ON e.id = a.edition_id AND e.is_physical = 0 AND e.format = 'epub'
 	LEFT JOIN books b ON b.id = e.book_id AND b.library_id = x.id
 	LEFT JOIN koreader_positions p ON p.asset_id = a.id AND p.user_id = x.user_id`)

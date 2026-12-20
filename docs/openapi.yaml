@@ -3108,8 +3108,8 @@ components:
           enum: [invalid_epub, content_mismatch]
         scanStatus:
           type: string
-          description: Malware scan state. Failed scans are retried. A detection rejects the upload.
-          enum: [scanning, clean, infected, failed]
+          description: Malware scan state. Failed scans are retried. A detection rejects the upload. Servers with no scanner configured record `unscanned` after a validated upload passes format checks; review and publication proceed and the published asset keeps that state.
+          enum: [scanning, clean, unscanned, infected, failed]
         editionReview:
           $ref: "#/components/schemas/UploadEditionReview"
         publishedAt:

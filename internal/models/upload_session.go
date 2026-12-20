@@ -36,6 +36,12 @@ const (
 	UploadScanClean    UploadScanStatus = "clean"
 	UploadScanInfected UploadScanStatus = "infected"
 	UploadScanFailed   UploadScanStatus = "failed"
+	// UploadScanUnscanned marks a validated upload published by a server
+	// with no malware scanner configured. The bytes passed EPUB
+	// validation only; recording the state honestly beats blocking
+	// publication forever (a scannerless deployment would otherwise
+	// stall every upload before review) while never faking "clean".
+	UploadScanUnscanned UploadScanStatus = "unscanned"
 )
 
 // UploadEditionReview is the uploader's explicit catalog target for a staged EPUB.

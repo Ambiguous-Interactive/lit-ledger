@@ -585,7 +585,7 @@ export interface UploadSessionPayload {
   status: "uploading" | "uploaded" | "rejected" | "published";
   epubMetadata?: UploadEPUBMetadata;
   validationError?: "invalid_epub" | "content_mismatch";
-  scanStatus?: "scanning" | "clean" | "infected" | "failed";
+  scanStatus?: "scanning" | "clean" | "unscanned" | "infected" | "failed";
   editionReview?: UploadEditionReview;
   publishedAt?: string;
   createdAt: string;

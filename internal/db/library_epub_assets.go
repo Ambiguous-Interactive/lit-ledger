@@ -17,7 +17,7 @@ const koReaderAssetIndexed = `EXISTS (SELECT 1 FROM koreader_documents d
 const unindexedPublishedEPUB = `published_at IS NOT NULL AND library_id IS NOT NULL AND NOT ` + koReaderAssetIndexed
 
 const publishedEPUBAttachment = `a.edition_id = e.id AND a.library_id = b.library_id
-	AND a.published_at IS NOT NULL AND a.scan_status = 'clean'`
+	AND a.published_at IS NOT NULL AND a.scan_status IN ('clean', 'unscanned')`
 
 const visibleEPUBBook = `EXISTS (SELECT 1 FROM users WHERE id = ? AND status = 'active')
 	AND (EXISTS (SELECT 1 FROM instance_admins WHERE user_id = ?) OR `

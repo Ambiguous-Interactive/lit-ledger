@@ -33,6 +33,42 @@ type rollingDeployMigrationAllowEntry struct {
 
 var rollingDeployMigrationAllowList = []rollingDeployMigrationAllowEntry{
 	{
+		pathSuffix: "internal/db/migrations/068_upload_scan_unscanned.sql",
+		detector:   "drop_table",
+		snippet:    "DROP TABLE upload_sessions",
+		reason:     "Scannerless-unscanned rollout: SQLite cannot widen an inline CHECK, so upload_sessions is rebuilt with the widened scan_status constraint. The visible columns, keys, and write shapes are unchanged, so old binaries keep writing the same values; the swap completes inside the migration transaction.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/068_upload_scan_unscanned.sql",
+		detector:   "rename_table",
+		snippet:    "ALTER TABLE upload_sessions_068_new RENAME TO upload_sessions",
+		reason:     "Scannerless-unscanned rollout: installs the rebuilt upload_sessions table with the widened scan_status CHECK after copying all rows.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/068_upload_scan_unscanned.sql",
+		detector:   "drop_table",
+		snippet:    "DROP TABLE storage_assets",
+		reason:     "Scannerless-unscanned rollout: SQLite cannot widen an inline CHECK, so storage_assets is rebuilt with scan_status IN ('clean','unscanned'). Old binaries only ever insert 'clean', which the widened CHECK still accepts; the swap completes inside the migration transaction.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/068_upload_scan_unscanned.sql",
+		detector:   "rename_table",
+		snippet:    "ALTER TABLE storage_assets_068_new RENAME TO storage_assets",
+		reason:     "Scannerless-unscanned rollout: installs the rebuilt storage_assets table with the widened scan_status CHECK after copying all rows.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/postgres/072_upload_scan_unscanned.sql",
+		detector:   "drop_constraint",
+		snippet:    "ALTER TABLE upload_sessions DROP CONSTRAINT IF EXISTS upload_sessions_scan_status_check",
+		reason:     "Scannerless-unscanned rollout: replaces the scan_status CHECK with a widened one; a widening is not tightening, so old-binary writes keep satisfying the new constraint.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/postgres/072_upload_scan_unscanned.sql",
+		detector:   "drop_constraint",
+		snippet:    "ALTER TABLE storage_assets DROP CONSTRAINT IF EXISTS storage_assets_scan_status_check",
+		reason:     "Scannerless-unscanned rollout: replaces the scan_status CHECK with a widened one; a widening is not tightening, so old-binary writes keep satisfying the new constraint.",
+	},
+	{
 		pathSuffix: "internal/db/migrations/001_initial_schema.sql",
 		detector:   "create_trigger",
 		snippet:    "CREATE TRIGGER books_ai",

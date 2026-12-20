@@ -64,11 +64,11 @@ func (r *UploadSessionRepository) PrepareEPUBPublication(ctx context.Context, ow
 		insert := r.db.Dialect().RewritePlaceholders(`
 			INSERT INTO storage_assets (id, library_id, uploader_user_id, source_upload_key, storage_key,
 				provider, format, content_type, size_bytes, sha256, original_filename, scan_status, created_at)
-			VALUES (?, ?, ?, ?, ?, 'local', 'epub', 'application/epub+zip', ?, ?, ?, 'clean', ?)
+			VALUES (?, ?, ?, ?, ?, 'local', 'epub', 'application/epub+zip', ?, ?, ?, ?, ?)
 			RETURNING ` + epubAssetColumns)
 		//#nosec G701 -- fixed, dialect-rewritten SQL with bound record values
 		asset, err := scanEPUBAsset(tx.QueryRowContext(ctx, insert, assetID, owner.LibraryID, owner.UserID, session.StorageKey,
-			"library-asset-"+assetID+".epub", session.SizeBytes, session.SHA256, session.FileName, models.Now()))
+			"library-asset-"+assetID+".epub", session.SizeBytes, session.SHA256, session.FileName, session.ScanStatus, models.Now()))
 		return EPUBPublication{Upload: session, Asset: asset}, err
 	})
 }
