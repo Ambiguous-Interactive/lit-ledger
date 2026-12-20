@@ -176,7 +176,7 @@ func (s *IdentityCleanupService) run(ctx context.Context) {
 	var uploads sync.WaitGroup
 	defer uploads.Wait()
 	staging := s.uploadStaging
-	if staging != nil && staging.store != nil {
+	if staging != nil && staging.intakeReady() {
 		uploads.Go(func() {
 			s.runUploadWork(ctx, nil, s.interval, "KOReader EPUB indexing", func(ctx context.Context, _ bool) error {
 				return staging.indexPendingKOReaderEPUBs(ctx)

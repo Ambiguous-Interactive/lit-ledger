@@ -62,7 +62,7 @@ func (s *UploadService) generateEPUBCover(ctx context.Context, id string) error 
 		return err
 	}
 	digest := sha256.Sum256(imageBytes.Bytes())
-	if err := s.store.WriteGeneratedEPUBCover(ctx, assetID, &imageBytes); err != nil {
+	if err := s.covers.WriteGeneratedEPUBCover(ctx, assetID, &imageBytes); err != nil {
 		return err
 	}
 	return s.sessions.FinishGeneratedEPUBCover(ctx, id, media, hex.EncodeToString(digest[:]))
@@ -81,7 +81,7 @@ func (s *UploadService) cleanupGeneratedEPUBCover(ctx context.Context, id string
 	if err != nil || !orphan {
 		return err
 	}
-	if err := s.store.RemoveGeneratedEPUBCover(ctx, assetID); err != nil {
+	if err := s.covers.RemoveGeneratedEPUBCover(ctx, assetID); err != nil {
 		return err
 	}
 	return s.sessions.FinishGeneratedEPUBCoverCleanup(ctx, id)
@@ -92,7 +92,7 @@ func (s *UploadService) lockGeneratedEPUBCover(ctx context.Context, id string) (
 	if err != nil {
 		return uuid.Nil, nil, err
 	}
-	release, err := s.store.TryLockGeneratedEPUBCover(ctx, assetID)
+	release, err := s.covers.TryLockGeneratedEPUBCover(ctx, assetID)
 	return assetID, release, err
 }
 
@@ -102,7 +102,7 @@ func (s *UploadService) readGeneratedEPUBCover(ctx context.Context, id uuid.UUID
 		return body, err
 	}
 
-	release, err := s.store.TryLockGeneratedEPUBCover(ctx, id)
+	release, err := s.covers.TryLockGeneratedEPUBCover(ctx, id)
 	if errors.Is(err, storage.ErrUploadStageBusy) {
 		return nil, db.ErrNotFound
 	}
@@ -131,7 +131,7 @@ func (s *UploadService) readGeneratedEPUBCover(ctx context.Context, id uuid.UUID
 }
 
 func (s *UploadService) readStoredGeneratedEPUBCover(ctx context.Context, id uuid.UUID, expectedSHA256 string) ([]byte, error) {
-	file, size, err := s.store.OpenGeneratedEPUBCover(ctx, id)
+	file, size, err := s.covers.OpenGeneratedEPUBCover(ctx, id)
 	if errors.Is(err, storage.ErrNotFound) {
 		return nil, db.ErrNotFound
 	}

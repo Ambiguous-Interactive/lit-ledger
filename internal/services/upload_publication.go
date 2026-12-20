@@ -71,7 +71,7 @@ func (s *UploadService) publishEPUBCatalogChange(ctx context.Context) {
 }
 
 func (s *UploadService) copyEPUBForPublication(ctx context.Context, prepared *db.EPUBPublication) (string, error) {
-	file, size, err := s.store.OpenObject(ctx, prepared.Upload.StorageKey)
+	file, size, err := s.staging.OpenObject(ctx, prepared.Upload.StorageKey)
 	if errors.Is(err, storage.ErrNotFound) {
 		return "", ErrPublicationBytesChanged
 	}
@@ -87,7 +87,7 @@ func (s *UploadService) copyEPUBForPublication(ctx context.Context, prepared *db
 		digest: sha256.New(), expected: prepared.Upload.SHA256,
 	}
 	sampler := koreader.NewDocumentSampler()
-	if err := s.store.PutUnpublishedLibraryAsset(ctx, prepared.Asset.StorageKey, io.TeeReader(verified, sampler)); err != nil {
+	if err := s.assets.PutUnpublishedLibraryAsset(ctx, prepared.Asset.StorageKey, io.TeeReader(verified, sampler)); err != nil {
 		var mismatch *ValidationError
 		if errors.As(err, &mismatch) {
 			return "", ErrPublicationBytesChanged
@@ -98,7 +98,7 @@ func (s *UploadService) copyEPUBForPublication(ctx context.Context, prepared *db
 		return "", err
 	}
 	defer s.coverWork.Release(1)
-	coverSource, coverSize, err := s.store.OpenLibraryAsset(ctx, prepared.Asset.StorageKey)
+	coverSource, coverSize, err := s.assets.OpenLibraryAsset(ctx, prepared.Asset.StorageKey)
 	if err != nil {
 		return "", fmt.Errorf("opening verified library EPUB: %w", err)
 	}
@@ -154,10 +154,10 @@ func (s *UploadService) openPublishedEPUBMedia(ctx context.Context, media db.Pub
 	if err != nil {
 		return nil, db.PublishedEPUBMedia{}, err
 	}
-	if s.store == nil {
+	if s.assets == nil {
 		return nil, db.PublishedEPUBMedia{}, ErrUploadUnavailable
 	}
-	file, size, err := s.store.OpenLibraryAsset(ctx, media.StorageKey)
+	file, size, err := s.assets.OpenLibraryAsset(ctx, media.StorageKey)
 	if errors.Is(err, storage.ErrNotFound) {
 		return nil, db.PublishedEPUBMedia{}, db.ErrNotFound
 	}
@@ -257,7 +257,7 @@ func (s *UploadService) cleanupEPUBAsset(ctx context.Context, id string) (bool, 
 			return false, err
 		}
 	}
-	if err := s.store.RemoveLibraryAsset(ctx, asset.StorageKey); err != nil {
+	if err := s.assets.RemoveLibraryAsset(ctx, asset.StorageKey); err != nil {
 		return false, err
 	}
 	if err := s.sessions.FinishCleanupEPUBAsset(ctx, id); err != nil {
