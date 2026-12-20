@@ -37,9 +37,14 @@ COPY --from=frontend-builder /app/web/dist ./web/dist
 # carries no VCS info) instead of masking real metadata with a literal "dev".
 # Declared inside this stage: ARGs are stage-scoped.
 ARG LIT_LEDGER_VERSION
+# ENV is the only line Docker substitutes the tag into, and it yields a value,
+# not command text. The RUN line never carries the tag itself: it lands in a
+# file the shell reads back inside double quotes, so a tag holding shell
+# metacharacters stays data and cannot inject commands.
+ENV LIT_LEDGER_VERSION=${LIT_LEDGER_VERSION}
 
 ENV CGO_ENABLED=0
-RUN go build -tags fts5 -ldflags="-s -w -X github.com/Ambiguous-Interactive/lit-ledger/internal/api.stampedVersion=${LIT_LEDGER_VERSION}" -o /app/bin/lit-ledger ./cmd/server
+RUN printf '%s' "$LIT_LEDGER_VERSION" > /app/.build-version && go build -tags fts5 -ldflags="-s -w -X github.com/Ambiguous-Interactive/lit-ledger/internal/api.stampedVersion=$(cat /app/.build-version)" -o /app/bin/lit-ledger ./cmd/server
 
 # Stage 3: Minimal runtime image
 FROM alpine:3.25
