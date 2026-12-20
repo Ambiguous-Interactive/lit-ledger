@@ -44,7 +44,14 @@ ARG LIT_LEDGER_VERSION
 ENV LIT_LEDGER_VERSION=${LIT_LEDGER_VERSION}
 
 ENV CGO_ENABLED=0
-RUN printf '%s' "$LIT_LEDGER_VERSION" > /app/.build-version && go build -tags fts5 -ldflags="-s -w -X github.com/Ambiguous-Interactive/lit-ledger/internal/api.stampedVersion=$(cat /app/.build-version)" -o /app/bin/lit-ledger ./cmd/server
+# go splits -ldflags on its own quoting rules, so a tag holding quote or shell
+# characters cannot survive the flag expansion; only the conservative ref
+# charset A-Za-z0-9._+/- (slash for namespaced tags) is linked, and a
+# pathological tag fails the release build fast instead of producing a broken
+# image.
+RUN printf '%s' "$LIT_LEDGER_VERSION" > /app/.build-version \
+    && case "$LIT_LEDGER_VERSION" in *[!A-Za-z0-9._+/-]*) echo "LIT_LEDGER_VERSION contains unsupported characters (allowed: A-Z a-z 0-9 . _ + / -)" >&2; exit 1 ;; esac \
+    && go build -tags fts5 -ldflags="-s -w -X github.com/Ambiguous-Interactive/lit-ledger/internal/api.stampedVersion=$(cat /app/.build-version)" -o /app/bin/lit-ledger ./cmd/server
 
 # Stage 3: Minimal runtime image
 FROM alpine:3.25

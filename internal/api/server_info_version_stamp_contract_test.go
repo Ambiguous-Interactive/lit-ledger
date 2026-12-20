@@ -16,8 +16,9 @@ import (
 // derived from go.mod's module line plus this package, and the variable is
 // referenced directly so a rename breaks compilation instead of the stamp.
 // The Dockerfile and workflow checks are lexical on purpose: they pin wiring
-// text (the ARG/ENV version routing, a RUN line free of the build arg, and a
-// build-args block), not parsed behavior.
+// text (the ARG/ENV version routing, a RUN line free of the build arg with a
+// tag-charset guard ahead of the build, and a build-args block), not parsed
+// behavior.
 func TestStampedVersionLinkSymbolContract(t *testing.T) {
 	t.Parallel()
 
@@ -54,6 +55,20 @@ func TestStampedVersionLinkSymbolContract(t *testing.T) {
 		}
 		if strings.Contains(ldflags[0], "${LIT_LEDGER_VERSION}") {
 			t.Fatalf("docker/Dockerfile interpolates ${LIT_LEDGER_VERSION} into the RUN command string, so a tag carrying shell metacharacters reaches shell syntax and can inject commands during the release build. line=%s", strings.TrimSpace(ldflags[0]))
+		}
+		// go splits the ldflags string on its own quoting rules, so a tag
+		// holding quote or shell characters could break the build; the guard
+		// must reject anything outside the conservative ref charset before
+		// go build runs.
+		wantGuard := `case "$LIT_LEDGER_VERSION" in *[!A-Za-z0-9._+/-]*) echo "LIT_LEDGER_VERSION contains unsupported characters (allowed: A-Z a-z 0-9 . _ + / -)" >&2; exit 1 ;; esac`
+		if n := strings.Count(string(data), wantGuard); n != 1 {
+			t.Fatalf("docker/Dockerfile contains %d copies of the tag-charset guard, want exactly one: %s", n, wantGuard)
+		}
+		printfIndex := strings.Index(string(data), `printf '%s' "$LIT_LEDGER_VERSION"`)
+		guardIndex := strings.Index(string(data), wantGuard)
+		ldflagsIndex := strings.Index(string(data), "-ldflags=")
+		if printfIndex < 0 || guardIndex < 0 || !(printfIndex < guardIndex && guardIndex < ldflagsIndex) {
+			t.Fatalf("the tag-charset guard does not sit between the version write and the go build. printf@%d guard@%d ldflags@%d", printfIndex, guardIndex, ldflagsIndex)
 		}
 	})
 
