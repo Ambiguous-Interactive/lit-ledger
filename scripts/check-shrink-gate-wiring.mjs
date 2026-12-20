@@ -141,11 +141,16 @@ const display = (line, absent) =>
 export const mismatchMessage = (index, expected, got) =>
   `the ${SHRINK_JOB} gate step's run block must be exactly the arming sequence — first mismatch at line index ${index}: expected ${display(expected, "(the arming sequence ends here)")}, got ${display(got, "(the run block ended)")}`;
 
+// Folded (">") and inline run scalars change the shell's view of the arming
+// sequence — ">" folds the block into one command — so only a literal block
+// scalar carries it as separate lines.
+const runStyle = (headerLine) =>
+  /^\s*run:\s*(.*)$/.exec(headerLine)?.[1]?.trim() ?? "";
+const isLiteralBlock = (style) => /^\|[+-]?$/.test(style);
+
 const runScalar = (lines, headerIndex) => {
-  const inline = /^run:\s*(.+)$/.exec(lines[headerIndex].trim());
-  if (!inline) return undefined;
-  const style = inline[1].trim();
-  if (!["|", ">", "|-", ">-", "|+", ">+"].includes(style)) return style;
+  const style = runStyle(lines[headerIndex]);
+  if (!isLiteralBlock(style)) return undefined;
   return blockOf(lines, headerIndex).join("\n");
 };
 
@@ -199,11 +204,27 @@ export const inspectWorkflow = (text) => {
     const runHeader = step ? findLine(step, runHeaderMatches) : undefined;
     const run =
       step && runHeader !== undefined ? runScalar(step, runHeader) : undefined;
+    const unconditional = shrinkJob.every(
+      (line) => !/^\s*(if|continue-on-error):/.test(line),
+    );
+    if (!unconditional) {
+      failures.push(
+        `the ${SHRINK_JOB} job and its steps must run unconditionally (no "if:" or "continue-on-error:")`,
+      );
+    }
     if (stepHeader === undefined) {
       failures.push(
         unexpectedShape(
           `no gate step '${GATE_STEP_NAME}' under jobs.${SHRINK_JOB}`,
         ),
+      );
+    } else if (runHeader === undefined) {
+      failures.push(
+        unexpectedShape(`no run scalar under the ${SHRINK_JOB} gate step`),
+      );
+    } else if (!isLiteralBlock(runStyle(step[runHeader]))) {
+      failures.push(
+        `the ${SHRINK_JOB} gate step's run must be a literal block scalar ("run: |"), not folded or inline`,
       );
     } else if (run === undefined || run === "") {
       failures.push(
