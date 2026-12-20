@@ -180,6 +180,31 @@ const SET_PLUS_E_MESSAGE = `the ${SHRINK_JOB} gate step must not disable errexit
 const errexitReset = (line) =>
   /\bset\s+\+e/i.test(line) || /\bset\s+\+\s*o\s+erre/i.test(line);
 
+// The arming block's checker arguments are load-bearing: --base="$BASE"
+// --head=HEAD diffs the base revision against the committed head, so a
+// --base=HEAD --head=HEAD rewrite would diff nothing and pass.
+const CHECKER_ARGS_MESSAGE = `the ${SHRINK_JOB} gate step must invoke the checker with --repo="$GITHUB_WORKSPACE" --base="$BASE" --head=HEAD`;
+const VERIFIER_ARGS_MESSAGE = `the ${SHRINK_JOB} gate step must invoke the wiring verifier with --repo="$GITHUB_WORKSPACE"`;
+
+// The fail-closed arming block is a flat sequence of simple commands: no
+// control structure can skip the checker, and a heredoc could hide one.
+const FLAT_MESSAGE = `the ${SHRINK_JOB} gate step must be a flat sequence of simple commands (no if/while/until/for/case, no heredocs)`;
+const flatStructureViolation = (line) =>
+  /\b(?:if|while|until|for|case)\b/.test(line) ||
+  /^(?:fi|done|esac)\b/.test(line.trim()) ||
+  /;\s*(?:fi|done|esac)\b/.test(line) ||
+  line.includes("<<");
+
+// A previous step could prepopulate the extracted directory with
+// head-controlled scripts, so the block must clear it (rm -rf, then
+// mkdir -p) before the archive line extracts over it.
+const CLEAR_MESSAGE = `the ${SHRINK_JOB} gate step must clear the extracted directory before extracting (rm -rf "${EXTRACTED_DIR}", then mkdir -p "${EXTRACTED_DIR}", before the git archive)`;
+// The extraction line may pipe into tar — that chain is pinned — but a
+// ";" or "&&"/"||" around it would mask a failed extraction.
+const EXTRACTION_CHAIN_MESSAGE = `the ${SHRINK_JOB} gate step's extraction line must not chain or mask commands (no ";" and no "&&"/"||"; only the pipe into tar is allowed)`;
+const extractionChains = (line) =>
+  line.includes(";") || line.includes("&&") || line.includes("||");
+
 const runScalar = (lines, headerIndex) => {
   const inline = /^run:\s*(.+)$/.exec(lines[headerIndex].trim());
   if (!inline) return undefined;
@@ -260,14 +285,33 @@ export const inspectWorkflow = (text) => {
       // Extraction and invocations are judged together: the archive line
       // must target the extracted directory, and both scripts must be
       // invoked from it — head-checkout copies prove nothing.
-      if (
-        !effective.some(
-          (line) =>
-            line.includes(`git archive "$BASE"`) &&
-            line.includes(`-C "${EXTRACTED_DIR}"`),
-        )
-      ) {
+      const archiveIndex = effective.findIndex(
+        (line) =>
+          line.includes(`git archive "$BASE"`) &&
+          line.includes(`-C "${EXTRACTED_DIR}"`),
+      );
+      if (archiveIndex === -1) {
         failures.push(EXTRACTION_MESSAGE);
+      } else {
+        if (
+          !effective
+            .slice(0, archiveIndex)
+            .some((line) => line.includes(`rm -rf "${EXTRACTED_DIR}"`)) ||
+          !effective
+            .slice(0, archiveIndex)
+            .some((line) => line.includes(`mkdir -p "${EXTRACTED_DIR}"`)) ||
+          effective.findIndex((line) =>
+            line.includes(`rm -rf "${EXTRACTED_DIR}"`),
+          ) >
+            effective.findIndex((line) =>
+              line.includes(`mkdir -p "${EXTRACTED_DIR}"`),
+            )
+        ) {
+          failures.push(CLEAR_MESSAGE);
+        }
+        if (extractionChains(effective[archiveIndex])) {
+          failures.push(EXTRACTION_CHAIN_MESSAGE);
+        }
       }
       if (
         !effective.some(
@@ -284,6 +328,28 @@ export const inspectWorkflow = (text) => {
       ) {
         failures.push(VERIFIER_PATH_MESSAGE);
       }
+      if (
+        !effective.some(
+          (line) =>
+            checkerInvocation(line) &&
+            line.includes(EXTRACTED_CHECKER) &&
+            line.includes(`--repo="$GITHUB_WORKSPACE"`) &&
+            line.includes(`--base="$BASE"`) &&
+            line.includes("--head=HEAD"),
+        )
+      ) {
+        failures.push(CHECKER_ARGS_MESSAGE);
+      }
+      if (
+        !effective.some(
+          (line) =>
+            verifierInvocation(line) &&
+            line.includes(EXTRACTED_VERIFIER) &&
+            line.includes(`--repo="$GITHUB_WORKSPACE"`),
+        )
+      ) {
+        failures.push(VERIFIER_ARGS_MESSAGE);
+      }
       const invocationLines = effective.filter(gateScriptInvocation);
       if (invocationLines.some((line) => !bareNodeInvocation(line))) {
         failures.push(NODE_FIRST_MESSAGE);
@@ -297,6 +363,9 @@ export const inspectWorkflow = (text) => {
       }
       if (invocationLines.some(conditionContext)) {
         failures.push(CONDITION_MESSAGE);
+      }
+      if (effective.some(flatStructureViolation)) {
+        failures.push(FLAT_MESSAGE);
       }
       if (effective.some(errexitReset)) {
         failures.push(SET_PLUS_E_MESSAGE);
