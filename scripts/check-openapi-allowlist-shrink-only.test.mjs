@@ -2,7 +2,14 @@
 // Tests for scripts/check-openapi-allowlist-shrink-only.mjs.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -11,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import {
   ALLOWLIST_PATH,
   DEFAULT_BASE,
+  DEFAULT_HEAD,
   classifyLine,
   diffEntries,
   evaluateDiff,
@@ -180,22 +188,29 @@ test("evaluateDiff nets a reorder to a pass and a surplus copy to a fail", () =>
   );
 });
 
-test("parseArgs defaults to the default base and falls back on an empty base", () => {
+test("parseArgs defaults to the default base and head, falling back on empty values", () => {
   assert.deepEqual(parseArgs([]), {});
   assert.deepEqual(parseArgs(["--base="]), {});
   assert.deepEqual(parseArgs(["--base=   "]), {});
+  assert.deepEqual(parseArgs(["--head="]), {});
   assert.deepEqual(parseArgs(["--base=abc123"]), { base: "abc123" });
   assert.deepEqual(parseArgs(["--base=HEAD~2"]), { base: "HEAD~2" });
+  assert.deepEqual(parseArgs(["--head=HEAD~1"]), { head: "HEAD~1" });
+  assert.deepEqual(parseArgs(["--repo=/somewhere/else"]), {
+    repo: "/somewhere/else",
+  });
   assert.deepEqual(parseArgs(["--file=other.txt"]), { file: "other.txt" });
   assert.deepEqual(parseArgs(["--help"]), { help: true });
 });
 
-test("parseArgs rejects unknown flags, dashed bases and an empty file", () => {
+test("parseArgs rejects unknown flags, dashed revisions and empty values", () => {
   for (const [argv, want] of [
     [["--tree=HEAD"], /unknown argument --tree=HEAD/],
     [["--base"], /unknown argument --base/],
     [["--base=--cached"], /--base must be a revision/],
     [["--base=two words"], /--base must be a revision/],
+    [["--head=--cached"], /--head must be a revision/],
+    [["--repo="], /--repo needs a value/],
     [["--file="], /--file needs a value/],
   ]) {
     assert.throws(() => parseArgs(argv), want, argv.join(" "));
@@ -279,6 +294,86 @@ test("an unreadable base fails loudly with git's stderr", async (t) => {
   assert.match(run.err, /fatal: bad revision 'deadbeefcafe'/);
 });
 
+test("--head selects the committed tree the gate judges", async (t) => {
+  const repo = initRepo(t);
+  const base = commitAllowlist(repo, baseAllowlist);
+  commitAllowlist(repo, baseAllowlist.concat("GET /api/authors\n"));
+  // The addition sits at HEAD; diffing base against HEAD^ (== base) sees
+  // nothing, diffing base against HEAD names the added entry.
+  const behind = await runGuard(repo, [`--base=${base}`, "--head=HEAD^"]);
+  assert.equal(behind.code, 0);
+  const current = await runGuard(repo, [`--base=${base}`, "--head=HEAD"]);
+  assert.equal(current.code, 1);
+  assert.match(current.err, /\+ GET \/api\/authors/);
+});
+
+test("a rewritten working tree cannot hide a committed addition", async (t) => {
+  const repo = initRepo(t);
+  const base = commitAllowlist(repo, baseAllowlist);
+  commitAllowlist(repo, baseAllowlist.concat("GET /api/authors\n"));
+  // A PR-controlled step could restore the base content into the working
+  // tree before the gate runs; the committed-tree diff must not care.
+  writeFileSync(join(repo, ALLOWLIST_PATH), baseAllowlist);
+  const run = await runGuard(repo, [`--base=${base}`]);
+  assert.equal(run.code, 1);
+  assert.match(run.err, /\+ GET \/api\/authors/);
+});
+
+test("a -diff gitattributes rule cannot turn the added entry into a binary notice", async (t) => {
+  const repo = initRepo(t);
+  writeTree(repo, {
+    ".gitattributes": `${ALLOWLIST_PATH} -diff\n`,
+    [ALLOWLIST_PATH]: baseAllowlist,
+  });
+  const base = commitAll(repo, "base with the allowlist marked -diff");
+  commitAllowlist(
+    repo,
+    baseAllowlist
+      .replace("# Count: 2", "# Count: 3")
+      .concat("GET /api/authors\n"),
+  );
+  const run = await runGuard(repo, [`--base=${base}`]);
+  assert.equal(run.code, 1);
+  assert.match(run.err, /\+ GET \/api\/authors/);
+});
+
+test("a copy of the checker extracted to another tree runs standalone against --repo", (t) => {
+  const repo = initRepo(t);
+  // The CI gate step extracts the base's checker together with its ./lib
+  // imports into a temp dir; reproduce that shape and point the copy back at
+  // the fixture repository.
+  mkdirSync(join(repo, "scripts", "lib"), { recursive: true });
+  copyFileSync(
+    scriptPath,
+    join(repo, "scripts", "check-openapi-allowlist-shrink-only.mjs"),
+  );
+  for (const lib of ["cli-argv.mjs", "esm-entrypoint.mjs"]) {
+    copyFileSync(
+      join(repoRoot, "scripts", "lib", lib),
+      join(repo, "scripts", "lib", lib),
+    );
+  }
+  const base = commitAllowlist(repo, baseAllowlist);
+  commitAllowlist(repo, baseAllowlist.concat("GET /api/authors\n"));
+  const result = spawnSync(
+    process.execPath,
+    [
+      join(repo, "scripts", "check-openapi-allowlist-shrink-only.mjs"),
+      `--repo=${repo}`,
+      `--base=${base}`,
+      "--head=HEAD",
+    ],
+    {
+      // A cwd outside the fixture proves --repo, not the working directory,
+      // selects the repository the diff runs in.
+      cwd: tmpdir(),
+      encoding: "utf8",
+    },
+  );
+  assert.equal(result.status, 1, `${result.stdout}\n${result.stderr}`);
+  assert.match(result.stderr, /\+ GET \/api\/authors/);
+});
+
 test("the default base is HEAD^ and an empty --base falls back to it", async (t) => {
   const repo = initRepo(t);
   commitAllowlist(repo, baseAllowlist);
@@ -291,7 +386,7 @@ test("the default base is HEAD^ and an empty --base falls back to it", async (t)
   for (const args of [[], ["--base="]]) {
     const run = await runGuard(repo, args);
     assert.equal(run.code, 1, JSON.stringify(args));
-    assert.match(run.err, /added since HEAD\^/);
+    assert.match(run.err, /added between HEAD\^ and HEAD/);
   }
 });
 
@@ -301,12 +396,12 @@ test("the default base passes on a branch that left the allowlist alone", async 
   commitAll(repo, "unrelated work");
   const run = await runGuard(repo, []);
   assert.equal(run.code, 0);
-  assert.match(run.out, /added since HEAD\^/);
+  assert.match(run.out, /added between HEAD\^ and HEAD/);
 });
 
 // --- The real script, on the real repository --------------------------------
 
-test("the CLI exits 2 with git's stderr on a bogus base and 0 on the clean branch", () => {
+test("the CLI exits 2 with git's stderr on a bogus base", () => {
   const failing = spawnSync(
     process.execPath,
     [scriptPath, "--base=deadbeefcafe"],
@@ -319,13 +414,49 @@ test("the CLI exits 2 with git's stderr on a bogus base and 0 on the clean branc
   assert.match(failing.stderr, /failed \(exit/);
   assert.match(failing.stderr, /fatal: bad revision 'deadbeefcafe'/);
   assert.equal(failing.stdout, "");
+});
 
+// A shallow or parentless checkout has no HEAD^ for the default base to
+// resolve, and the guard correctly exits 2 there; this smoke only asserts
+// the pass in a checkout with full history.
+const realHeadParentResolves = () => {
+  if (existsSync(join(repoRoot, ".git", "shallow"))) return false;
+  const parent = spawnSync("git", ["rev-parse", "-q", "--verify", "HEAD^"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  });
+  return parent.status === 0;
+};
+
+test("the CLI passes on the clean branch against the default base", (t) => {
+  if (!realHeadParentResolves()) {
+    t.skip("shallow or parentless checkout: HEAD^ does not resolve here");
+    return;
+  }
   const clean = spawnSync(process.execPath, [scriptPath], {
     cwd: repoRoot,
     encoding: "utf8",
   });
   assert.equal(clean.status, 0);
-  assert.match(clean.stdout, /no allowlist line was added since HEAD\^/);
+  assert.match(
+    clean.stdout,
+    /no allowlist line was added between HEAD\^ and HEAD/,
+  );
+});
+
+test("the CLI compares the committed head against an explicit base", () => {
+  // The branch base commit, predating this gate: the allowlist never moved,
+  // so the committed-tree diff is empty even though the branch added files.
+  const result = spawnSync(
+    process.execPath,
+    [scriptPath, "--base=910caa2d", "--head=HEAD"],
+    { cwd: repoRoot, encoding: "utf8" },
+  );
+  assert.equal(result.status, 0);
+  assert.match(
+    result.stdout,
+    /no allowlist line was added between 910caa2d and HEAD/,
+  );
 });
 
 test("the module exports the constants the CI wiring and the workflow guard pin", () => {
@@ -334,4 +465,5 @@ test("the module exports the constants the CI wiring and the workflow guard pin"
     "internal/api/testdata/openapi-undocumented-routes.txt",
   );
   assert.equal(DEFAULT_BASE, "HEAD^");
+  assert.equal(DEFAULT_HEAD, "HEAD");
 });

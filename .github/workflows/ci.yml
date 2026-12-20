@@ -986,13 +986,29 @@ jobs:
           node-version: "26"
           package-manager-cache: false
 
-      - name: Test allowlist shrink guard
-        run: node --test scripts/check-openapi-allowlist-shrink-only.test.mjs
-
+      # The gate runs BEFORE the PR-controlled test step, compares committed
+      # trees (--base..--head), and runs a copy of the checker extracted out
+      # of the BASE revision, so neither a working-tree rewrite nor an edit
+      # to the head checkout's checker can weaken the verdict. The copy only
+      # imports ./lib and node builtins, so the extraction runs standalone,
+      # pointed back at this repository with --repo. The PR that introduces
+      # the gate has no checker at its base; it falls back to the head
+      # checkout's copy.
       - name: Refuse added undocumented-route allowlist lines
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
-        run: node scripts/check-openapi-allowlist-shrink-only.mjs --base="${BASE_SHA:-HEAD^}"
+        run: |
+          BASE="${BASE_SHA:-HEAD^}"
+          mkdir -p "$RUNNER_TEMP/shrink-guard-base"
+          if git show "$BASE":scripts/check-openapi-allowlist-shrink-only.mjs >/dev/null 2>&1; then
+            git archive "$BASE" -- scripts/check-openapi-allowlist-shrink-only.mjs scripts/lib | tar -x -C "$RUNNER_TEMP/shrink-guard-base"
+            node "$RUNNER_TEMP/shrink-guard-base/scripts/check-openapi-allowlist-shrink-only.mjs" --repo="$GITHUB_WORKSPACE" --base="$BASE" --head=HEAD
+          else
+            node scripts/check-openapi-allowlist-shrink-only.mjs --repo="$GITHUB_WORKSPACE" --base="$BASE" --head=HEAD
+          fi
+
+      - name: Test allowlist shrink guard
+        run: node --test scripts/check-openapi-allowlist-shrink-only.test.mjs
 
   export-verification:
     name: Export Verification
