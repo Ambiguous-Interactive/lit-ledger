@@ -30,7 +30,11 @@ const scriptPath = join(repoRoot, "scripts", "check-shrink-gate-wiring.mjs");
 const MISSING_JOB = `the ${SHRINK_JOB} job is missing from jobs:`;
 const MISSING_NEEDS = `jobs.${GATE_JOB}.needs must include ${SHRINK_JOB}`;
 const GUTTED_STEP = `the ${SHRINK_JOB} gate step must still extract and run the checker from the base revision`;
-const MASKING = `the ${SHRINK_JOB} gate step must not mask gate failures (no "||" on a node invocation line, no "set +e")`;
+const INVOCATIONS_MISSING = `the ${SHRINK_JOB} gate step must invoke the checker and the wiring verifier`;
+const NOT_STANDALONE = `the ${SHRINK_JOB} gate step's gate-script invocations must be standalone (no ";", "&&", "||" or "|" on an invocation line)`;
+const MUST_END_WITH_VERIFIER = `the ${SHRINK_JOB} gate step must end with the wiring-verifier invocation (nothing executable may follow it)`;
+const CONDITION_CONTEXT = `the ${SHRINK_JOB} gate step must not run gate scripts negated or inside an if/while/until condition`;
+const SET_PLUS_E = `the ${SHRINK_JOB} gate step must not mask gate failures (no "set +e")`;
 const shape = (what) => `unexpected shape in the workflow: ${what}`;
 
 // Fixtures live under the OS temp dir, outside the repo, so an interrupted
@@ -114,7 +118,7 @@ const dropShrinkJob = (lines) => {
   return [...lines.slice(0, start), ...lines.slice(end)];
 };
 
-// The gate step reduced to a plain head-checkout invocation: no git archive
+// The gate step reduced to plain head-checkout invocations: no git archive
 // extraction and no git show bootstrap fallback survive.
 const gutGateStep = (lines) => {
   const step = lines.indexOf(`      - name: ${GATE_STEP_NAME}`);
@@ -123,12 +127,14 @@ const gutGateStep = (lines) => {
   assert.ok(step !== -1 && run !== -1 && next !== -1, "fixture anchors");
   return [
     ...lines.slice(0, run),
-    '        run: node scripts/check-openapi-allowlist-shrink-only.mjs --base="HEAD^"',
+    "        run: |",
+    '          node scripts/check-openapi-allowlist-shrink-only.mjs --base="HEAD^" --head=HEAD',
+    '          node scripts/check-shrink-gate-wiring.mjs --repo="$GITHUB_WORKSPACE"',
     ...lines.slice(next),
   ];
 };
 
-// Appends a failure-masking fallback to the extracted checker invocation.
+// Appends a trailing command to the extracted checker invocation.
 const maskCheckerInvocation = (mask) => (lines) =>
   lines.map((line) =>
     line.startsWith(
@@ -137,6 +143,50 @@ const maskCheckerInvocation = (mask) => (lines) =>
       ? `${line} ${mask}`
       : line,
   );
+
+// A trailing command on its own line after the verifier invocation.
+const appendTrailingLine = (command) => (lines) => {
+  const verifier = lines.findIndex(
+    (line) =>
+      line.startsWith(
+        `          node "$RUNNER_TEMP/shrink-guard-base/scripts/check-shrink-gate-wiring.mjs"`,
+      ) && line.includes(`--repo="$GITHUB_WORKSPACE"`),
+  );
+  assert.ok(verifier !== -1, "fixture anchors");
+  return [
+    ...lines.slice(0, verifier + 1),
+    `          ${command}`,
+    ...lines.slice(verifier + 1),
+  ];
+};
+
+// Replaces the verifier invocation with a negated or condition-context one.
+const verifierInvocationAs = (template) => (lines) =>
+  lines.map((line) =>
+    line.startsWith(
+      `          node "$RUNNER_TEMP/shrink-guard-base/scripts/check-shrink-gate-wiring.mjs"`,
+    )
+      ? template
+      : line,
+  );
+
+// Moves every required string into comments, leaving a benign true.
+const requiredStringsOnlyInComments = (lines) => {
+  const step = lines.indexOf(`      - name: ${GATE_STEP_NAME}`);
+  const run = lines.indexOf("        run: |", step);
+  const next = lines.indexOf("      - name: Test allowlist shrink guard");
+  assert.ok(step !== -1 && run !== -1 && next !== -1, "fixture anchors");
+  return [
+    ...lines.slice(0, run),
+    "        run: |",
+    '          # git archive "$BASE" -- scripts/check-openapi-allowlist-shrink-only.mjs scripts/lib | tar -x -C "$RUNNER_TEMP/x"',
+    '          # git show "$BASE":scripts/check-openapi-allowlist-shrink-only.mjs',
+    '          # node "$RUNNER_TEMP/x/check-openapi-allowlist-shrink-only.mjs" --repo="$GITHUB_WORKSPACE"',
+    '          # node "$RUNNER_TEMP/x/check-shrink-gate-wiring.mjs" --repo="$GITHUB_WORKSPACE"',
+    "          true",
+    ...lines.slice(next),
+  ];
+};
 
 const withSetPlusE = (lines) => {
   const run = lines.indexOf("        run: |");
@@ -194,19 +244,112 @@ test("a gutted gate step fails the base-ownership invariant", () => {
   ]);
 });
 
-test("a gate step that masks gate failures fails the masking invariant", () => {
-  // The required extraction strings can all survive while a trailing
-  // fallback turns a red gate green, so any `||` on a node invocation line
-  // fails: || true, || :, || echo ..., || exit 0, and a bare ||.
-  for (const mask of ["|| true", "|| :", "|| echo broken", "|| exit 0", "||"]) {
+test("a gate step whose invocations are chained fails the standalone rule", () => {
+  // The required extraction strings can all survive while a chained or
+  // backgrounded invocation reports the chain's status instead of the
+  // script's: ; true, && true, || true, a bare ||, and a pipe all fail.
+  for (const mask of [
+    "; true",
+    "&& true",
+    "|| true",
+    "|| :",
+    "|| echo broken",
+    "|| exit 0",
+    "||",
+    "| tee log",
+  ]) {
     assert.deepEqual(
       inspectWorkflow(workflowFixture(maskCheckerInvocation(mask))).failures,
-      [MASKING],
+      [NOT_STANDALONE],
       mask,
     );
   }
+  // The verifier invocation chained the same way fails the same rule, even
+  // as the last line.
+  assert.deepEqual(
+    inspectWorkflow(workflowFixture(maskCheckerInvocation("; true"))).failures,
+    [NOT_STANDALONE],
+  );
+});
+
+test("a gate step with executable lines after the verifier fails the last-line rule", () => {
+  assert.deepEqual(
+    inspectWorkflow(workflowFixture(appendTrailingLine("true"))).failures,
+    [MUST_END_WITH_VERIFIER],
+  );
+  assert.deepEqual(
+    inspectWorkflow(workflowFixture(appendTrailingLine('echo "all green"')))
+      .failures,
+    [MUST_END_WITH_VERIFIER],
+  );
+  // Ending on the checker instead of the verifier is the same gap: the
+  // verifier's verdict would never be the step's result.
+  assert.deepEqual(
+    inspectWorkflow(
+      workflowFixture((lines) => {
+        const checker = lines.findIndex((line) =>
+          line.startsWith(
+            `          node "$RUNNER_TEMP/shrink-guard-base/scripts/check-openapi-allowlist-shrink-only.mjs"`,
+          ),
+        );
+        const verifier = lines.findIndex((line) =>
+          line.startsWith(
+            `          node "$RUNNER_TEMP/shrink-guard-base/scripts/check-shrink-gate-wiring.mjs"`,
+          ),
+        );
+        [lines[checker], lines[verifier]] = [lines[verifier], lines[checker]];
+        return lines;
+      }),
+    ).failures,
+    [MUST_END_WITH_VERIFIER],
+  );
+});
+
+test("required strings in comments satisfy nothing", () => {
+  assert.deepEqual(
+    inspectWorkflow(workflowFixture(requiredStringsOnlyInComments)).failures,
+    [GUTTED_STEP, INVOCATIONS_MISSING, MUST_END_WITH_VERIFIER],
+  );
+});
+
+test("a negated or condition-context invocation fails the condition rule", () => {
+  assert.deepEqual(
+    inspectWorkflow(
+      workflowFixture(
+        verifierInvocationAs(
+          '          ! node "$RUNNER_TEMP/shrink-guard-base/scripts/check-shrink-gate-wiring.mjs" --repo="$GITHUB_WORKSPACE"',
+        ),
+      ),
+    ).failures,
+    [CONDITION_CONTEXT],
+  );
+  // An if/while line also carries the ";" of its then/do clause, so the
+  // standalone rule fires alongside the condition rule.
+  assert.deepEqual(
+    inspectWorkflow(
+      workflowFixture(
+        verifierInvocationAs(
+          '          if node "$RUNNER_TEMP/shrink-guard-base/scripts/check-shrink-gate-wiring.mjs" --repo="$GITHUB_WORKSPACE"; then :; fi',
+        ),
+      ),
+    ).failures,
+    [NOT_STANDALONE, CONDITION_CONTEXT],
+  );
+  assert.deepEqual(
+    inspectWorkflow(
+      workflowFixture(
+        verifierInvocationAs(
+          '          while node "$RUNNER_TEMP/shrink-guard-base/scripts/check-shrink-gate-wiring.mjs" --repo="$GITHUB_WORKSPACE"; do :; done',
+        ),
+      ),
+    ).failures,
+    [NOT_STANDALONE, CONDITION_CONTEXT],
+  );
+});
+
+test("set +e anywhere in the effective run lines fails the masking rule", () => {
   assert.deepEqual(inspectWorkflow(workflowFixture(withSetPlusE)).failures, [
-    MASKING,
+    SET_PLUS_E,
   ]);
 });
 
@@ -230,15 +373,18 @@ test("a workflow the scanner cannot recognize fails loudly", () => {
     shape("no top-level jobs: key"),
   ]);
 
-  // A minimal workflow with the shrink job but no CI Success job: the shape
-  // error fires and the gate step's plain invocation fails the base rule.
+  // A minimal workflow with the shrink job but no CI Success job: the run
+  // block satisfies every run-block rule, so only the shape error fires.
   const noGateJob = [
     "name: CI",
     "jobs:",
     `  ${SHRINK_JOB}:`,
     "    steps:",
     `      - name: ${GATE_STEP_NAME}`,
-    '        run: git archive "$BASE" -- scripts | tar -x -C "$RUNNER_TEMP/x"',
+    "        run: |",
+    '          git archive "$BASE" -- scripts | tar -x -C "$RUNNER_TEMP/x"',
+    '          node "$RUNNER_TEMP/x/check-openapi-allowlist-shrink-only.mjs" --repo="$GITHUB_WORKSPACE"',
+    '          node "$RUNNER_TEMP/x/check-shrink-gate-wiring.mjs" --repo="$GITHUB_WORKSPACE"',
   ].join("\n");
   assert.deepEqual(inspectWorkflow(noGateJob).failures, [
     shape(`no ${GATE_JOB}: job`),
@@ -292,13 +438,13 @@ test("main lists one line per broken invariant and exits non-zero", async (t) =>
   assert.match(run.err, /needs must include openapi-allowlist-shrink-only/);
 });
 
-test("main reports masking next to a passing base-ownership invariant", async (t) => {
+test("main reports the standalone rule next to a passing base-ownership invariant", async (t) => {
   const dir = tempDir(t, "shrink-wiring-masked-");
   const masked = join(dir, "ci.yml");
   writeFileSync(masked, workflowFixture(maskCheckerInvocation("|| true")));
   const run = await runVerifier([`--workflow=${masked}`]);
   assert.equal(run.code, 1);
-  assert.match(run.err, /must not mask gate failures/);
+  assert.match(run.err, /must be standalone/);
   assert.doesNotMatch(
     run.err,
     /extract and run the checker from the base revision/,

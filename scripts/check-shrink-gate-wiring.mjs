@@ -108,24 +108,47 @@ const blockListItems = (lines, headerIndex) => {
 // or the inline value.
 const runHeaderMatches = (line) => /^run:\s*\S/.test(line.trim());
 
-// A node invocation line of the gate's scripts must not end in a
-// failure-masking fallback: once the gate is armed, the BASE-owned copy of
-// this verifier enforces this against the head workflow, and a masked
-// failure would turn a broken gate into a green one. Any `||` counts —
-// `|| true`, `|| :`, `|| echo ...`, `|| exit 0` — and `set +e` anywhere in
-// the step would do the same job.
-const nodeInvocationMatches = (line) =>
-  /(^|\s)node\s+\S*check-(?:openapi-allowlist-shrink-only|shrink-gate-wiring)\.mjs\b/.test(
-    line,
-  );
-const MASKING_MESSAGE = `the ${SHRINK_JOB} gate step must not mask gate failures (no "||" on a node invocation line, no "set +e")`;
+// The gate's scripts must be invoked by node on their own effective lines.
+const CHECKER_INVOCATION =
+  /(?:^|\s)node\s+\S*check-openapi-allowlist-shrink-only\.mjs\b/;
+const VERIFIER_INVOCATION = /(?:^|\s)node\s+\S*check-shrink-gate-wiring\.mjs\b/;
+const checkerInvocation = (line) => CHECKER_INVOCATION.test(line);
+const verifierInvocation = (line) => VERIFIER_INVOCATION.test(line);
 
-const maskingFailures = (run) => {
-  const masked = run
-    .split("\n")
-    .filter((line) => nodeInvocationMatches(line) && line.includes("||"));
-  return masked.length > 0 || run.includes("set +e") ? [MASKING_MESSAGE] : [];
+// An invocation chained with ";", "&&", "||" or "|" — or backgrounded with
+// "&" — reports the chain's status, not the script's, so a failure could
+// hide behind a trailing true. Once armed, the BASE-owned copy of this
+// verifier enforces this against the head workflow.
+const STANDALONE_MESSAGE = `the ${SHRINK_JOB} gate step's gate-script invocations must be standalone (no ";", "&&", "||" or "|" on an invocation line)`;
+const chainCharacters = (line) => /[;&|]/.test(line);
+
+// GitHub runs steps under bash -e, so the LAST effective line decides the
+// step's result: the verifier invocation must be it, with nothing
+// executable after it.
+const LAST_LINE_MESSAGE = `the ${SHRINK_JOB} gate step must end with the wiring-verifier invocation (nothing executable may follow it)`;
+
+// A negated invocation inverts its exit status, and one inside an if/while/
+// until condition cannot stop the step — either way a red gate goes green.
+const CONDITION_MESSAGE = `the ${SHRINK_JOB} gate step must not run gate scripts negated or inside an if/while/until condition`;
+const conditionContext = (line) => {
+  const at =
+    line.search(CHECKER_INVOCATION) === -1
+      ? line.search(VERIFIER_INVOCATION)
+      : line.search(CHECKER_INVOCATION);
+  if (at === -1) return false;
+  return (
+    /^\s*!/.test(line) ||
+    /^\s*(?:if|while|until)\s/.test(line) ||
+    (/\b(?:if|while|until)\s/.test(line.slice(0, at)) &&
+      /;\s*(?:then|do)\b/.test(line.slice(at)))
+  );
 };
+
+// "set +e" would let every later failure through.
+const SET_PLUS_E_MESSAGE = `the ${SHRINK_JOB} gate step must not mask gate failures (no "set +e")`;
+// Both scripts must be extracted from the base revision and actually invoked.
+const EXTRACTION_MESSAGE = `the ${SHRINK_JOB} gate step must still extract and run the checker from the base revision`;
+const INVOCATIONS_MESSAGE = `the ${SHRINK_JOB} gate step must invoke the checker and the wiring verifier`;
 
 const runScalar = (lines, headerIndex) => {
   const inline = /^run:\s*(.+)$/.exec(lines[headerIndex].trim());
@@ -198,21 +221,41 @@ export const inspectWorkflow = (text) => {
         unexpectedShape(`no run scalar under the ${SHRINK_JOB} gate step`),
       );
     } else {
-      // (c) the base-ownership invariant
-      if (
-        !run.includes("git archive") ||
-        !(
-          run.includes(
-            `git show "$BASE":scripts/check-openapi-allowlist-shrink-only.mjs`,
-          ) || run.includes(`git archive "$BASE"`)
-        )
-      ) {
-        failures.push(
-          `the ${SHRINK_JOB} gate step must still extract and run the checker from the base revision`,
+      // Effective lines only: comment lines can never satisfy an invariant.
+      const effective = run
+        .split("\n")
+        .filter(
+          (line) => line.trim() !== "" && !line.trimStart().startsWith("#"),
         );
+      const extracted = effective.some((line) => line.includes("git archive"));
+      const baseOwned =
+        effective.some((line) =>
+          line.includes(
+            `git show "$BASE":scripts/check-openapi-allowlist-shrink-only.mjs`,
+          ),
+        ) || effective.some((line) => line.includes(`git archive "$BASE"`));
+      if (!extracted || !baseOwned) {
+        failures.push(EXTRACTION_MESSAGE);
       }
-      // (d) the required strings can survive while the verdict is masked away
-      failures.push(...maskingFailures(run));
+      const checkerLines = effective.filter(checkerInvocation);
+      const verifierLines = effective.filter(verifierInvocation);
+      const invocationLines = [...checkerLines, ...verifierLines];
+      if (checkerLines.length === 0 || verifierLines.length === 0) {
+        failures.push(INVOCATIONS_MESSAGE);
+      }
+      if (invocationLines.some(chainCharacters)) {
+        failures.push(STANDALONE_MESSAGE);
+      }
+      const last = effective.at(-1);
+      if (!verifierInvocation(last)) {
+        failures.push(LAST_LINE_MESSAGE);
+      }
+      if (invocationLines.some(conditionContext)) {
+        failures.push(CONDITION_MESSAGE);
+      }
+      if (effective.some((line) => line.includes("set +e"))) {
+        failures.push(SET_PLUS_E_MESSAGE);
+      }
     }
   }
 
