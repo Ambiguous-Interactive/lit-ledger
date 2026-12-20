@@ -16,7 +16,8 @@ import (
 // derived from go.mod's module line plus this package, and the variable is
 // referenced directly so a rename breaks compilation instead of the stamp.
 // The Dockerfile and workflow checks are lexical on purpose: they pin wiring
-// text (an ARG declaration and a build-args block), not parsed behavior.
+// text (the ARG/ENV version routing, a RUN line free of the build arg, and a
+// build-args block), not parsed behavior.
 func TestStampedVersionLinkSymbolContract(t *testing.T) {
 	t.Parallel()
 
@@ -33,7 +34,7 @@ func TestStampedVersionLinkSymbolContract(t *testing.T) {
 		t.Fatalf("stampedVersion = %q without -ldflags -X, want the zero value so unstamped builds fall back to %q", stampedVersion, develBuildVersion)
 	}
 
-	wantFlag := "-X " + modulePathFromGoMod(t, repoRoot) + "/internal/api.stampedVersion="
+	wantFlag := "-X " + modulePathFromGoMod(t, repoRoot) + "/internal/api.stampedVersion=$(cat /app/.build-version)"
 
 	t.Run("dockerfile links the stamped symbol into the backend build", func(t *testing.T) {
 		t.Parallel()
@@ -48,21 +49,25 @@ func TestStampedVersionLinkSymbolContract(t *testing.T) {
 		if len(ldflags) != 1 {
 			t.Fatalf("docker/Dockerfile has %d -ldflags= build lines, want exactly the backend-builder one", len(ldflags))
 		}
-		for _, want := range []string{wantFlag, "${LIT_LEDGER_VERSION}"} {
-			if !strings.Contains(ldflags[0], want) {
-				t.Fatalf("docker/Dockerfile backend build links no %q. line=%s", want, strings.TrimSpace(ldflags[0]))
-			}
+		if !strings.Contains(ldflags[0], wantFlag) {
+			t.Fatalf("docker/Dockerfile backend build links no %q. line=%s", wantFlag, strings.TrimSpace(ldflags[0]))
+		}
+		if strings.Contains(ldflags[0], "${LIT_LEDGER_VERSION}") {
+			t.Fatalf("docker/Dockerfile interpolates ${LIT_LEDGER_VERSION} into the RUN command string, so a tag carrying shell metacharacters reaches shell syntax and can inject commands during the release build. line=%s", strings.TrimSpace(ldflags[0]))
 		}
 	})
 
-	t.Run("dockerfile declares the version build argument without a default before the build", func(t *testing.T) {
+	t.Run("dockerfile routes the build argument through env, without a default, before the build", func(t *testing.T) {
 		t.Parallel()
 		lines := strings.Split(string(readRepoFile(t, repoRoot, "docker", "Dockerfile")), "\n")
-		argIndex, buildIndex := -1, -1
+		argIndex, envIndex, buildIndex := -1, -1, -1
 		for i, line := range lines {
+			trimmed := strings.TrimSpace(line)
 			switch {
-			case argIndex < 0 && strings.HasPrefix(strings.TrimSpace(line), "ARG LIT_LEDGER_VERSION"):
+			case argIndex < 0 && strings.HasPrefix(trimmed, "ARG LIT_LEDGER_VERSION"):
 				argIndex = i
+			case envIndex < 0 && strings.HasPrefix(trimmed, "ENV LIT_LEDGER_VERSION"):
+				envIndex = i
 			case strings.Contains(line, "-ldflags="):
 				buildIndex = i
 			}
@@ -73,8 +78,17 @@ func TestStampedVersionLinkSymbolContract(t *testing.T) {
 		if got := strings.TrimSpace(lines[argIndex]); got != "ARG LIT_LEDGER_VERSION" {
 			t.Fatalf("docker/Dockerfile declares %q; the ARG must carry no default so an unstamped build expands it empty and buildVersion falls through to the VCS-stamped module version instead of masking real metadata with a literal", got)
 		}
-		if buildIndex >= 0 && argIndex > buildIndex {
-			t.Fatalf("docker/Dockerfile declares ARG LIT_LEDGER_VERSION at line %d, after the go build at line %d; ARGs are stage-scoped and must precede their use", argIndex+1, buildIndex+1)
+		if envIndex < 0 {
+			t.Fatal("docker/Dockerfile has no ENV LIT_LEDGER_VERSION line; the build arg would never reach the shell that writes the version file")
+		}
+		if got := strings.TrimSpace(lines[envIndex]); got != "ENV LIT_LEDGER_VERSION=${LIT_LEDGER_VERSION}" {
+			t.Fatalf("docker/Dockerfile declares %q; ENV is the only line Docker substitutes the tag into (as a value, not command text), so the RUN line can stay free of the build arg", got)
+		}
+		if argIndex > envIndex {
+			t.Fatalf("docker/Dockerfile declares ARG LIT_LEDGER_VERSION at line %d, after the ENV at line %d; the ENV value is substituted from the in-scope ARG", argIndex+1, envIndex+1)
+		}
+		if buildIndex >= 0 && envIndex > buildIndex {
+			t.Fatalf("docker/Dockerfile declares ENV LIT_LEDGER_VERSION at line %d, after the go build at line %d; the shell cannot read a variable set below its use", envIndex+1, buildIndex+1)
 		}
 	})
 
