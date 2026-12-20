@@ -109,11 +109,41 @@ const blockListItems = (lines, headerIndex) => {
 const runHeaderMatches = (line) => /^run:\s*\S/.test(line.trim());
 
 // The gate's scripts must be invoked by node on their own effective lines.
+// The invocation boundary accepts any non-word character before "node" —
+// "$(node …)", "`node …`" and "x=node …" are all invocations a wrapper can
+// hide behind — while a bare script-name mention (a git show probe, an
+// archive argument) is not an invocation.
 const CHECKER_INVOCATION =
-  /(?:^|\s)node\s+\S*check-openapi-allowlist-shrink-only\.mjs\b/;
-const VERIFIER_INVOCATION = /(?:^|\s)node\s+\S*check-shrink-gate-wiring\.mjs\b/;
+  /(?:^|[^\w])node\s+\S*check-openapi-allowlist-shrink-only\.mjs\b/;
+const VERIFIER_INVOCATION =
+  /(?:^|[^\w])node\s+\S*check-shrink-gate-wiring\.mjs\b/;
 const checkerInvocation = (line) => CHECKER_INVOCATION.test(line);
 const verifierInvocation = (line) => VERIFIER_INVOCATION.test(line);
+const gateScriptInvocation = (line) =>
+  checkerInvocation(line) || verifierInvocation(line);
+
+// The fail-closed arming run block extracts both scripts from the base
+// revision into one directory and invokes ONLY those extracted copies —
+// there is no head-copy fallback — so a head-checkout invocation cannot
+// dodge a base-owned verdict.
+const EXTRACTED_DIR = "$RUNNER_TEMP/shrink-guard-base";
+const EXTRACTED_CHECKER = `${EXTRACTED_DIR}/scripts/check-openapi-allowlist-shrink-only.mjs`;
+const EXTRACTED_VERIFIER = `${EXTRACTED_DIR}/scripts/check-shrink-gate-wiring.mjs`;
+const EXTRACTION_MESSAGE = `the ${SHRINK_JOB} gate step must extract the gate scripts with "git archive \\"$BASE\\" … tar -x -C \\"${EXTRACTED_DIR}\\""`;
+const CHECKER_PATH_MESSAGE = `the ${SHRINK_JOB} gate step must invoke the checker from the base-extracted copy (${EXTRACTED_CHECKER})`;
+const VERIFIER_PATH_MESSAGE = `the ${SHRINK_JOB} gate step must invoke the wiring verifier from the base-extracted copy (${EXTRACTED_VERIFIER})`;
+
+// An invocation wrapped in echo, a substitution, time, env or an assignment
+// reports the wrapper's status, not the script's: the line must be a bare
+// node command, first word on the line, with no command substitution
+// anywhere on it.
+const NODE_FIRST_MESSAGE = `every gate-script invocation in the ${SHRINK_JOB} gate step must be a bare node command (the line must start with "node" and hold no command substitution)`;
+const bareNodeInvocation = (line) => {
+  const trimmed = line.trim();
+  return (
+    /^node\s/.test(trimmed) && !trimmed.includes("$(") && !trimmed.includes("`")
+  );
+};
 
 // An invocation chained with ";", "&&", "||" or "|" — or backgrounded with
 // "&" — reports the chain's status, not the script's, so a failure could
@@ -144,11 +174,11 @@ const conditionContext = (line) => {
   );
 };
 
-// "set +e" would let every later failure through.
-const SET_PLUS_E_MESSAGE = `the ${SHRINK_JOB} gate step must not mask gate failures (no "set +e")`;
-// Both scripts must be extracted from the base revision and actually invoked.
-const EXTRACTION_MESSAGE = `the ${SHRINK_JOB} gate step must still extract and run the checker from the base revision`;
-const INVOCATIONS_MESSAGE = `the ${SHRINK_JOB} gate step must invoke the checker and the wiring verifier`;
+// errexit can be disabled in more spellings than "set +e": catch the whole
+// family before the invocations run.
+const SET_PLUS_E_MESSAGE = `the ${SHRINK_JOB} gate step must not disable errexit (no "set +e", "set +E" or "set +o errexit")`;
+const errexitReset = (line) =>
+  /\bset\s+\+e/i.test(line) || /\bset\s+\+\s*o\s+erre/i.test(line);
 
 const runScalar = (lines, headerIndex) => {
   const inline = /^run:\s*(.+)$/.exec(lines[headerIndex].trim());
@@ -227,21 +257,36 @@ export const inspectWorkflow = (text) => {
         .filter(
           (line) => line.trim() !== "" && !line.trimStart().startsWith("#"),
         );
-      const extracted = effective.some((line) => line.includes("git archive"));
-      const baseOwned =
-        effective.some((line) =>
-          line.includes(
-            `git show "$BASE":scripts/check-openapi-allowlist-shrink-only.mjs`,
-          ),
-        ) || effective.some((line) => line.includes(`git archive "$BASE"`));
-      if (!extracted || !baseOwned) {
+      // Extraction and invocations are judged together: the archive line
+      // must target the extracted directory, and both scripts must be
+      // invoked from it — head-checkout copies prove nothing.
+      if (
+        !effective.some(
+          (line) =>
+            line.includes(`git archive "$BASE"`) &&
+            line.includes(`-C "${EXTRACTED_DIR}"`),
+        )
+      ) {
         failures.push(EXTRACTION_MESSAGE);
       }
-      const checkerLines = effective.filter(checkerInvocation);
-      const verifierLines = effective.filter(verifierInvocation);
-      const invocationLines = [...checkerLines, ...verifierLines];
-      if (checkerLines.length === 0 || verifierLines.length === 0) {
-        failures.push(INVOCATIONS_MESSAGE);
+      if (
+        !effective.some(
+          (line) => checkerInvocation(line) && line.includes(EXTRACTED_CHECKER),
+        )
+      ) {
+        failures.push(CHECKER_PATH_MESSAGE);
+      }
+      if (
+        !effective.some(
+          (line) =>
+            verifierInvocation(line) && line.includes(EXTRACTED_VERIFIER),
+        )
+      ) {
+        failures.push(VERIFIER_PATH_MESSAGE);
+      }
+      const invocationLines = effective.filter(gateScriptInvocation);
+      if (invocationLines.some((line) => !bareNodeInvocation(line))) {
+        failures.push(NODE_FIRST_MESSAGE);
       }
       if (invocationLines.some(chainCharacters)) {
         failures.push(STANDALONE_MESSAGE);
@@ -253,7 +298,7 @@ export const inspectWorkflow = (text) => {
       if (invocationLines.some(conditionContext)) {
         failures.push(CONDITION_MESSAGE);
       }
-      if (effective.some((line) => line.includes("set +e"))) {
+      if (effective.some(errexitReset)) {
         failures.push(SET_PLUS_E_MESSAGE);
       }
     }

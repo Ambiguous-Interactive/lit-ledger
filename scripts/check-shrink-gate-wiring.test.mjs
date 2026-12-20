@@ -29,12 +29,14 @@ const scriptPath = join(repoRoot, "scripts", "check-shrink-gate-wiring.mjs");
 
 const MISSING_JOB = `the ${SHRINK_JOB} job is missing from jobs:`;
 const MISSING_NEEDS = `jobs.${GATE_JOB}.needs must include ${SHRINK_JOB}`;
-const GUTTED_STEP = `the ${SHRINK_JOB} gate step must still extract and run the checker from the base revision`;
-const INVOCATIONS_MISSING = `the ${SHRINK_JOB} gate step must invoke the checker and the wiring verifier`;
+const EXTRACTION = `the ${SHRINK_JOB} gate step must extract the gate scripts with "git archive \\"$BASE\\" … tar -x -C \\"$RUNNER_TEMP/shrink-guard-base\\""`;
+const CHECKER_PATH = `the ${SHRINK_JOB} gate step must invoke the checker from the base-extracted copy ($RUNNER_TEMP/shrink-guard-base/scripts/check-openapi-allowlist-shrink-only.mjs)`;
+const VERIFIER_PATH = `the ${SHRINK_JOB} gate step must invoke the wiring verifier from the base-extracted copy ($RUNNER_TEMP/shrink-guard-base/scripts/check-shrink-gate-wiring.mjs)`;
+const NODE_FIRST = `every gate-script invocation in the ${SHRINK_JOB} gate step must be a bare node command (the line must start with "node" and hold no command substitution)`;
 const NOT_STANDALONE = `the ${SHRINK_JOB} gate step's gate-script invocations must be standalone (no ";", "&&", "||" or "|" on an invocation line)`;
 const MUST_END_WITH_VERIFIER = `the ${SHRINK_JOB} gate step must end with the wiring-verifier invocation (nothing executable may follow it)`;
 const CONDITION_CONTEXT = `the ${SHRINK_JOB} gate step must not run gate scripts negated or inside an if/while/until condition`;
-const SET_PLUS_E = `the ${SHRINK_JOB} gate step must not mask gate failures (no "set +e")`;
+const ERREXIT = `the ${SHRINK_JOB} gate step must not disable errexit (no "set +e", "set +E" or "set +o errexit")`;
 const shape = (what) => `unexpected shape in the workflow: ${what}`;
 
 // Fixtures live under the OS temp dir, outside the repo, so an interrupted
@@ -144,6 +146,29 @@ const maskCheckerInvocation = (mask) => (lines) =>
       : line,
   );
 
+// Replaces the extracted checker invocation with a node invocation of a
+// different path (the head checkout's copy).
+const headPathInvocation = (scriptPathLine) => (lines) =>
+  lines.map((line) =>
+    line.startsWith(
+      `          node "$RUNNER_TEMP/shrink-guard-base/scripts/check-openapi-allowlist-shrink-only.mjs"`,
+    )
+      ? scriptPathLine
+      : line,
+  );
+
+// Wraps the extracted checker invocation so the wrapper's status, not the
+// script's, decides the line. The wrapped line keeps the run body's
+// indentation: a column-0 line would truncate the jobs block.
+const wrapCheckerInvocation = (wrap) => (lines) =>
+  lines.map((line) =>
+    line.startsWith(
+      `          node "$RUNNER_TEMP/shrink-guard-base/scripts/check-openapi-allowlist-shrink-only.mjs"`,
+    )
+      ? `          ${wrap(line.trim())}`
+      : line,
+  );
+
 // A trailing command on its own line after the verifier invocation.
 const appendTrailingLine = (command) => (lines) => {
   const verifier = lines.findIndex(
@@ -188,14 +213,32 @@ const requiredStringsOnlyInComments = (lines) => {
   ];
 };
 
-const withSetPlusE = (lines) => {
+// The archive line replaced by an echo of the required string, and the
+// extracted-path invocations gone: nothing extracts or runs from base.
+const fakeExtraction = (lines) => {
+  const step = lines.indexOf(`      - name: ${GATE_STEP_NAME}`);
+  const run = lines.indexOf("        run: |", step);
+  const next = lines.indexOf("      - name: Test allowlist shrink guard");
+  assert.ok(step !== -1 && run !== -1 && next !== -1, "fixture anchors");
+  return [
+    ...lines.slice(0, run),
+    "        run: |",
+    `          echo 'git archive "$BASE"'`,
+    "          true",
+    ...lines.slice(next),
+  ];
+};
+
+const withErrexitReset = (line) => (lines) => {
   const run = lines.indexOf("        run: |");
   return [
     ...lines.slice(0, run + 1),
-    "          set +e",
+    `          ${line}`,
     ...lines.slice(run + 1),
   ];
 };
+
+const withSetPlusE = withErrexitReset("set +e");
 
 // --- Pure helpers -----------------------------------------------------------
 
@@ -238,9 +281,11 @@ test("a workflow that drops the job from CI Success's needs fails naming the inv
   );
 });
 
-test("a gutted gate step fails the base-ownership invariant", () => {
+test("a gutted gate step fails the extraction and path invariants", () => {
   assert.deepEqual(inspectWorkflow(workflowFixture(gutGateStep)).failures, [
-    GUTTED_STEP,
+    EXTRACTION,
+    CHECKER_PATH,
+    VERIFIER_PATH,
   ]);
 });
 
@@ -308,11 +353,86 @@ test("a gate step with executable lines after the verifier fails the last-line r
 test("required strings in comments satisfy nothing", () => {
   assert.deepEqual(
     inspectWorkflow(workflowFixture(requiredStringsOnlyInComments)).failures,
-    [GUTTED_STEP, INVOCATIONS_MISSING, MUST_END_WITH_VERIFIER],
+    [EXTRACTION, CHECKER_PATH, VERIFIER_PATH, MUST_END_WITH_VERIFIER],
   );
 });
 
+test("an invocation that is not a bare node command fails the strictness rule", () => {
+  const extracted = `node "$RUNNER_TEMP/shrink-guard-base/scripts/check-openapi-allowlist-shrink-only.mjs" --repo="$GITHUB_WORKSPACE" --base="$BASE" --head=HEAD`;
+  // Wrappers keep the required strings but report the wrapper's status.
+  for (const wrapped of [
+    `echo "$(${extracted})"`,
+    "echo `" + extracted + "`",
+  ]) {
+    assert.deepEqual(
+      inspectWorkflow(workflowFixture(wrapCheckerInvocation(() => wrapped)))
+        .failures,
+      [NODE_FIRST],
+      wrapped,
+    );
+  }
+  // Even a node-first line hides a substitution: the command node runs is
+  // no longer the script's own text.
+  for (const substituted of [
+    `${extracted} --note="$(whoami)"`,
+    `${extracted} --note=\`date\``,
+  ]) {
+    assert.deepEqual(
+      inspectWorkflow(workflowFixture(wrapCheckerInvocation(() => substituted)))
+        .failures,
+      [NODE_FIRST],
+      substituted,
+    );
+  }
+});
+
+test("an invocation of a head-checkout copy fails the extracted-path rule", () => {
+  // The extraction line is present, so only the path invariant can catch
+  // the head-copy invocation.
+  assert.deepEqual(
+    inspectWorkflow(
+      workflowFixture(
+        headPathInvocation(
+          '          node scripts/check-openapi-allowlist-shrink-only.mjs --repo="$GITHUB_WORKSPACE" --base="$BASE" --head=HEAD',
+        ),
+      ),
+    ).failures,
+    [CHECKER_PATH],
+  );
+  assert.deepEqual(
+    inspectWorkflow(
+      workflowFixture(
+        verifierInvocationAs(
+          '          node scripts/check-shrink-gate-wiring.mjs --repo="$GITHUB_WORKSPACE"',
+        ),
+      ),
+    ).failures,
+    [VERIFIER_PATH],
+  );
+});
+
+test("an echoed extraction string with no extracted-path invocations fails", () => {
+  assert.deepEqual(inspectWorkflow(workflowFixture(fakeExtraction)).failures, [
+    EXTRACTION,
+    CHECKER_PATH,
+    VERIFIER_PATH,
+    MUST_END_WITH_VERIFIER,
+  ]);
+});
+
+test("errexit can be disabled in every spelling", () => {
+  for (const reset of ["set +e", "set +E", "set +o errexit", "SET +o Erre"]) {
+    assert.deepEqual(
+      inspectWorkflow(workflowFixture(withErrexitReset(reset))).failures,
+      [ERREXIT],
+      reset,
+    );
+  }
+});
+
 test("a negated or condition-context invocation fails the condition rule", () => {
+  // A negated invocation is also not a bare node command, so the
+  // strictness rule fires alongside the condition rule.
   assert.deepEqual(
     inspectWorkflow(
       workflowFixture(
@@ -321,7 +441,7 @@ test("a negated or condition-context invocation fails the condition rule", () =>
         ),
       ),
     ).failures,
-    [CONDITION_CONTEXT],
+    [NODE_FIRST, CONDITION_CONTEXT],
   );
   // An if/while line also carries the ";" of its then/do clause, so the
   // standalone rule fires alongside the condition rule.
@@ -333,7 +453,7 @@ test("a negated or condition-context invocation fails the condition rule", () =>
         ),
       ),
     ).failures,
-    [NOT_STANDALONE, CONDITION_CONTEXT],
+    [NODE_FIRST, NOT_STANDALONE, CONDITION_CONTEXT],
   );
   assert.deepEqual(
     inspectWorkflow(
@@ -343,13 +463,13 @@ test("a negated or condition-context invocation fails the condition rule", () =>
         ),
       ),
     ).failures,
-    [NOT_STANDALONE, CONDITION_CONTEXT],
+    [NODE_FIRST, NOT_STANDALONE, CONDITION_CONTEXT],
   );
 });
 
 test("set +e anywhere in the effective run lines fails the masking rule", () => {
   assert.deepEqual(inspectWorkflow(workflowFixture(withSetPlusE)).failures, [
-    SET_PLUS_E,
+    ERREXIT,
   ]);
 });
 
@@ -382,9 +502,9 @@ test("a workflow the scanner cannot recognize fails loudly", () => {
     "    steps:",
     `      - name: ${GATE_STEP_NAME}`,
     "        run: |",
-    '          git archive "$BASE" -- scripts | tar -x -C "$RUNNER_TEMP/x"',
-    '          node "$RUNNER_TEMP/x/check-openapi-allowlist-shrink-only.mjs" --repo="$GITHUB_WORKSPACE"',
-    '          node "$RUNNER_TEMP/x/check-shrink-gate-wiring.mjs" --repo="$GITHUB_WORKSPACE"',
+    '          git archive "$BASE" -- scripts | tar -x -C "$RUNNER_TEMP/shrink-guard-base"',
+    '          node "$RUNNER_TEMP/shrink-guard-base/scripts/check-openapi-allowlist-shrink-only.mjs" --repo="$GITHUB_WORKSPACE"',
+    '          node "$RUNNER_TEMP/shrink-guard-base/scripts/check-shrink-gate-wiring.mjs" --repo="$GITHUB_WORKSPACE"',
   ].join("\n");
   assert.deepEqual(inspectWorkflow(noGateJob).failures, [
     shape(`no ${GATE_JOB}: job`),
@@ -445,10 +565,7 @@ test("main reports the standalone rule next to a passing base-ownership invarian
   const run = await runVerifier([`--workflow=${masked}`]);
   assert.equal(run.code, 1);
   assert.match(run.err, /must be standalone/);
-  assert.doesNotMatch(
-    run.err,
-    /extract and run the checker from the base revision/,
-  );
+  assert.doesNotMatch(run.err, /must extract the gate scripts/);
 });
 
 test("main fails loudly when the workflow cannot be read", async (t) => {
