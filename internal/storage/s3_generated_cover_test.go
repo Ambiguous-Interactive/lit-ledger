@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -140,6 +141,80 @@ func TestS3GeneratedCoverStoreLockSerializesOperations(t *testing.T) {
 	// A release replayed after the lock is gone stays a no-op.
 	if err := reacquire(); err != nil {
 		t.Fatalf("replaying the release error = %v", err)
+	}
+}
+
+// TestS3GeneratedCoverStoreStaleTakeoverAdmitsExactlyOneContender pins the
+// takeover race: two contenders that observe the same stale holder race
+// version-checked overwrites against each other, and the backend admits
+// exactly one of them.
+func TestS3GeneratedCoverStoreStaleTakeoverAdmitsExactlyOneContender(t *testing.T) {
+	config := s3TestConfigFromEnv(t)
+	ensureS3ContractBucket(t, config)
+
+	provider, err := NewS3Provider(withRunPrefix(config))
+	if err != nil {
+		t.Fatalf("NewS3Provider() error = %v", err)
+	}
+	ctx := t.Context()
+	id := uuid.New()
+
+	// The contender TTL leaves the seeded holder stale while keeping a
+	// just-written takeover fresh, so the loser of the race observes a live
+	// holder instead of stealing the winner's hold.
+	stale := NewS3GeneratedCoverStore(provider)
+	stale.lockTTL = 2 * time.Second
+	// The seeded holder never releases: its lock crosses the contenders' TTL
+	// exactly like a process replaced before it could let go.
+	if _, err := stale.TryLockGeneratedEPUBCover(ctx, id); err != nil {
+		t.Fatalf("TryLockGeneratedEPUBCover() error = %v", err)
+	}
+	time.Sleep(2100 * time.Millisecond)
+
+	type contenderResult struct {
+		release func() error
+		busy    bool
+		err     error
+	}
+	results := make(chan contenderResult, 2)
+	for range 2 {
+		go func() {
+			contender := NewS3GeneratedCoverStore(provider)
+			contender.lockTTL = 2 * time.Second
+			takeover, err := contender.TryLockGeneratedEPUBCover(ctx, id)
+			switch {
+			case err == nil:
+				results <- contenderResult{release: takeover}
+			case errors.Is(err, ErrUploadStageBusy):
+				results <- contenderResult{busy: true}
+			default:
+				results <- contenderResult{err: err}
+			}
+		}()
+	}
+	held := 0
+	var winnerRelease func() error
+	for range 2 {
+		result := <-results
+		if result.err != nil {
+			t.Fatalf("a contender failed outside the lock contract: %v", result.err)
+		}
+		if result.release != nil {
+			held++
+			winnerRelease = result.release
+		}
+	}
+	if held != 1 {
+		t.Fatalf("%d contenders held the lock after the takeover race, want exactly one", held)
+	}
+	if err := winnerRelease(); err != nil {
+		t.Fatalf("the winner's release error = %v", err)
+	}
+	// The freed cover admits the contender that lost the race.
+	if loserRelease, err := stale.TryLockGeneratedEPUBCover(ctx, id); err != nil {
+		t.Fatalf("TryLockGeneratedEPUBCover() after the winner released = %v", err)
+	} else if err := loserRelease(); err != nil {
+		t.Fatalf("the late contender's release error = %v", err)
 	}
 }
 

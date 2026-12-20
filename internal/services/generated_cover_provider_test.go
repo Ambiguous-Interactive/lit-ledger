@@ -5,11 +5,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"image/jpeg"
 	"io"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/google/uuid"
@@ -203,18 +203,20 @@ func TestGeneratedCoversFollowTheConfiguredProvider(t *testing.T) {
 		t.Fatalf("the reader's cover differs from the stored art: %d vs %d bytes", len(body), len(derived))
 	}
 
-	// Nothing was written to the host's local paths: the scratch root only
-	// ever holds staging and published-asset shapes.
-	if err := filepath.WalkDir(localRoot, func(path string, d os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
+	// Nothing was written to the host's local paths: the derived cover keys
+	// are flat at the local root, so a root listing plus a direct read probe
+	// covers the whole namespace the local provider could have written.
+	if entries, err := os.ReadDir(localRoot); err == nil {
+		for _, entry := range entries {
+			if bytes.HasPrefix([]byte(entry.Name()), []byte(stubGeneratedCoverKeyPrefix)) {
+				t.Errorf("the local root received a generated cover: %s", entry.Name())
+			}
 		}
-		if d.Name() != "." && filepath.Base(path) != "intake" && bytes.HasPrefix([]byte(d.Name()), []byte(stubGeneratedCoverKeyPrefix)) {
-			t.Errorf("the local root received a generated cover: %s", path)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+	} else {
+		t.Fatalf("listing the local root: %v", err)
+	}
+	if _, _, err := scratch.OpenGeneratedEPUBCover(ctx, assetID); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("the local provider serves a generated cover: %v, want ErrNotFound", err)
 	}
 
 	// Detaching the copy orphans its derived cover: the cleanup worker must

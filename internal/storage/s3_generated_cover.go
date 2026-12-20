@@ -23,6 +23,21 @@ const generatedCoverContentType = "image/jpeg"
 
 const generatedCoverLockContentType = "application/x-lit-ledger-cover-lock"
 
+// generatedCoverReleasedMarker is the body of a lock object no holder owns:
+// the next contender takes the lock over from it through a version-checked
+// write instead of an absent-key create.
+const generatedCoverReleasedMarker = "released"
+
+// generatedCoverLockAttempts bounds the observe-and-take-over round trips one
+// acquisition makes before reporting the lock busy. Live contention resolves
+// on the first two; more means the cover is genuinely contended and the
+// worker's next pass can retry.
+const generatedCoverLockAttempts = 3
+
+// generatedCoverReleaseMax bounds the release's detached context so a
+// shutting-down holder cannot strand the lock on a stalled backend.
+const generatedCoverReleaseMax = 30 * time.Second
+
 // generatedCoverLockTTL bounds how long one holder may keep a cover lock.
 // Every guarded section renders a small image or requeues one row, so a live
 // holder finishes in seconds; an older lock belongs to a process that was
@@ -38,14 +53,18 @@ var errS3ConditionFailed = errors.New("storage: conditional write lost the race"
 // task-local scratch file so callers keep the seekable-file contract the
 // intake was built on, exactly like published assets.
 //
-// The per-cover lock is a conditional create: S3's If-None-Match conditional
-// write makes one PUT the whole acquisition, so servers sharing the bucket
-// serialize on the object itself instead of a host-local lock file.
+// The per-cover lock is a sequence of conditional writes, so servers sharing
+// the bucket serialize on the object itself instead of a host-local lock
+// file: the first claim wins an If-None-Match create, a takeover replaces
+// exactly the observed version through an If-Match write, and a release
+// writes a released marker the same way. The lock never deletes: a released
+// marker persists like the local provider's lock files, one small object per
+// derived cover.
 type S3GeneratedCoverStore struct {
 	*S3Provider
 
 	// lockTTL bounds how long one holder may keep a cover lock before the
-	// next contender breaks it.
+	// next contender takes it over.
 	lockTTL time.Duration
 }
 
@@ -113,14 +132,16 @@ func (s *S3GeneratedCoverStore) RemoveGeneratedEPUBCover(ctx context.Context, id
 }
 
 // TryLockGeneratedEPUBCover serializes writes, reads and cleanup for one
-// derived cover through a conditional create: the first PUT with
-// If-None-Match: * wins, and a contender sees the precondition failure. A
-// lock older than the store's TTL belongs to a replaced process and is
-// broken by the next contender, whose own conditional create still admits
-// exactly one holder. The release re-reads the holder token before it
-// deletes, so a broken-and-replaced lock is never removed by its previous
-// holder; backends that enforce the version condition close the remaining
-// read-then-delete window atomically.
+// derived cover through conditional writes alone. A claim is an
+// If-None-Match create: the first PUT wins, a contender sees the
+// precondition failure and then reads what holds the key. A released marker
+// or a holder older than the store's TTL is taken over by replacing exactly
+// the observed version through an If-Match write, so two contenders racing
+// the same takeover cannot both succeed — the backend admits one and
+// precondition-fails the other. The release re-reads the holder token and
+// overwrites the observed version with the released marker, so a lock taken
+// over by a successor is never released out from under it, and nothing in
+// the lock lifecycle deletes.
 func (s *S3GeneratedCoverStore) TryLockGeneratedEPUBCover(ctx context.Context, id uuid.UUID) (func() error, error) {
 	key := generatedEPUBCoverLockKey(id)
 	// The body is holder-specific: the release compares it to detect a
@@ -128,56 +149,109 @@ func (s *S3GeneratedCoverStore) TryLockGeneratedEPUBCover(ctx context.Context, i
 	// content, so identical bodies would give two holders the same version
 	// marker.
 	token := uuid.NewString()
-	acquire := func() (string, error) {
-		return s.S3Provider.putIfAbsentObject(ctx, key, token, PutOptions{ContentType: generatedCoverLockContentType})
-	}
-	etag, err := acquire()
-	if errors.Is(err, errS3ConditionFailed) {
-		if info, statErr := s.S3Provider.Stat(ctx, key); statErr == nil && time.Since(info.ModifiedAt) > s.lockTTL {
-			_ = s.S3Provider.Delete(ctx, key)
-			etag, err = acquire()
+	for attempt := 0; attempt < generatedCoverLockAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-	}
-	if errors.Is(err, errS3ConditionFailed) {
-		return nil, ErrUploadStageBusy
-	}
-	if err != nil {
+		if _, err := s.S3Provider.putIfAbsentObject(ctx, key, token, PutOptions{ContentType: generatedCoverLockContentType}); err == nil {
+			return s.releaseGeneratedCoverLock(ctx, key, token), nil
+		} else if !errors.Is(err, errS3ConditionFailed) {
+			return nil, err
+		}
+		// The key holds a live holder, a stale holder or a released marker.
+		observed, err := s.S3Provider.getLockView(ctx, key)
+		if errors.Is(err, ErrNotFound) {
+			// The key vanished between the refused claim and this read:
+			// another holder released by taking over. Claim again.
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if observed.body != generatedCoverReleasedMarker && time.Since(observed.lastModified) <= s.lockTTL {
+			return nil, ErrUploadStageBusy
+		}
+		_, err = s.S3Provider.putIfMatchObject(ctx, key, token, observed.etag, PutOptions{ContentType: generatedCoverLockContentType})
+		if err == nil {
+			return s.releaseGeneratedCoverLock(ctx, key, token), nil
+		}
+		if errors.Is(err, ErrNotFound) || errors.Is(err, errS3ConditionFailed) {
+			// The observed version vanished or was replaced while this
+			// contender decided: observe again.
+			continue
+		}
 		return nil, err
 	}
-	return func() error {
-		body, readErr := s.S3Provider.getStringObject(ctx, key)
-		if readErr != nil {
-			if errors.Is(readErr, ErrNotFound) {
-				return nil
-			}
-			return readErr
-		}
-		if body != token {
-			return nil
-		}
-		releaseErr := s.S3Provider.deleteIfMatchObject(ctx, key, etag)
-		if errors.Is(releaseErr, ErrNotFound) || errors.Is(releaseErr, errS3ConditionFailed) {
-			// The lock is already gone, or a contender broke and replaced it
-			// between the token read and the delete: the successor's hold
-			// must survive this release.
-			return nil
-		}
-		return releaseErr
-	}, nil
+	return nil, ErrUploadStageBusy
 }
 
-// getStringObject reads a small object whole. The caller owns no reader.
-func (p *S3Provider) getStringObject(ctx context.Context, key string) (string, error) {
-	rc, err := p.Get(ctx, key)
-	if err != nil {
-		return "", err
+// releaseGeneratedCoverLock hands the lock back by overwriting the observed
+// version with the released marker. The release runs on a context detached
+// from the caller's cancellation, so a shutting-down holder cannot strand
+// the lock; a successor's take-over is detected by the token comparison and
+// left untouched.
+func (s *S3GeneratedCoverStore) releaseGeneratedCoverLock(ctx context.Context, key, token string) func() error {
+	return func() error {
+		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), generatedCoverReleaseMax)
+		defer cancel()
+		observed, err := s.S3Provider.getLockView(releaseCtx, key)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return nil
+			}
+			return err
+		}
+		if observed.body != token {
+			return nil
+		}
+		if _, err := s.S3Provider.putIfMatchObject(releaseCtx, key, generatedCoverReleasedMarker, observed.etag, PutOptions{ContentType: generatedCoverLockContentType}); err != nil {
+			if errors.Is(err, ErrNotFound) || errors.Is(err, errS3ConditionFailed) {
+				// The version this holder acquired vanished or was replaced
+				// between the token read and the write: nothing of ours is
+				// held anymore.
+				return nil
+			}
+			return err
+		}
+		return nil
 	}
-	defer func() { _ = rc.Close() }()
-	body, err := io.ReadAll(rc)
+}
+
+// s3LockView is one consistent read of a lock object: the holder body, the
+// version to replace, and the write time the TTL is judged against.
+type s3LockView struct {
+	body         string
+	etag         string
+	lastModified time.Time
+}
+
+// getLockView reads a lock object whole in one request, so the body, the
+// version and the write time belong to the same stored version.
+func (p *S3Provider) getLockView(ctx context.Context, key string) (s3LockView, error) {
+	scoped, err := p.scopedKey(key)
 	if err != nil {
-		return "", fmt.Errorf("storage: reading %s: %w", key, err)
+		return s3LockView{}, err
 	}
-	return string(body), nil
+	if err := ctx.Err(); err != nil {
+		return s3LockView{}, err
+	}
+	out, err := p.client.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(p.bucket),
+		Key:    aws.String(scoped),
+	})
+	if err != nil {
+		return s3LockView{}, p.translate(key, "reading the cover lock", err)
+	}
+	defer func() { _ = out.Body.Close() }()
+	body, err := io.ReadAll(out.Body)
+	if err != nil {
+		return s3LockView{}, fmt.Errorf("storage: reading the cover lock: %w", err)
+	}
+	return s3LockView{
+		body:         string(body),
+		etag:         aws.ToString(out.ETag),
+		lastModified: aws.ToTime(out.LastModified),
+	}, nil
 }
 
 // putIfAbsentObject writes body to key only while the key holds no object,
@@ -220,33 +294,48 @@ func (p *S3Provider) putIfAbsentObject(ctx context.Context, key, body string, op
 	return aws.ToString(out.ETag), nil
 }
 
-// deleteIfMatchObject removes key only while it still holds the version the
-// caller acquired, reporting [errS3ConditionFailed] when a later holder's
-// version is in place and [ErrNotFound] when no lock remains. Backends
-// without conditional-delete support ignore the condition; callers pair this
-// with the holder-token check for portable correctness.
-func (p *S3Provider) deleteIfMatchObject(ctx context.Context, key, etag string) error {
+// putIfMatchObject overwrites key with body only while the key still holds
+// the version named by ifMatchETag, reporting the new version's ETag,
+// [errS3ConditionFailed] when a later version is in place, and [ErrNotFound]
+// when the key holds nothing.
+func (p *S3Provider) putIfMatchObject(ctx context.Context, key, body, ifMatchETag string, opts PutOptions) (string, error) {
 	scoped, err := p.scopedKey(key)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return "", err
 	}
-	if _, err := p.client.DeleteObject(ctx, &s3.DeleteObjectInput{
-		Bucket:  aws.String(p.bucket),
-		Key:     aws.String(scoped),
-		IfMatch: aws.String(etag),
-	}); err != nil {
+	input := &s3.PutObjectInput{
+		Bucket:        aws.String(p.bucket),
+		Key:           aws.String(scoped),
+		Body:          strings.NewReader(body),
+		ContentType:   nonEmptyString(opts.ContentType),
+		ContentLength: aws.Int64(int64(len(body))),
+		IfMatch:       aws.String(ifMatchETag),
+	}
+	if p.kmsKeyID != "" {
+		input.ServerSideEncryption = types.ServerSideEncryptionAwsKms
+		input.SSEKMSKeyId = aws.String(p.kmsKeyID)
+	} else {
+		input.ServerSideEncryption = types.ServerSideEncryptionAes256
+	}
+	out, err := p.client.PutObject(ctx, input)
+	if err != nil {
 		var respErr *awshttp.ResponseError
-		if errors.As(err, &respErr) && respErr.HTTPStatusCode() == http.StatusPreconditionFailed {
-			return errS3ConditionFailed
+		if errors.As(err, &respErr) {
+			switch respErr.HTTPStatusCode() {
+			case http.StatusPreconditionFailed:
+				return "", errS3ConditionFailed
+			case http.StatusNotFound:
+				return "", ErrNotFound
+			}
 		}
 		var apiErr smithy.APIError
 		if errors.As(err, &apiErr) && apiErr.ErrorCode() == "PreconditionFailed" {
-			return errS3ConditionFailed
+			return "", errS3ConditionFailed
 		}
-		return p.translate(key, "releasing the cover lock", err)
+		return "", p.translate(key, "taking over the cover lock", err)
 	}
-	return nil
+	return aws.ToString(out.ETag), nil
 }
