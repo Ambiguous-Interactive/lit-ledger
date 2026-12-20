@@ -55,13 +55,13 @@ func TestStampedVersionLinkSymbolContract(t *testing.T) {
 		}
 	})
 
-	t.Run("dockerfile declares the version build argument before the build", func(t *testing.T) {
+	t.Run("dockerfile declares the version build argument without a default before the build", func(t *testing.T) {
 		t.Parallel()
 		lines := strings.Split(string(readRepoFile(t, repoRoot, "docker", "Dockerfile")), "\n")
 		argIndex, buildIndex := -1, -1
 		for i, line := range lines {
 			switch {
-			case argIndex < 0 && strings.HasPrefix(strings.TrimSpace(line), "ARG LIT_LEDGER_VERSION="):
+			case argIndex < 0 && strings.HasPrefix(strings.TrimSpace(line), "ARG LIT_LEDGER_VERSION"):
 				argIndex = i
 			case strings.Contains(line, "-ldflags="):
 				buildIndex = i
@@ -69,6 +69,9 @@ func TestStampedVersionLinkSymbolContract(t *testing.T) {
 		}
 		if argIndex < 0 {
 			t.Fatal("docker/Dockerfile declares no ARG LIT_LEDGER_VERSION; the ldflags stamp would expand empty and images would report the module stamp")
+		}
+		if got := strings.TrimSpace(lines[argIndex]); got != "ARG LIT_LEDGER_VERSION" {
+			t.Fatalf("docker/Dockerfile declares %q; the ARG must carry no default so an unstamped build expands it empty and buildVersion falls through to the VCS-stamped module version instead of masking real metadata with a literal", got)
 		}
 		if buildIndex >= 0 && argIndex > buildIndex {
 			t.Fatalf("docker/Dockerfile declares ARG LIT_LEDGER_VERSION at line %d, after the go build at line %d; ARGs are stage-scoped and must precede their use", argIndex+1, buildIndex+1)

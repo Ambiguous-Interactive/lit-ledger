@@ -31,10 +31,12 @@ COPY . .
 COPY --from=frontend-builder /app/web/dist ./web/dist
 
 # LIT_LEDGER_VERSION is the release tag the release workflow passes as a
-# build argument and the backend build links into /api/server-info's version;
-# without it the image would report "dev" because .dockerignore drops .git.
+# build argument and the backend build links into /api/server-info's version.
+# No default: an unset arg expands empty, so -X stamps "" and buildVersion
+# falls through to the VCS-stamped module version ("dev" only when the build
+# carries no VCS info) instead of masking real metadata with a literal "dev".
 # Declared inside this stage: ARGs are stage-scoped.
-ARG LIT_LEDGER_VERSION=dev
+ARG LIT_LEDGER_VERSION
 
 ENV CGO_ENABLED=0
 RUN go build -tags fts5 -ldflags="-s -w -X github.com/Ambiguous-Interactive/lit-ledger/internal/api.stampedVersion=${LIT_LEDGER_VERSION}" -o /app/bin/lit-ledger ./cmd/server
