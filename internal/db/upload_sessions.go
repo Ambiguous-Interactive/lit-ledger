@@ -206,8 +206,13 @@ func (r *UploadSessionRepository) GetPendingValidation(ctx context.Context, key 
 	return scanUploadSession(r.db.Reader().QueryRowContext(ctx, query, key))
 }
 
-// FinishValidation records the private result only while the session remains eligible.
-func (r *UploadSessionRepository) FinishValidation(ctx context.Context, key string, metadata models.UploadEPUBMetadata, validationError models.UploadValidationError) error {
+// FinishValidation records the private result only while the session remains
+// eligible. On a server with no scanner configured, a format-valid upload is
+// marked with the explicit "unscanned" verdict in the same transaction — the
+// scan worker never runs there, so the empty pending status would otherwise
+// stall edition review forever. With a scanner configured the status stays
+// empty and the scan worker owns the verdict.
+func (r *UploadSessionRepository) FinishValidation(ctx context.Context, key string, metadata models.UploadEPUBMetadata, validationError models.UploadValidationError, scannerless bool) error {
 	_, err := r.withTx(ctx, func(tx *sql.Tx) (*models.UploadSession, error) {
 		status, event := models.UploadUploaded, uploadEPUBValidatedEvent
 		switch validationError {
@@ -216,15 +221,17 @@ func (r *UploadSessionRepository) FinishValidation(ctx context.Context, key stri
 		case models.UploadContentMismatch:
 			status, event = models.UploadUploading, "upload.content_mismatch"
 		}
+		unscanned := scannerless && status == models.UploadUploaded && metadata.Title != ""
 		now := models.Now()
 		query := r.db.Dialect().RewritePlaceholders(`
-			UPDATE upload_sessions SET status = ?, epub_title = ?, epub_creator = ?, validation_error = ?, updated_at = ?
+			UPDATE upload_sessions SET status = ?, epub_title = ?, epub_creator = ?, validation_error = ?,
+				scan_status = CASE WHEN ? THEN 'unscanned' ELSE scan_status END, updated_at = ?
 			WHERE storage_key = ? AND ` + uploadNeedsValidation + ` AND NOT ` + uploadCleanupRequired + `
 			RETURNING library_id, uploader_user_id, id`)
 		var libraryID, uploaderID int64
 		var id string
 		//#nosec G701 -- fixed, dialect-rewritten SQL with bound values
-		err := tx.QueryRowContext(ctx, query, status, metadata.Title, metadata.Creator, validationError, now, key).
+		err := tx.QueryRowContext(ctx, query, status, metadata.Title, metadata.Creator, validationError, unscanned, now, key).
 			Scan(&libraryID, &uploaderID, &id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
@@ -236,6 +243,15 @@ func (r *UploadSessionRepository) FinishValidation(ctx context.Context, key stri
 			OccurredAt: now, LibraryID: &libraryID, TargetType: "upload_session", TargetID: id,
 			EventType: event, Outcome: "success", TargetUserID: &uploaderID,
 		})
+		if err != nil {
+			return nil, err
+		}
+		if unscanned {
+			_, err = r.audit.RecordTx(ctx, tx, &models.AuditEvent{
+				OccurredAt: now, LibraryID: &libraryID, TargetType: "upload_session", TargetID: id,
+				EventType: "upload.scan_unscanned", Outcome: "success", TargetUserID: &uploaderID,
+			})
+		}
 		return nil, err
 	})
 	return err

@@ -95,7 +95,7 @@ func TestUploadSessionRepositoryContract(t *testing.T) {
 			}
 		}
 		setRole(models.InvitationRoleReader)
-		if err := repo.FinishValidation(ctx, mainUpload.StorageKey, title, ""); err != nil {
+		if err := repo.FinishValidation(ctx, mainUpload.StorageKey, title, "", false); err != nil {
 			t.Fatalf("finishing after revocation: %v", err)
 		}
 		setRole(models.InvitationRoleContributor)
@@ -103,7 +103,7 @@ func TestUploadSessionRepositoryContract(t *testing.T) {
 		if err != nil || before.EPUBMetadata != nil {
 			t.Fatalf("result committed without a write grant: %+v, %v", before, err)
 		}
-		if err := repo.FinishValidation(ctx, mainUpload.StorageKey, models.UploadEPUBMetadata{}, models.UploadContentMismatch); err != nil {
+		if err := repo.FinishValidation(ctx, mainUpload.StorageKey, models.UploadEPUBMetadata{}, models.UploadContentMismatch, false); err != nil {
 			t.Fatalf("reporting a changed staged file: %v", err)
 		}
 		changed, err := repo.Get(ctx, owner, session.ID)
@@ -114,7 +114,7 @@ func TestUploadSessionRepositoryContract(t *testing.T) {
 		if err != nil || retried.Status != models.UploadUploaded || retried.ValidationError != "" {
 			t.Fatalf("staging a retry kept a stale error: %+v, %v", retried, err)
 		}
-		if err := repo.FinishValidation(ctx, mainUpload.StorageKey, title, ""); err != nil {
+		if err := repo.FinishValidation(ctx, mainUpload.StorageKey, title, "", false); err != nil {
 			t.Fatalf("finishing validation: %v", err)
 		}
 		events, count, err := NewAuditEventRepository(database).List(ctx, AuditEventListFilter{
@@ -150,7 +150,7 @@ func TestUploadSessionRepositoryContract(t *testing.T) {
 		if _, err := repo.MarkUploaded(ctx, probe, sameIDUpload.ID); err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.FinishValidation(ctx, sameIDUpload.StorageKey, title, ""); err != nil {
+		if err := repo.FinishValidation(ctx, sameIDUpload.StorageKey, title, "", false); err != nil {
 			t.Fatal(err)
 		}
 		assertFailedScanAudits := func(uploader UploadOwner, want int) {
@@ -221,7 +221,7 @@ func TestUploadSessionRepositoryContract(t *testing.T) {
 		if _, err := repo.MarkUploaded(ctx, owner, session.ID); err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.FinishValidation(ctx, mainUpload.StorageKey, title, ""); err != nil {
+		if err := repo.FinishValidation(ctx, mainUpload.StorageKey, title, "", false); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := repo.StartScan(ctx, mainUpload.StorageKey, false); err != nil {
@@ -308,7 +308,7 @@ func TestUploadSessionRepositoryContract(t *testing.T) {
 		if _, err := repo.MarkUploaded(ctx, other, toErase.ID); err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.FinishValidation(ctx, toErase.StorageKey, title, ""); err != nil {
+		if err := repo.FinishValidation(ctx, toErase.StorageKey, title, "", false); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := repo.StartScan(ctx, toErase.StorageKey, false); err != nil {
@@ -325,7 +325,7 @@ func TestUploadSessionRepositoryContract(t *testing.T) {
 		if _, err := repo.MarkUploaded(ctx, other, reviewToErase.ID); err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.FinishValidation(ctx, reviewToErase.StorageKey, title, ""); err != nil {
+		if err := repo.FinishValidation(ctx, reviewToErase.StorageKey, title, "", false); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := repo.StartScan(ctx, reviewToErase.StorageKey, false); err != nil {
@@ -424,7 +424,7 @@ func checkUploadPublication(t *testing.T, database *DB, owner UploadOwner, uploa
 	if _, err := repo.MarkUploaded(ctx, owner, upload.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.FinishValidation(ctx, upload.StorageKey, metadata, ""); err != nil {
+	if err := repo.FinishValidation(ctx, upload.StorageKey, metadata, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := repo.StartScan(ctx, upload.StorageKey, false); err != nil {

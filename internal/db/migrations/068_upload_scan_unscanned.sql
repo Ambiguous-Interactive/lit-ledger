@@ -112,8 +112,8 @@ CREATE INDEX idx_storage_assets_pending_cover ON storage_assets (id)
 CREATE INDEX idx_storage_assets_pending_extended_cover ON storage_assets (id)
     WHERE epub_extended_cover_path IS NULL AND epub_cover_path = '' AND published_at IS NOT NULL
         AND edition_id IS NOT NULL AND library_id IS NOT NULL
-        AND provider = 'local' AND format = 'epub' AND scan_status = 'clean';
+        AND provider = 'local' AND format = 'epub' AND scan_status IN ('clean', 'unscanned');
 CREATE INDEX idx_storage_assets_coverless_epub ON storage_assets (id)
     WHERE epub_extended_cover_path = '' AND epub_cover_path = '' AND published_at IS NOT NULL
         AND edition_id IS NOT NULL AND library_id IS NOT NULL
-        AND provider = 'local' AND format = 'epub' AND scan_status = 'clean';
+        AND provider = 'local' AND format = 'epub' AND scan_status IN ('clean', 'unscanned');

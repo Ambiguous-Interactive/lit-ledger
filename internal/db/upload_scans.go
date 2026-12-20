@@ -87,38 +87,6 @@ func (r *UploadSessionRepository) FinishScan(ctx context.Context, key string, ve
 	return err
 }
 
-// MarkUnscanned records the explicit no-scanner verdict after validation
-// succeeded. A server with no scanner configured would otherwise leave the
-// empty pending status forever: the review gate accepts only a terminal
-// verdict, and without clamd no scan worker ever runs. The marker keeps the
-// record honest — these bytes were never scanned — so review and publication
-// can proceed and the published asset carries the same state.
-func (r *UploadSessionRepository) MarkUnscanned(ctx context.Context, key string) error {
-	_, err := r.withTx(ctx, func(tx *sql.Tx) (*models.UploadSession, error) {
-		now := models.Now()
-		query := r.db.Dialect().RewritePlaceholders(`
-			UPDATE upload_sessions SET scan_status = 'unscanned', updated_at = ?
-			WHERE storage_key = ? AND status = 'uploaded' AND scan_status = '' AND epub_title <> ''
-			AND NOT ` + uploadCleanupRequired + ` RETURNING library_id, uploader_user_id, id`)
-		var libraryID, uploaderID int64
-		var id string
-		//#nosec G701 -- fixed, dialect-rewritten SQL with bound values
-		err := tx.QueryRowContext(ctx, query, now, key).Scan(&libraryID, &uploaderID, &id)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
-		}
-		if err != nil {
-			return nil, uploadSessionError(err)
-		}
-		_, err = r.audit.RecordTx(ctx, tx, &models.AuditEvent{
-			OccurredAt: now, LibraryID: &libraryID, TargetType: "upload_session", TargetID: id,
-			EventType: "upload.scan_unscanned", Outcome: models.AuditOutcomeSuccess, TargetUserID: &uploaderID,
-		})
-		return nil, err
-	})
-	return err
-}
-
 // recordedScanFailure keeps scheduled retries of the same validated transfer
 // from flooding the append-only audit log.
 func (r *UploadSessionRepository) recordedScanFailure(ctx context.Context, tx *sql.Tx, libraryID, uploaderID int64, id string) (bool, error) {

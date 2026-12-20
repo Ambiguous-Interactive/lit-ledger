@@ -13,6 +13,7 @@ import type {
   UploadEditionReview,
   UploadSessionPayload,
 } from "@lit-ledger/domain";
+import { uploadScanReadyForReview } from "@lit-ledger/domain";
 import { Upload } from "lucide-react";
 import {
   EPUBEditionReview,
@@ -167,10 +168,12 @@ function uploadStatus(session: UploadSessionPayload) {
   if (session.status === "rejected") return "The upload was rejected.";
   if (session.status === "uploading")
     return "The server is waiting for the file.";
-  if (session.scanStatus === "clean")
+  if (uploadScanReadyForReview(session.scanStatus))
     return session.editionReview
       ? "Edition choice saved privately."
-      : "Malware scan passed. Awaiting edition review.";
+      : session.scanStatus === "unscanned"
+        ? "EPUB verified. Awaiting edition review."
+        : "Malware scan passed. Awaiting edition review.";
   if (session.scanStatus === "scanning") return "Malware scan in progress.";
   if (session.scanStatus === "failed")
     return "The malware scan failed. The server will retry.";
@@ -370,7 +373,7 @@ export function PrivateEPUBUpload({
         setReviewRefresh(undefined);
       } else if (
         result.data.status === "uploaded" &&
-        result.data.scanStatus === "clean"
+        uploadScanReadyForReview(result.data.scanStatus)
       ) {
         setError(
           "Couldn't refresh the editions. Try checking the status again.",
@@ -391,7 +394,7 @@ export function PrivateEPUBUpload({
   }
 
   const statusAllowsReview =
-    session?.status === "uploaded" && session.scanStatus === "clean";
+    session?.status === "uploaded" && uploadScanReadyForReview(session.scanStatus);
   const canReview = !reviewRefresh && !needsOriginalFile && statusAllowsReview;
 
   function publishEdition(choice: UploadEditionReview) {

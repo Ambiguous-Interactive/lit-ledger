@@ -65,7 +65,7 @@ func TestSQLiteRecoveryOfPublishedLocalEPUB(t *testing.T) {
 	}
 	// Supply the scanner's clean verdict in the fixture. Publication and
 	// recovery still use the public handlers and the configured local store.
-	if err := repo.FinishValidation(ctx, staged.StorageKey, models.UploadEPUBMetadata{Title: "Recovered EPUB"}, ""); err != nil {
+	if err := repo.FinishValidation(ctx, staged.StorageKey, models.UploadEPUBMetadata{Title: "Recovered EPUB"}, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := repo.StartScan(ctx, staged.StorageKey, false); err != nil {
