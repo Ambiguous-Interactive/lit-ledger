@@ -265,6 +265,45 @@ test("chaining, heredocs and control structures mismatch", () => {
   );
 });
 
+test("a skipped or tolerated-to-fail gate job fails the unconditional-run invariant", () => {
+  const unconditional = `the ${SHRINK_JOB} job and its steps must run unconditionally (no "if:" or "continue-on-error:")`;
+  const skipped = workflowFixture((lines) => {
+    const at = lines.indexOf(`  ${SHRINK_JOB}:`);
+    lines.splice(at + 1, 0, "    if: false");
+    return lines;
+  });
+  assert.deepEqual(inspectWorkflow(skipped).failures, [unconditional]);
+  const tolerated = workflowFixture((lines) => {
+    const at = lines.indexOf(`      - name: ${GATE_STEP_NAME}`);
+    lines.splice(at + 1, 0, "        continue-on-error: true");
+    return lines;
+  });
+  assert.deepEqual(inspectWorkflow(tolerated).failures, [unconditional]);
+});
+
+test("folded and inline run scalars fail the literal-scalar invariant", () => {
+  const literal = `the ${SHRINK_JOB} gate step's run must be a literal block scalar ("run: |"), not folded or inline`;
+  const folded = workflowFixture((lines) => {
+    const at = lines.indexOf("        run: |");
+    return [
+      ...lines.slice(0, at),
+      "        run: >",
+      ...ARMING_SEQUENCE.map((line) => `          ${line}`),
+      ...lines.slice(at + ARMING_SEQUENCE.length + 1),
+    ];
+  });
+  assert.deepEqual(inspectWorkflow(folded).failures, [literal]);
+  const inline = workflowFixture((lines) => {
+    const at = lines.indexOf("        run: |");
+    return [
+      ...lines.slice(0, at),
+      "        run: node --version",
+      ...lines.slice(at + 1),
+    ];
+  });
+  assert.deepEqual(inspectWorkflow(inline).failures, [literal]);
+});
+
 // --- Shape invariants -------------------------------------------------------
 
 test("a workflow the scanner cannot recognize fails loudly", () => {
