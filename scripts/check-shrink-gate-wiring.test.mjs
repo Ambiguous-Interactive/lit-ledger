@@ -266,7 +266,7 @@ test("chaining, heredocs and control structures mismatch", () => {
 });
 
 test("a skipped or tolerated-to-fail gate job fails the unconditional-run invariant", () => {
-  const unconditional = `the ${SHRINK_JOB} job and its steps must run unconditionally (no "if:" or "continue-on-error:")`;
+  const unconditional = `the ${SHRINK_JOB} job and its steps must run unconditionally (no "if:" or "continue-on-error:", quoted or not)`;
   const skipped = workflowFixture((lines) => {
     const at = lines.indexOf(`  ${SHRINK_JOB}:`);
     lines.splice(at + 1, 0, "    if: false");
@@ -279,6 +279,12 @@ test("a skipped or tolerated-to-fail gate job fails the unconditional-run invari
     return lines;
   });
   assert.deepEqual(inspectWorkflow(tolerated).failures, [unconditional]);
+  const quoted = workflowFixture((lines) => {
+    const at = lines.indexOf(`  ${SHRINK_JOB}:`);
+    lines.splice(at + 1, 0, '    "if": false');
+    return lines;
+  });
+  assert.deepEqual(inspectWorkflow(quoted).failures, [unconditional]);
 });
 
 test("folded and inline run scalars fail the literal-scalar invariant", () => {
