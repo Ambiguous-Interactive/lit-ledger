@@ -15,7 +15,7 @@ import (
 // WithClamAV enables scans through the configured local clamd socket.
 // Configure it before serving requests or starting the workers.
 func (s *UploadService) WithClamAV(socket string) *UploadService {
-	if socket != "" && s.store != nil {
+	if socket != "" && s.staging != nil {
 		s.clamdSocket = socket
 		s.scanWake = make(chan struct{}, 1)
 	}
@@ -69,7 +69,7 @@ func (s *UploadService) scanUpload(ctx context.Context, key string, retry bool) 
 }
 
 func (s *UploadService) scanStagedBytes(ctx context.Context, session *models.UploadSession) (models.UploadScanStatus, error) {
-	file, size, err := s.store.OpenObject(ctx, session.StorageKey)
+	file, size, err := s.staging.OpenObject(ctx, session.StorageKey)
 	if errors.Is(err, storage.ErrNotFound) {
 		return "", uploadSizeMismatch()
 	}

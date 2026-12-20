@@ -34,7 +34,7 @@ var errEPUBReadBounds = errors.New("EPUB read outside allowed bounds")
 // ValidatePending checks one page at a time. The uploaded row is the durable
 // queue entry, so restart or transient errors leave it eligible for another pass.
 func (s *UploadService) ValidatePending(ctx context.Context) error {
-	if s.store == nil {
+	if s.staging == nil {
 		return nil
 	}
 	return processUploadQueue(ctx, s.sessions.ValidationKeys, func(ctx context.Context, key string) error {
@@ -75,7 +75,7 @@ func (s *UploadService) validateUpload(ctx context.Context, key string) (bool, e
 }
 
 func (s *UploadService) inspectUpload(ctx context.Context, session *models.UploadSession) (models.UploadEPUBMetadata, models.UploadValidationError, error) {
-	file, size, err := s.store.OpenObject(ctx, session.StorageKey)
+	file, size, err := s.staging.OpenObject(ctx, session.StorageKey)
 	if errors.Is(err, storage.ErrNotFound) {
 		return models.UploadEPUBMetadata{}, models.UploadContentMismatch, nil
 	}

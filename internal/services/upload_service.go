@@ -34,9 +34,14 @@ type UploadReservation struct {
 }
 
 // UploadService stores and checks private uploads and publishes reviewed EPUBs.
+// Staging stays on the host while the published assets live in the durable
+// library-asset store; generated covers keep their local namespace until the
+// cover paths follow the asset store onto the provider boundary.
 type UploadService struct {
 	sessions       *db.UploadSessionRepository
-	store          *storage.LocalProvider
+	staging        storage.UploadStager
+	assets         storage.LibraryAssetStore
+	covers         *storage.LocalProvider
 	bus            *eventbus.Bus
 	validationWake chan struct{}
 	clamdSocket    string
@@ -45,16 +50,27 @@ type UploadService struct {
 	coverWork      *semaphore.Weighted
 }
 
-// NewUploadService creates the private staging service. A nil store disables it.
-func NewUploadService(sessions *db.UploadSessionRepository, store *storage.LocalProvider, opts ...Option) *UploadService {
+// NewUploadService creates the private intake service over one local provider
+// serving every intake role: ephemeral staging, durable published assets, and
+// generated covers. A nil local disables the intake.
+func NewUploadService(sessions *db.UploadSessionRepository, local *storage.LocalProvider, opts ...Option) *UploadService {
 	// Bound concurrent raster decoding across publication and reader requests.
-	service := &UploadService{sessions: sessions, store: store, coverWork: semaphore.NewWeighted(2)}
-	applyOptions(service, opts)
-	if store != nil {
+	service := &UploadService{sessions: sessions, covers: local, coverWork: semaphore.NewWeighted(2)}
+	if local != nil {
+		service.staging = local
+		service.assets = local
 		service.validationWake = make(chan struct{}, 1)
 		service.coverWake = make(chan struct{}, 1)
 	}
+	applyOptions(service, opts)
 	return service
+}
+
+// intakeReady reports whether the intake workers (validation, scanning,
+// KOReader indexing, cover indexing) have somewhere to run. Every role is
+// wired together today, so any nil role disables the whole intake.
+func (s *UploadService) intakeReady() bool {
+	return s.staging != nil && s.assets != nil && s.covers != nil
 }
 
 func (s *UploadService) setBus(bus *eventbus.Bus) { s.bus = bus }
@@ -145,12 +161,12 @@ func (s *UploadService) Stage(ctx context.Context, principal *AuthPrincipal, lib
 		source: io.LimitedReader{R: body, N: session.SizeBytes + 1},
 		digest: sha256.New(), expected: session.SHA256,
 	}
-	if err := s.store.ClearUploadScratch(ctx, session.StorageKey); err != nil {
+	if err := s.staging.ClearUploadScratch(ctx, session.StorageKey); err != nil {
 		return nil, fmt.Errorf("clearing abandoned transfer scratch: %w", err)
 	}
 	// Put renames its temporary file only after the reader verifies the body.
 	// A failed replay leaves any previous staged object intact.
-	if _, err := s.store.Put(ctx, session.StorageKey, reader, storage.PutOptions{}); err != nil {
+	if _, err := s.staging.Put(ctx, session.StorageKey, reader, storage.PutOptions{}); err != nil {
 		return nil, fmt.Errorf("staging ebook: %w", err)
 	}
 	session, err = s.sessions.MarkUploaded(ctx, owner, id.String())
@@ -194,7 +210,7 @@ func (s *UploadService) Discard(ctx context.Context, principal *AuthPrincipal, l
 	if session.DiscardedAt != nil {
 		return nil
 	}
-	if err := s.store.RemoveUploadStage(ctx, session.StorageKey); err != nil {
+	if err := s.staging.RemoveUploadStage(ctx, session.StorageKey); err != nil {
 		return fmt.Errorf("discarding staged ebook: %w", err)
 	}
 	return s.sessions.MarkDiscarded(ctx, owner, id.String())
@@ -204,10 +220,10 @@ func (s *UploadService) Discard(ctx context.Context, principal *AuthPrincipal, l
 // whose uploader can no longer write to their library. It also scrubs erased
 // uploader attribution. Failed removals remain charged and can be retried.
 func (s *UploadService) Cleanup(ctx context.Context) (_ int64, err error) {
-	if s.store == nil {
+	if s.staging == nil {
 		return 0, s.sessions.ScrubErasedEPUBAttribution(ctx)
 	}
-	defer func() { err = errors.Join(err, s.store.CleanupUploadLocks(ctx)) }()
+	defer func() { err = errors.Join(err, s.staging.CleanupUploadLocks(ctx)) }()
 	stages, stageErr := cleanupUploadObjects(ctx, s.sessions.CleanupKeys, s.cleanupStage)
 	assets, assetErr := cleanupUploadObjects(ctx, s.sessions.CleanupEPUBAssetIDs, s.cleanupEPUBAsset)
 	return stages + assets, errors.Join(stageErr, assetErr, s.sessions.ScrubErasedEPUBAttribution(ctx))
@@ -253,9 +269,9 @@ func (s *UploadService) cleanupStage(ctx context.Context, key string) (bool, err
 		return false, err
 	}
 	if !claimed {
-		return false, s.store.ClearUploadScratch(ctx, key)
+		return false, s.staging.ClearUploadScratch(ctx, key)
 	}
-	if err := s.store.RemoveUploadStage(ctx, key); err != nil {
+	if err := s.staging.RemoveUploadStage(ctx, key); err != nil {
 		return false, err
 	}
 	if err := s.sessions.FinishCleanup(ctx, key); err != nil {
@@ -265,7 +281,7 @@ func (s *UploadService) cleanupStage(ctx context.Context, key string) (bool, err
 }
 
 func (s *UploadService) lockStage(ctx context.Context, key string) (func() error, error) {
-	release, err := s.store.TryLockUploadStage(ctx, key)
+	release, err := s.staging.TryLockUploadStage(ctx, key)
 	if errors.Is(err, storage.ErrUploadStageBusy) {
 		return nil, ErrUploadInProgress
 	}
@@ -276,7 +292,7 @@ func (s *UploadService) owner(principal *AuthPrincipal, libraryID int64) (db.Upl
 	if principal == nil {
 		return db.UploadOwner{}, ErrUnauthenticated
 	}
-	if s.store == nil {
+	if s.staging == nil {
 		return db.UploadOwner{}, ErrUploadUnavailable
 	}
 	return db.UploadOwner{LibraryID: libraryID, UserID: principal.User.ID, SessionID: principal.Session.ID}, nil

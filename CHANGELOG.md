@@ -374,6 +374,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Changed
 
+- The EPUB intake service is named on the storage provider boundary: `UploadService` now holds its ephemeral host-local staging behind the `storage.UploadStager` interface, its durable published EPUBs behind `storage.LibraryAssetStore`, and its generated covers on the local provider, instead of one concrete `*storage.LocalProvider` typed field for all three roles. Behavior is unchanged — the local provider still serves every role — and the intake stays local-only until publication, download and the follow paths move onto the provider boundary.
+
 - The Go module is `github.com/Ambiguous-Interactive/lit-ledger`, and the mobile app's bundle id and Android package are `io.litledger.app`. Importers of the module and builds of the app use the permanent identifiers from now on; the URL scheme stays `litledger`. A contract test fails the build if the retired identifiers reappear in any tracked file outside the changelog.
 
 - The web lint runs oxlint before ESLint, and each rule runs in only one of them. oxlint runs every rule it implements natively, including the type-aware and React Compiler rules. ESLint keeps the lit-ledger and security rules. `npm run lint --workspace web` takes about 13 s instead of 24 s. Suppress an oxlint rule with `// oxlint-disable-next-line <rule>`; the rule names are in `web/.oxlintrc.json`. The avatar now resets a failed image while rendering instead of in an effect, so a new image URL shows without a second render.
