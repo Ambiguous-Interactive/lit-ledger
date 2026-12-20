@@ -444,7 +444,23 @@ test("the CLI passes on the clean branch against the default base", (t) => {
   );
 });
 
-test("the CLI compares the committed head against an explicit base", () => {
+// A shallow or partial checkout may not carry the branch-point commit the
+// explicit-base smoke diffs against, and the guard correctly exits 2 on an
+// unresolvable base.
+const realHistoryHasBranchPoint = () => {
+  const branchPoint = spawnSync(
+    "git",
+    ["rev-parse", "-q", "--verify", "910caa2d^{commit}"],
+    { cwd: repoRoot, encoding: "utf8" },
+  );
+  return branchPoint.status === 0;
+};
+
+test("the CLI compares the committed head against an explicit base", (t) => {
+  if (!realHistoryHasBranchPoint()) {
+    t.skip("shallow or partial checkout: the branch point 910caa2d is absent");
+    return;
+  }
   // The branch base commit, predating this gate: the allowlist never moved,
   // so the committed-tree diff is empty even though the branch added files.
   const result = spawnSync(
