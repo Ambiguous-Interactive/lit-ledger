@@ -21,7 +21,7 @@ const pendingEPUBCover = `epub_extended_cover_path IS NULL AND ` + coverlessPubl
 
 const coverlessPublishedEPUB = `epub_cover_path = '' AND published_at IS NOT NULL
 	AND edition_id IS NOT NULL AND library_id IS NOT NULL
-	AND provider = 'local' AND format = 'epub' AND scan_status IN ('clean', 'unscanned')
+	AND format = 'epub' AND scan_status IN ('clean', 'unscanned')
 	AND library_id = (
 		SELECT b.library_id FROM editions e JOIN books b ON b.id = e.book_id
 		WHERE e.id = storage_assets.edition_id

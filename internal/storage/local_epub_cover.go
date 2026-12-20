@@ -8,10 +8,6 @@ import (
 	"github.com/google/uuid"
 )
 
-func generatedEPUBCoverKey(id uuid.UUID) string {
-	return "library-cover-" + id.String() + ".jpg"
-}
-
 // TryLockGeneratedEPUBCover serializes writes and cleanup for one derived cover.
 func (p *LocalProvider) TryLockGeneratedEPUBCover(ctx context.Context, id uuid.UUID) (func() error, error) {
 	return p.tryLockUploadObject(ctx, generatedEPUBCoverKey(id))
