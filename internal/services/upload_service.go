@@ -42,6 +42,7 @@ type UploadService struct {
 	staging        storage.UploadStager
 	assets         storage.LibraryAssetStore
 	covers         *storage.LocalProvider
+	assetProvider  storage.Kind
 	bus            *eventbus.Bus
 	validationWake chan struct{}
 	clamdSocket    string
@@ -50,15 +51,43 @@ type UploadService struct {
 	coverWork      *semaphore.Weighted
 }
 
-// NewUploadService creates the private intake service over one local provider
-// serving every intake role: ephemeral staging, durable published assets, and
-// generated covers. A nil local disables the intake.
-func NewUploadService(sessions *db.UploadSessionRepository, local *storage.LocalProvider, opts ...Option) *UploadService {
+// UploadStores names the three storage roles the EPUB intake uses. Staging
+// stays host-local on every deployment; the durable roles follow the
+// configured provider.
+type UploadStores struct {
+	// Staging takes reserved uploads as ephemeral host-local scratch while
+	// validation and scanning run. A nil stager disables the intake.
+	Staging storage.UploadStager
+
+	// Assets holds published EPUB copies durably: local media on a single
+	// host, object storage where hosts keep no durable state. A nil store
+	// disables the intake.
+	Assets storage.LibraryAssetStore
+
+	// Covers indexes generated covers in the local namespace until cover
+	// paths follow the asset store onto the provider boundary.
+	Covers *storage.LocalProvider
+
+	// AssetProvider names the durable backend Assets serves, recorded per
+	// copy in the publication ledger. Empty disables the intake.
+	AssetProvider storage.Kind
+}
+
+// NewUploadService creates the private intake over separate storage roles.
+// Every role must be present for the intake to run; any missing role
+// disables it. Use [NewLocalUploadService] when one local provider serves
+// every role.
+func NewUploadService(sessions *db.UploadSessionRepository, stores UploadStores, opts ...Option) *UploadService {
 	// Bound concurrent raster decoding across publication and reader requests.
-	service := &UploadService{sessions: sessions, covers: local, coverWork: semaphore.NewWeighted(2)}
-	if local != nil {
-		service.staging = local
-		service.assets = local
+	service := &UploadService{
+		sessions:      sessions,
+		covers:        stores.Covers,
+		assetProvider: stores.AssetProvider,
+		coverWork:     semaphore.NewWeighted(2),
+	}
+	if stores.Staging != nil && stores.Assets != nil && stores.Covers != nil && stores.AssetProvider != "" {
+		service.staging = stores.Staging
+		service.assets = stores.Assets
 		service.validationWake = make(chan struct{}, 1)
 		service.coverWake = make(chan struct{}, 1)
 	}
@@ -66,11 +95,28 @@ func NewUploadService(sessions *db.UploadSessionRepository, local *storage.Local
 	return service
 }
 
+// NewLocalUploadService creates the intake over one local provider serving
+// every intake role: ephemeral staging, durable published assets, and
+// generated covers. A nil local disables the intake.
+func NewLocalUploadService(sessions *db.UploadSessionRepository, local *storage.LocalProvider, opts ...Option) *UploadService {
+	return NewUploadService(sessions, UploadStores{
+		Staging: local, Assets: local, Covers: local, AssetProvider: storage.KindLocal,
+	}, opts...)
+}
+
+// IntakeReady reports whether the intake workers (validation, scanning,
+// KOReader indexing, cover indexing) have somewhere to run, and whether the
+// server can accept uploads at all. The router reports it as the uploads
+// capability.
+func (s *UploadService) IntakeReady() bool {
+	return s.intakeReady()
+}
+
 // intakeReady reports whether the intake workers (validation, scanning,
 // KOReader indexing, cover indexing) have somewhere to run. Every role is
 // wired together today, so any nil role disables the whole intake.
 func (s *UploadService) intakeReady() bool {
-	return s.staging != nil && s.assets != nil && s.covers != nil
+	return s.staging != nil && s.assets != nil && s.covers != nil && s.assetProvider != ""
 }
 
 func (s *UploadService) setBus(bus *eventbus.Bus) { s.bus = bus }

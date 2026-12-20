@@ -1,8 +1,10 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -13,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
+	"github.com/google/uuid"
 )
 
 // s3TestConfigFromEnv builds the S3 configuration from the test environment.
@@ -253,5 +256,87 @@ func TestS3ProviderRealAWSSmoke(t *testing.T) {
 	}
 	if err := provider.Delete(ctx, name); err != nil {
 		t.Fatalf("Delete() error = %v", err)
+	}
+}
+
+// TestS3LibraryAssetStoreRoundTrip is the storage-level acceptance for EPUB
+// publication on s3 deployments: a copy reserved through
+// PutUnpublishedLibraryAsset comes back byte-identical through
+// OpenLibraryAsset, a guarded retry replaces it wholesale, and removal takes
+// the copy away for every later reader.
+func TestS3LibraryAssetStoreRoundTrip(t *testing.T) {
+	config := s3TestConfigFromEnv(t)
+	ensureS3ContractBucket(t, config)
+
+	provider, err := NewS3Provider(withRunPrefix(config))
+	if err != nil {
+		t.Fatalf("NewS3Provider() error = %v", err)
+	}
+	store := NewS3LibraryAssetStore(provider)
+	ctx := t.Context()
+	key := "library-asset-" + uuid.NewString() + ".epub"
+
+	payload := append([]byte("PK\x03\x04"), make([]byte, 64*1024)...)
+	for i := range payload[4:] {
+		payload[i+4] = byte(i % 251)
+	}
+	if err := store.PutUnpublishedLibraryAsset(ctx, key, bytes.NewReader(payload)); err != nil {
+		t.Fatalf("PutUnpublishedLibraryAsset() error = %v", err)
+	}
+
+	file, size, err := store.OpenLibraryAsset(ctx, key)
+	if err != nil {
+		t.Fatalf("OpenLibraryAsset() error = %v", err)
+	}
+	defer func() { _ = file.Close() }()
+	if size != int64(len(payload)) {
+		t.Fatalf("OpenLibraryAsset() size = %d, want %d", size, len(payload))
+	}
+	got, err := io.ReadAll(file)
+	if err != nil {
+		t.Fatalf("reading the published asset: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("the downloaded asset differs from the published bytes: got %d bytes, want %d identical bytes", len(got), len(payload))
+	}
+	if _, err := file.Seek(4, io.SeekStart); err != nil {
+		t.Fatalf("seeking the scratch handle: %v", err)
+	}
+	window := make([]byte, 8)
+	if _, err := file.ReadAt(window, 100); err != nil {
+		t.Fatalf("ReadAt on the scratch handle: %v", err)
+	}
+	if !bytes.Equal(window, payload[100:108]) {
+		t.Fatal("ReadAt returned bytes from the wrong offset")
+	}
+	_ = file.Close()
+
+	// A guarded retry rewrites the whole copy: the ledger re-publishes the
+	// same reserved key after an interrupted attempt.
+	replacement := append(payload[:4], make([]byte, 32)...)
+	if err := store.PutUnpublishedLibraryAsset(ctx, key, bytes.NewReader(replacement)); err != nil {
+		t.Fatalf("the guarded retry error = %v", err)
+	}
+	retry, retrySize, err := store.OpenLibraryAsset(ctx, key)
+	if err != nil {
+		t.Fatalf("OpenLibraryAsset() after the retry error = %v", err)
+	}
+	retryBytes, err := io.ReadAll(retry)
+	_ = retry.Close()
+	if err != nil {
+		t.Fatalf("reading the retried asset: %v", err)
+	}
+	if retrySize != int64(len(replacement)) || !bytes.Equal(retryBytes, replacement) {
+		t.Fatalf("the retry left a mixed copy: size %d, want %d with identical bytes", retrySize, len(replacement))
+	}
+
+	if err := store.RemoveLibraryAsset(ctx, key); err != nil {
+		t.Fatalf("RemoveLibraryAsset() error = %v", err)
+	}
+	if _, _, err := store.OpenLibraryAsset(ctx, key); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the removed asset opened as %v, want ErrNotFound", err)
+	}
+	if err := store.RemoveLibraryAsset(ctx, key); err != nil {
+		t.Fatalf("a repeated removal error = %v, want idempotent success", err)
 	}
 }

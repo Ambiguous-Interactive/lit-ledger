@@ -137,7 +137,7 @@ func TestLocalReviewedEPUBPublication(t *testing.T) {
 	}
 	const candidateID = "b9f8ac83-ade4-4138-a641-dfe84b89ea9c"
 	owner := db.UploadOwner{LibraryID: library.ID, UserID: uploader.UserID}
-	candidate, err := repo.PrepareEPUBPublication(t.Context(), owner, uploadID, candidateID, nil)
+	candidate, err := repo.PrepareEPUBPublication(t.Context(), owner, uploadID, candidateID, "local", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +300,7 @@ func TestLocalReviewedEPUBPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	cleaner := services.NewUploadService(repo, store)
+	cleaner := services.NewLocalUploadService(repo, store)
 	if _, err := cleaner.Cleanup(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -356,7 +356,7 @@ func TestLocalReviewedEPUBPublication(t *testing.T) {
 	if _, err := database.Writer().ExecContext(t.Context(), "UPDATE users SET status = 'deleted' WHERE id = ?", legacyUploader.UserID); err != nil {
 		t.Fatal(err)
 	}
-	withoutStore := services.NewUploadService(repo, nil)
+	withoutStore := services.NewLocalUploadService(repo, nil)
 	downloadID := uuid.MustParse(candidateID)
 	if file, _, err := withoutStore.OpenPublishedEPUB(t.Context(), nil, downloadID); file != nil || !errors.Is(err, services.ErrUnauthenticated) {
 		t.Fatalf("download without a principal returned a file or wrong error: %v", err)

@@ -36,7 +36,7 @@ func (s *UploadService) PublishEPUB(ctx context.Context, principal *AuthPrincipa
 	}
 	defer func() { _ = release() }()
 
-	prepared, err := s.sessions.PrepareEPUBPublication(ctx, owner, id.String(), uuid.NewString(), expected)
+	prepared, err := s.sessions.PrepareEPUBPublication(ctx, owner, id.String(), uuid.NewString(), string(s.assetProvider), expected)
 	if err != nil {
 		return nil, err
 	}

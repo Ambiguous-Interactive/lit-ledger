@@ -440,10 +440,10 @@ func checkUploadPublication(t *testing.T, database *DB, owner UploadOwner, uploa
 	}
 	const document = "0dc9e426fac6aba8c4606eb84a247311"
 	id := "9e88f68c-9db9-402c-9838-ca50326e52f0"
-	if _, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, id, &existingTarget); !errors.Is(err, ErrEPUBReviewChanged) {
+	if _, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, id, "local", &existingTarget); !errors.Is(err, ErrEPUBReviewChanged) {
 		t.Fatalf("preparing a different confirmation returned %v, want review changed", err)
 	}
-	first, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, id, &distinctTarget)
+	first, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, id, "local", &distinctTarget)
 	if err != nil || first.Asset.ID != id || first.Asset.PublishedAt != nil {
 		t.Fatalf("reserving private publication: %+v, %v", first, err)
 	}
@@ -464,7 +464,7 @@ func checkUploadPublication(t *testing.T, database *DB, owner UploadOwner, uploa
 	if err := memberships.Upsert(ctx, membership); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, id, nil); !errors.Is(err, ErrNotFound) {
+	if _, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, id, "local", nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("preparing after lost write access returned %v, want not found", err)
 	}
 	if _, err := repo.FinishEPUBPublication(ctx, owner, first, document); !errors.Is(err, ErrNotFound) {
@@ -486,7 +486,7 @@ func checkUploadPublication(t *testing.T, database *DB, owner UploadOwner, uploa
 	if _, err := repo.FinishEPUBPublication(ctx, owner, first, document); !errors.Is(err, ErrUploadNotPublishable) {
 		t.Fatalf("publishing a changed target returned %v", err)
 	}
-	retry, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, "946b8f3a-1570-4777-9789-5b9418e70ee8", &existingTarget)
+	retry, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, "946b8f3a-1570-4777-9789-5b9418e70ee8", "local", &existingTarget)
 	if err != nil || retry.Asset.ID != id {
 		t.Fatalf("retry did not reuse the reserved object: %+v, %v", retry, err)
 	}
@@ -508,7 +508,7 @@ func checkUploadPublication(t *testing.T, database *DB, owner UploadOwner, uploa
 	if _, err := repo.FinishEPUBPublication(ctx, owner, retry, document); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("publishing a reclaimed copy returned %v, want not found", err)
 	}
-	retry, err = repo.PrepareEPUBPublication(ctx, owner, upload.ID, id, nil)
+	retry, err = repo.PrepareEPUBPublication(ctx, owner, upload.ID, id, "local", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -522,11 +522,11 @@ func checkUploadPublication(t *testing.T, database *DB, owner UploadOwner, uploa
 		media.LibraryID != owner.LibraryID || media.SizeBytes != upload.SizeBytes || media.CoverPath != retry.CoverPaths.Legacy {
 		t.Fatalf("published media had incorrect download scope or storage metadata: %+v, %v", media, err)
 	}
-	completed, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, "f31baa33-4c14-4225-acbd-720a6ab0062e", nil)
+	completed, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, "f31baa33-4c14-4225-acbd-720a6ab0062e", "local", nil)
 	if err != nil || completed.Asset.ID != id || completed.Upload.Status != models.UploadPublished {
 		t.Fatalf("a completed retry changed the result: %+v, %v", completed, err)
 	}
-	if _, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, id, &existingTarget); !errors.Is(err, ErrEPUBAlreadyPublished) {
+	if _, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, id, "local", &existingTarget); !errors.Is(err, ErrEPUBAlreadyPublished) {
 		t.Fatalf("a confirmation after completion returned %v, want already published", err)
 	}
 	if finished, err := repo.FinishEPUBPublication(ctx, owner, retry, document); err != nil || finished.ID != id || finished.EditionID != existing {
@@ -567,6 +567,46 @@ func checkUploadPublication(t *testing.T, database *DB, owner UploadOwner, uploa
 	if copy, err := repo.GetCleanupEPUBAsset(ctx, id); err != nil || copy.EditionID != 0 || copy.LibraryID != owner.LibraryID {
 		t.Fatalf("removed attachment did not queue an isolated copy for cleanup: %+v, %v", copy, err)
 	}
+}
+
+// TestStorageAssetsAcceptEveryConfiguredProviderKind pins the widened
+// storage_assets provider CHECK: the publication ledger must accept every
+// provider the router can configure, and record exactly what the publisher
+// wrote, so an s3 deployment can name the backend that holds its copies.
+func TestStorageAssetsAcceptEveryConfiguredProviderKind(t *testing.T) {
+	t.Parallel()
+
+	runRepositoryContract(t, "upload_sessions", func(t *testing.T, database *DB) {
+		ctx := t.Context()
+		seed := func(id, provider string) error {
+			query := database.Dialect().RewritePlaceholders(`
+				INSERT INTO storage_assets (id, library_id, source_upload_key, storage_key, provider, format,
+					content_type, size_bytes, sha256, original_filename, scan_status, created_at, published_at)
+				VALUES (?, ?, ?, ?, ?, 'epub', 'application/epub+zip', 1, ?, 'book.epub', 'clean', ?, ?)`)
+			//#nosec G701 -- fixed fixture SQL with bound asset identity values
+			_, err := database.Writer().ExecContext(ctx, query, id, models.DefaultLibraryID,
+				"intake/s3/"+id, "library-asset-"+id+".epub", provider,
+				strings.Repeat("b", 64), models.Now(), models.Now())
+			return err
+		}
+		const s3Asset = "33333333-3333-4333-8333-333333333301"
+		if err := seed(s3Asset, "s3"); err != nil {
+			t.Fatalf("storage_assets refused the configured s3 provider: %v", err)
+		}
+		var provider string
+		read := database.Dialect().RewritePlaceholders(`SELECT provider FROM storage_assets WHERE id = ?`)
+		//#nosec G701 -- dialect-rewritten test statement binds the fixture asset
+		if err := database.Reader().QueryRowContext(ctx, read, s3Asset).Scan(&provider); err != nil || provider != "s3" {
+			t.Fatalf("recorded provider = %q, error=%v, want s3", provider, err)
+		}
+		const unknownAsset = "33333333-3333-4333-8333-333333333302"
+		if err := seed(unknownAsset, "gcs"); err == nil {
+			t.Fatalf("storage_assets accepted the unconfigured provider gcs")
+		}
+		if err := seed("33333333-3333-4333-8333-333333333303", ""); err == nil {
+			t.Fatalf("storage_assets accepted an empty provider")
+		}
+	})
 }
 
 func TestPublicationTargetConflictPreservesUnrelatedDatabaseErrors(t *testing.T) {

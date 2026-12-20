@@ -111,7 +111,9 @@ docker compose -f docker/docker-compose.yml up --build --detach</code></pre>
         <td>
           <code>STORAGE_PROVIDER=s3</code> with
           <code>STORAGE_S3_BUCKET</code> and <code>STORAGE_S3_REGION</code>;
-          credentials come from the AWS SDK default chain.
+          credentials come from the AWS SDK default chain. Published EPUB
+          uploads land in the bucket too; in-flight upload staging stays on
+          the host's scratch disk.
         </td>
       </tr>
       <tr>

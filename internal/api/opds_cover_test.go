@@ -230,7 +230,7 @@ func TestOPDSCoverFollowsPublishedCopyAccess(t *testing.T) {
 	t.Cleanup(func() { _ = generatedStore.Close() })
 	worker := services.NewIdentityCleanupService(db.NewOIDCAuthStateRepository(database), db.NewSessionRepository(database),
 		db.NewInvitationRepository(database), services.IdentityCleanupConfig{Interval: 100 * time.Millisecond}).
-		WithUploadStaging(services.NewUploadService(db.NewUploadSessionRepository(database), generatedStore))
+		WithUploadStaging(services.NewLocalUploadService(db.NewUploadSessionRepository(database), generatedStore))
 	if err := worker.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +300,7 @@ func TestOPDSCoverFollowsPublishedCopyAccess(t *testing.T) {
 			t.Errorf("closing OPDS test storage: %v", err)
 		}
 	})
-	uploads := services.NewUploadService(db.NewUploadSessionRepository(database), store)
+	uploads := services.NewLocalUploadService(db.NewUploadSessionRepository(database), store)
 	assetID := uuid.MustParse(with)
 	file, _, err := uploads.OpenOPDSEPUB(t.Context(), access, assetID)
 	if file != nil {

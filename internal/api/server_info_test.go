@@ -28,7 +28,7 @@ func TestServerInfoIsPublicAndExposesOnlyTheDiscoveryDocument(t *testing.T) {
 	cases := []struct {
 		name               string
 		oidc               bool
-		uploads            bool
+		storage            func(root string) storage.Config
 		wantNativeRedirect bool
 		wantFeatures       []string
 	}{
@@ -37,9 +37,23 @@ func TestServerInfoIsPublicAndExposesOnlyTheDiscoveryDocument(t *testing.T) {
 			wantFeatures: []string{"koreaderSync", "opds"},
 		},
 		{
-			name:               "oidc with a native redirect and local upload storage",
-			oidc:               true,
-			uploads:            true,
+			name: "oidc with a native redirect and local upload storage",
+			oidc: true,
+			storage: func(root string) storage.Config {
+				return storage.Config{Kind: storage.KindLocal, LocalRoot: filepath.Join(root, "media")}
+			},
+			wantNativeRedirect: true,
+			wantFeatures:       []string{"koreaderSync", "opds", "uploads"},
+		},
+		{
+			// An s3 deployment carries the default STORAGE_LOCAL_ROOT
+			// (DATA_DIR/media) as its staging scratch root and the default
+			// presign TTL; the durable copies land in the bucket.
+			name: "oidc with a native redirect and s3 upload storage",
+			oidc: true,
+			storage: func(root string) storage.Config {
+				return storage.Config{Kind: storage.KindS3, LocalRoot: filepath.Join(root, "media"), Bucket: "lit-ledger-server-info", Region: "us-west-2", PresignTTL: storage.DefaultPresignTTL}
+			},
 			wantNativeRedirect: true,
 			wantFeatures:       []string{"koreaderSync", "opds", "uploads"},
 		},
@@ -64,8 +78,8 @@ func TestServerInfoIsPublicAndExposesOnlyTheDiscoveryDocument(t *testing.T) {
 				cfg.OIDCRedirectURL = "http://127.0.0.1/auth/callback"
 				secrets = append(secrets, issuer, testInvitationOIDCClient, cfg.OIDCRedirectURL)
 			}
-			if tc.uploads {
-				cfg.Storage = storage.Config{Kind: storage.KindLocal, LocalRoot: filepath.Join(root, "media")}
+			if tc.storage != nil {
+				cfg.Storage = tc.storage(root)
 			}
 			e, _ := setupTestServerWithoutDefaultAuth(t, cfg)
 

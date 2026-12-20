@@ -69,6 +69,24 @@ var rollingDeployMigrationAllowList = []rollingDeployMigrationAllowEntry{
 		reason:     "Scannerless-unscanned rollout: replaces the scan_status CHECK with a widened one; a widening is not tightening, so old-binary writes keep satisfying the new constraint.",
 	},
 	{
+		pathSuffix: "internal/db/migrations/069_storage_assets_s3_provider.sql",
+		detector:   "drop_table",
+		snippet:    "DROP TABLE storage_assets",
+		reason:     "S3-provider rollout: SQLite cannot widen an inline CHECK, so storage_assets is rebuilt with provider IN ('local','s3') so an s3 deployment records the backend holding its published copies. Old binaries only ever insert 'local', which the widened CHECK still accepts; the swap completes inside the migration transaction.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/069_storage_assets_s3_provider.sql",
+		detector:   "rename_table",
+		snippet:    "ALTER TABLE storage_assets_069_new RENAME TO storage_assets",
+		reason:     "S3-provider rollout: installs the rebuilt storage_assets table with the widened provider CHECK after copying all rows.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/postgres/073_storage_assets_s3_provider.sql",
+		detector:   "drop_constraint",
+		snippet:    "ALTER TABLE storage_assets DROP CONSTRAINT IF EXISTS storage_assets_provider_check",
+		reason:     "S3-provider rollout: replaces the provider CHECK with a widened one so an s3 deployment records the backend holding its published copies; a widening is not tightening, so old-binary writes keep satisfying the new constraint.",
+	},
+	{
 		pathSuffix: "internal/db/migrations/001_initial_schema.sql",
 		detector:   "create_trigger",
 		snippet:    "CREATE TRIGGER books_ai",

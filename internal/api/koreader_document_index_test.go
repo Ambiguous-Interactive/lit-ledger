@@ -144,7 +144,7 @@ func TestKOReaderIndexProtectsLegacyDetachedBytesDuringCleanup(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = provider.Close() })
 	repo := db.NewUploadSessionRepository(database)
-	uploads := services.NewUploadService(repo, provider)
+	uploads := services.NewLocalUploadService(repo, provider)
 	key := "library-asset-" + detached + ".epub"
 	path := filepath.Join(root, key)
 	index := func() error {
