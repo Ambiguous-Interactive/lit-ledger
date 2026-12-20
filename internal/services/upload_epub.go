@@ -67,7 +67,10 @@ func (s *UploadService) validateUpload(ctx context.Context, key string) (bool, e
 	if err != nil {
 		return false, err
 	}
-	err = s.sessions.FinishValidation(ctx, key, metadata, validationError)
+	// Scannerless servers mark a valid upload "unscanned" inside the same
+	// transaction; with a scanner configured the empty status keeps waiting
+	// for the scan worker's verdict.
+	err = s.sessions.FinishValidation(ctx, key, metadata, validationError, s.clamdSocket == "")
 	return err == nil && metadata.Title != "", err
 }
 

@@ -15,7 +15,10 @@ var ErrInvalidUploadReview = errors.New("provide a positive book ID and either a
 // ErrUploadReviewNotReady means an owned upload has yet to pass processing.
 var ErrUploadReviewNotReady = errors.New("upload must pass validation and scanning before edition review")
 
-const uploadReviewReady = `status = 'uploaded' AND scan_status = 'clean' AND epub_title <> ''`
+// Review and publication accept a scan verdict of "clean" or, on servers
+// with no scanner configured, the explicit "unscanned" marker recorded at
+// validation time. An empty or scanning status is never ready.
+const uploadReviewReady = `status = 'uploaded' AND scan_status IN ('clean', 'unscanned') AND epub_title <> ''`
 
 const uploadReviewTargetExists = `EXISTS (
 	SELECT 1 FROM books b WHERE b.id = ? AND b.library_id = ?
@@ -93,5 +96,7 @@ func (r *UploadSessionRepository) existingEditionReview(ctx context.Context, tx 
 }
 
 func uploadReadyForEditionReview(session *models.UploadSession) bool {
-	return session.Status == models.UploadUploaded && session.ScanStatus == models.UploadScanClean && session.EPUBMetadata != nil
+	return session.Status == models.UploadUploaded &&
+		(session.ScanStatus == models.UploadScanClean || session.ScanStatus == models.UploadScanUnscanned) &&
+		session.EPUBMetadata != nil
 }

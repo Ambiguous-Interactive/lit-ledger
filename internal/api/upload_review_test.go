@@ -74,7 +74,7 @@ func TestLocalUploadEditionReviewRecordsPrivateChoice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.FinishValidation(t.Context(), staged.StorageKey, models.UploadEPUBMetadata{Title: "Test Book"}, ""); err != nil {
+	if err := repo.FinishValidation(t.Context(), staged.StorageKey, models.UploadEPUBMetadata{Title: "Test Book"}, "", false); err != nil {
 		t.Fatal(err)
 	}
 	request(http.MethodPut, review, existing, uploader.Token, http.StatusConflict)

@@ -84,7 +84,7 @@ func TestOPDSCoverFollowsPublishedCopyAccess(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.FinishValidation(t.Context(), session.StorageKey, models.UploadEPUBMetadata{Title: title}, ""); err != nil {
+		if err := repo.FinishValidation(t.Context(), session.StorageKey, models.UploadEPUBMetadata{Title: title}, "", false); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := repo.StartScan(t.Context(), session.StorageKey, false); err != nil {

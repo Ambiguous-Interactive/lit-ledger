@@ -106,7 +106,7 @@ func TestLocalReviewedEPUBPublication(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.FinishValidation(t.Context(), staged.StorageKey, models.UploadEPUBMetadata{Title: "Test Book"}, ""); err != nil {
+		if err := repo.FinishValidation(t.Context(), staged.StorageKey, models.UploadEPUBMetadata{Title: "Test Book"}, "", false); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := repo.StartScan(t.Context(), staged.StorageKey, false); err != nil {

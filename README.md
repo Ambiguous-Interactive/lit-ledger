@@ -180,7 +180,7 @@ it stays readable until a successful replacement.
 | ----------------------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------- |
 | `STORAGE_PROVIDER`                  | `local`            | `local` for filesystem storage, `s3` for an S3 bucket. Case-insensitive.                                   |
 | `STORAGE_LOCAL_ROOT`                | `<DATA_DIR>/media` | Directory the `local` provider stores objects under. Created owner-only if missing.                        |
-| `STORAGE_CLAMD_SOCKET`              | —                  | Absolute path to a private ClamAV Unix socket for background scans of local EPUBs.                         |
+| `STORAGE_CLAMD_SOCKET`              | —                  | Absolute path to a private ClamAV Unix socket for background scans of local EPUBs. Unset records published EPUBs as `unscanned` instead of `clean`. |
 | `STORAGE_S3_BUCKET`                 | —                  | Bucket name. Required when `STORAGE_PROVIDER=s3`.                                                          |
 | `STORAGE_S3_REGION`                 | —                  | Bucket region. Required when `STORAGE_PROVIDER=s3`.                                                        |
 | `STORAGE_S3_PREFIX`                 | —                  | Optional key prefix scoping every object to a bucket sub-path. Surrounding slashes are trimmed.            |
@@ -241,7 +241,11 @@ Ledger permission to connect to its private `LocalSocket`. Set
 accept the 50 MiB staging maximum. Publish the socket only to trusted
 processes. [ClamAV daemon configuration](https://github.com/Cisco-Talos/clamav/blob/main/etc/clamd.conf.sample)
 
-The private upload status shows `scanning`, `clean`, `failed`, or `infected`.
+The private upload status shows `scanning`, `clean`, `unscanned`, `failed`, or
+`infected`. `unscanned` is the honest verdict of a server running without
+`STORAGE_CLAMD_SOCKET`: validated bytes are reviewable and publishable, the
+published asset stays marked `unscanned`, and no book is ever recorded as
+`clean` without a scanner verdict.
 On a local-storage server, open a book and select **Upload EPUB** to stage
 a file privately in that book's library. Use HTTPS or localhost so the
 browser can calculate the file's SHA-256 checksum. If the transfer stops,

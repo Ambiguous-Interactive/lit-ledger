@@ -107,6 +107,16 @@ export const UPLOAD_STATES = [
 ] as const;
 export type UploadState = (typeof UPLOAD_STATES)[number];
 
+// The scan statuses that let a staged EPUB proceed to edition review:
+// "clean" from a configured malware scanner, "unscanned" from a server
+// running without one. "scanning" and a missing verdict keep waiting.
+export const UPLOAD_SCANS_READY_FOR_REVIEW = ["clean", "unscanned"] as const;
+export type UploadScanReadyForReview = (typeof UPLOAD_SCANS_READY_FOR_REVIEW)[number];
+export const uploadScanReadyForReview = (
+  scanStatus: string | undefined,
+): scanStatus is UploadScanReadyForReview =>
+  (UPLOAD_SCANS_READY_FOR_REVIEW as readonly string[]).includes(scanStatus ?? "");
+
 export const READING_STATUSES = [
   "want_to_read",
   "reading",
@@ -585,7 +595,7 @@ export interface UploadSessionPayload {
   status: "uploading" | "uploaded" | "rejected" | "published";
   epubMetadata?: UploadEPUBMetadata;
   validationError?: "invalid_epub" | "content_mismatch";
-  scanStatus?: "scanning" | "clean" | "infected" | "failed";
+  scanStatus?: "scanning" | "clean" | "unscanned" | "infected" | "failed";
   editionReview?: UploadEditionReview;
   publishedAt?: string;
   createdAt: string;
