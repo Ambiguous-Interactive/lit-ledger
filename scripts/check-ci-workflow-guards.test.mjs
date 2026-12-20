@@ -38,9 +38,10 @@ import {
   LIVE_REQUIRED_CHECK_JOB_ID,
   OPENAPI_ALLOWLIST_BASE_SHA_ENV,
   OPENAPI_ALLOWLIST_CHECKOUT_WITH,
+  OPENAPI_ALLOWLIST_GATE_STEP,
   OPENAPI_ALLOWLIST_JOB_ID,
   OPENAPI_ALLOWLIST_STEP_NAMES,
-  OPENAPI_ALLOWLIST_STEPS,
+  OPENAPI_ALLOWLIST_TEST_STEP,
   PLAN_DOC_CONSISTENCY_JOB_ID,
   PLATFORM_SCOPE_JOB_ID,
   PLATFORM_SCOPE_MATRIX,
@@ -257,13 +258,13 @@ const baseWorkflow = () => ({
           with: { "node-version": "26", "package-manager-cache": false },
         },
         {
-          name: "Test allowlist shrink guard",
-          run: "node --test scripts/check-openapi-allowlist-shrink-only.test.mjs",
+          name: OPENAPI_ALLOWLIST_GATE_STEP.name,
+          env: { BASE_SHA: OPENAPI_ALLOWLIST_BASE_SHA_ENV },
+          run: OPENAPI_ALLOWLIST_GATE_STEP.run,
         },
         {
-          name: "Refuse added undocumented-route allowlist lines",
-          env: { BASE_SHA: OPENAPI_ALLOWLIST_BASE_SHA_ENV },
-          run: 'node scripts/check-openapi-allowlist-shrink-only.mjs --base="${BASE_SHA:-HEAD^}"',
+          name: OPENAPI_ALLOWLIST_TEST_STEP.name,
+          run: OPENAPI_ALLOWLIST_TEST_STEP.line,
         },
       ],
     },
@@ -2011,7 +2012,8 @@ test("openapi allowlist job must run the shrink-only gate against the event base
   };
   const checkoutMessage = `jobs.${OPENAPI_ALLOWLIST_JOB_ID} Checkout step must use actions/checkout@v<major>[.<minor>[.<patch>]] with exactly ${JSON.stringify(OPENAPI_ALLOWLIST_CHECKOUT_WITH)} and set no env, shell, working-directory, if or continue-on-error`;
   const baseEnvMessage = `jobs.${OPENAPI_ALLOWLIST_JOB_ID} allowlist shrink gate step env must be exactly ${JSON.stringify({ BASE_SHA: OPENAPI_ALLOWLIST_BASE_SHA_ENV })}; the event base is selected in step env, never a job-level if`;
-  const [testStep, gateStepSpec] = OPENAPI_ALLOWLIST_STEPS;
+  const gateRunMessage = `jobs.${OPENAPI_ALLOWLIST_JOB_ID} allowlist shrink gate step must run exactly the pinned base-owned gate script`;
+  const testStep = OPENAPI_ALLOWLIST_TEST_STEP;
   const cases = [
     {
       name: "missing job",
@@ -2070,7 +2072,22 @@ test("openapi allowlist job must run the shrink-only gate against the event base
       ],
     },
     ...OPENAPI_ALLOWLIST_STEP_NAMES.map((name) => {
-      const spec = OPENAPI_ALLOWLIST_STEPS.find((step) => step.name === name);
+      // A missing run step reports through its pin; the gate step reports as
+      // a missing step because its run block is pinned whole.
+      const want =
+        name === OPENAPI_ALLOWLIST_GATE_STEP.name
+          ? [
+              `jobs.${OPENAPI_ALLOWLIST_JOB_ID} steps must be exactly: ${OPENAPI_ALLOWLIST_STEP_NAMES.join(", ")}`,
+              `jobs.${OPENAPI_ALLOWLIST_JOB_ID} must include step '${name}'`,
+            ]
+          : [
+              `jobs.${OPENAPI_ALLOWLIST_JOB_ID} steps must be exactly: ${OPENAPI_ALLOWLIST_STEP_NAMES.join(", ")}`,
+              ...(name === OPENAPI_ALLOWLIST_TEST_STEP.name
+                ? [
+                    `jobs.${OPENAPI_ALLOWLIST_JOB_ID} must run ${OPENAPI_ALLOWLIST_TEST_STEP.line}`,
+                  ]
+                : []),
+            ];
       return {
         name: `missing ${name}`,
         mutate: (workflow) => {
@@ -2078,12 +2095,7 @@ test("openapi allowlist job must run the shrink-only gate against the event base
             workflow,
           ).filter((step) => step.name !== name);
         },
-        want: [
-          `jobs.${OPENAPI_ALLOWLIST_JOB_ID} steps must be exactly: ${OPENAPI_ALLOWLIST_STEP_NAMES.join(", ")}`,
-          ...(spec
-            ? [`jobs.${OPENAPI_ALLOWLIST_JOB_ID} must run ${spec.line}`]
-            : []),
-        ],
+        want,
       };
     }),
     {
@@ -2118,7 +2130,7 @@ test("openapi allowlist job must run the shrink-only gate against the event base
     {
       name: "test step sets env",
       mutate: (workflow) => {
-        steps(workflow)[2].env = { GITHUB_ENV: "/dev/null" };
+        steps(workflow)[3].env = { GITHUB_ENV: "/dev/null" };
       },
       want: [
         `jobs.${OPENAPI_ALLOWLIST_JOB_ID} allowlist shrink guard tests step must not set env`,
@@ -2127,9 +2139,22 @@ test("openapi allowlist job must run the shrink-only gate against the event base
     {
       name: "test step made advisory",
       mutate: (workflow) => {
-        steps(workflow)[2].run = `${testStep.line} || true`;
+        steps(workflow)[3].run = `${testStep.line} || true`;
       },
       want: [`jobs.${OPENAPI_ALLOWLIST_JOB_ID} must run ${testStep.line}`],
+    },
+    {
+      name: "tests ahead of the gate",
+      mutate: (workflow) => {
+        const jobSteps = steps(workflow);
+        jobSteps.splice(2, 2, jobSteps[3], jobSteps[2]);
+      },
+      // The pinned step names encode the order, so the swap trips that pin
+      // as well as the dedicated ordering rule.
+      want: [
+        `jobs.${OPENAPI_ALLOWLIST_JOB_ID} steps must be exactly: ${OPENAPI_ALLOWLIST_STEP_NAMES.join(", ")}`,
+        `jobs.${OPENAPI_ALLOWLIST_JOB_ID} must run the allowlist shrink gate before its tests`,
+      ],
     },
     {
       name: "gate step loses the base env",
@@ -2160,9 +2185,26 @@ test("openapi allowlist job must run the shrink-only gate against the event base
     {
       name: "gate step made advisory",
       mutate: (workflow) => {
-        gateStep(workflow).run = `${gateStepSpec.line} || true`;
+        gateStep(workflow).run = `${OPENAPI_ALLOWLIST_GATE_STEP.run}\ntrue`;
       },
-      want: [`jobs.${OPENAPI_ALLOWLIST_JOB_ID} must run ${gateStepSpec.line}`],
+      want: [gateRunMessage],
+    },
+    {
+      name: "gate step runs the head checkout's copy only",
+      mutate: (workflow) => {
+        gateStep(workflow).run =
+          'node scripts/check-openapi-allowlist-shrink-only.mjs --repo="$GITHUB_WORKSPACE" --base="$BASE" --head=HEAD';
+      },
+      want: [gateRunMessage],
+    },
+    {
+      name: "gate step diffs the working tree instead of the committed head",
+      mutate: (workflow) => {
+        gateStep(workflow).run = OPENAPI_ALLOWLIST_GATE_STEP.run
+          .split(" --head=HEAD")
+          .join("");
+      },
+      want: [gateRunMessage],
     },
     {
       name: "gate step sets shell",
@@ -2248,6 +2290,14 @@ test("ci.yml wires the openapi allowlist gate into CI Success", () => {
   assert.ok(
     workflow.jobs[GATE_JOB_ID].needs.includes(OPENAPI_ALLOWLIST_JOB_ID),
     "ci-success needs must include the openapi allowlist gate",
+  );
+  const stepNames = workflow.jobs[OPENAPI_ALLOWLIST_JOB_ID].steps.map(
+    (step) => step.name,
+  );
+  assert.ok(
+    stepNames.indexOf(OPENAPI_ALLOWLIST_GATE_STEP.name) <
+      stepNames.indexOf(OPENAPI_ALLOWLIST_TEST_STEP.name),
+    "the gate must run before the PR-controlled test step",
   );
   assert.deepEqual(checkCiWorkflowGuards(workflow), []);
 });
