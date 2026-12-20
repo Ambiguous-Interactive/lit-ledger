@@ -2072,21 +2072,18 @@ test("openapi allowlist job must run the shrink-only gate against the event base
       ],
     },
     ...OPENAPI_ALLOWLIST_STEP_NAMES.map((name) => {
-      // A missing run step reports through its pin; the gate step reports as
-      // a missing step because its run block is pinned whole.
+      // A missing run step reports as a missing step: both run blocks are
+      // pinned whole; Checkout and Setup Node.js only report through the
+      // step-name pin.
       const want =
-        name === OPENAPI_ALLOWLIST_GATE_STEP.name
+        name === OPENAPI_ALLOWLIST_GATE_STEP.name ||
+        name === OPENAPI_ALLOWLIST_TEST_STEP.name
           ? [
               `jobs.${OPENAPI_ALLOWLIST_JOB_ID} steps must be exactly: ${OPENAPI_ALLOWLIST_STEP_NAMES.join(", ")}`,
               `jobs.${OPENAPI_ALLOWLIST_JOB_ID} must include step '${name}'`,
             ]
           : [
               `jobs.${OPENAPI_ALLOWLIST_JOB_ID} steps must be exactly: ${OPENAPI_ALLOWLIST_STEP_NAMES.join(", ")}`,
-              ...(name === OPENAPI_ALLOWLIST_TEST_STEP.name
-                ? [
-                    `jobs.${OPENAPI_ALLOWLIST_JOB_ID} must run ${OPENAPI_ALLOWLIST_TEST_STEP.line}`,
-                  ]
-                : []),
             ];
       return {
         name: `missing ${name}`,
@@ -2141,7 +2138,27 @@ test("openapi allowlist job must run the shrink-only gate against the event base
       mutate: (workflow) => {
         steps(workflow)[3].run = `${testStep.line} || true`;
       },
-      want: [`jobs.${OPENAPI_ALLOWLIST_JOB_ID} must run ${testStep.line}`],
+      want: [
+        `jobs.${OPENAPI_ALLOWLIST_JOB_ID} allowlist shrink guard tests step must run exactly ${testStep.line}`,
+      ],
+    },
+    {
+      name: "test step skipped with if",
+      mutate: (workflow) => {
+        steps(workflow)[3].if = "${{ false }}";
+      },
+      want: [
+        `jobs.${OPENAPI_ALLOWLIST_JOB_ID} allowlist shrink guard tests step must not set if`,
+      ],
+    },
+    {
+      name: "test step continue-on-error",
+      mutate: (workflow) => {
+        steps(workflow)[3]["continue-on-error"] = true;
+      },
+      want: [
+        `jobs.${OPENAPI_ALLOWLIST_JOB_ID} allowlist shrink guard tests step must not set continue-on-error`,
+      ],
     },
     {
       name: "tests ahead of the gate",

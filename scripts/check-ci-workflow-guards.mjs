@@ -1061,15 +1061,48 @@ const validateOpenapiAllowlistShrinkOnlyJob = (workflow, jobs, errors) => {
       `jobs.${jobId} Setup Node.js step must use actions/setup-node@${RELEASE_TAG_HINT} with exactly ${JSON.stringify(GATE_NODE_SETUP_WITH)} and ${OVERRIDES_TEXT}`,
     );
   }
-  // The test step is pinned to its exact command; the gate step's run block
-  // is pinned whole below.
-  const testStepIndex = requireStrictRunStep(job, errors, {
-    jobId,
-    name: OPENAPI_ALLOWLIST_TEST_STEP.name,
-    line: OPENAPI_ALLOWLIST_TEST_STEP.line,
-    label: "allowlist shrink guard tests",
-    message: `jobs.${jobId} must run ${OPENAPI_ALLOWLIST_TEST_STEP.line}`,
-  });
+  // The test step is PR-controlled too, so it is pinned whole like the gate
+  // step: exact command, no skip, no tolerated failure. The gate step's run
+  // block is pinned further down.
+  const testStepIndex = findStepIndex(
+    job,
+    (step) => stepName(step) === OPENAPI_ALLOWLIST_TEST_STEP.name,
+  );
+  if (testStepIndex === -1) {
+    record(
+      errors,
+      `jobs.${jobId} must include step '${OPENAPI_ALLOWLIST_TEST_STEP.name}'`,
+    );
+  }
+  const testStep = asArray(job.steps)[testStepIndex];
+  if (testStep) {
+    if (hasOwn(testStep, "continue-on-error")) {
+      record(
+        errors,
+        `jobs.${jobId} allowlist shrink guard tests step must not set continue-on-error`,
+      );
+    }
+    if (hasOwn(testStep, "if")) {
+      record(
+        errors,
+        `jobs.${jobId} allowlist shrink guard tests step must not set if`,
+      );
+    }
+    if (stepRun(testStep) !== OPENAPI_ALLOWLIST_TEST_STEP.line) {
+      record(
+        errors,
+        `jobs.${jobId} allowlist shrink guard tests step must run exactly ${OPENAPI_ALLOWLIST_TEST_STEP.line}`,
+      );
+    }
+    for (const key of ["shell", "env", "working-directory"]) {
+      if (hasOwn(testStep, key)) {
+        record(
+          errors,
+          `jobs.${jobId} allowlist shrink guard tests step must not set ${key}`,
+        );
+      }
+    }
+  }
   // The verdict must be computed before the PR-controlled test step runs: a
   // test script scheduled first could rewrite the tree or the checker.
   const gateStepIndex = findStepIndex(
@@ -1091,15 +1124,6 @@ const validateOpenapiAllowlistShrinkOnlyJob = (workflow, jobs, errors) => {
       errors,
       `jobs.${jobId} must run the allowlist shrink gate before its tests`,
     );
-  }
-  const testStep = asArray(job.steps)[testStepIndex];
-  for (const key of ["shell", "env", "working-directory"]) {
-    if (hasOwn(testStep, key)) {
-      record(
-        errors,
-        `jobs.${jobId} allowlist shrink guard tests step must not set ${key}`,
-      );
-    }
   }
   const gateStep = asArray(job.steps)[gateStepIndex];
   if (gateStep) {
