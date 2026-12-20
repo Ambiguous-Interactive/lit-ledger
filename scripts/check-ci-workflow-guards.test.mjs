@@ -2224,6 +2224,25 @@ test("openapi allowlist job must run the shrink-only gate against the event base
       want: [gateRunMessage],
     },
     {
+      name: "gate run block without the wiring-verifier invocation",
+      mutate: (workflow) => {
+        gateStep(workflow).run = OPENAPI_ALLOWLIST_GATE_STEP.run
+          .split("\n")
+          .slice(0, 8)
+          .join("\n");
+      },
+      want: [gateRunMessage],
+    },
+    {
+      name: "wiring verifier absent from the run block's fallback",
+      mutate: (workflow) => {
+        const lines = OPENAPI_ALLOWLIST_GATE_STEP.run.split("\n");
+        lines.splice(12, 1);
+        gateStep(workflow).run = lines.join("\n");
+      },
+      want: [gateRunMessage],
+    },
+    {
       name: "gate step sets shell",
       mutate: (workflow) => {
         gateStep(workflow).shell = "bash";

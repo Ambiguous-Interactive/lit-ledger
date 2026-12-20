@@ -144,12 +144,14 @@ export const SECRET_SCAN_CHECKOUT_WITH = {
 };
 export const OPENAPI_ALLOWLIST_JOB_ID = "openapi-allowlist-shrink-only";
 // The gate step runs BEFORE the PR-controlled test step, compares committed
-// trees, and executes a copy of the checker extracted out of the BASE
-// revision: neither a working-tree rewrite nor an edit to the head
-// checkout's checker can weaken the verdict. The PR that introduces the
-// gate has no checker at its base and falls back to the head checkout's
-// copy; the copy only imports ./lib and node builtins, so the extraction
-// runs standalone, pointed back at this repository with --repo.
+// trees, and executes copies of two scripts extracted out of the BASE
+// revision: the shrink-only checker and the wiring verifier (so the PR
+// cannot unwire the gate from ci.yml or the head-owned guard). Neither a
+// working-tree rewrite nor an edit to the head checkout's scripts can
+// weaken the verdict. A script absent at the base — the PR introducing it —
+// falls back to the head checkout's copy; both copies only import ./lib and
+// node builtins, so the extractions run standalone, pointed back at this
+// repository with --repo.
 export const OPENAPI_ALLOWLIST_STEP_NAMES = [
   "Checkout",
   "Setup Node.js",
@@ -166,6 +168,12 @@ export const OPENAPI_ALLOWLIST_GATE_STEP = {
     '  node "$RUNNER_TEMP/shrink-guard-base/scripts/check-openapi-allowlist-shrink-only.mjs" --repo="$GITHUB_WORKSPACE" --base="$BASE" --head=HEAD',
     "else",
     '  node scripts/check-openapi-allowlist-shrink-only.mjs --repo="$GITHUB_WORKSPACE" --base="$BASE" --head=HEAD',
+    "fi",
+    'if git show "$BASE":scripts/check-shrink-gate-wiring.mjs >/dev/null 2>&1; then',
+    '  git archive "$BASE" -- scripts/check-shrink-gate-wiring.mjs scripts/lib | tar -x -C "$RUNNER_TEMP/shrink-guard-base"',
+    '  node "$RUNNER_TEMP/shrink-guard-base/scripts/check-shrink-gate-wiring.mjs" --repo="$GITHUB_WORKSPACE"',
+    "else",
+    '  node scripts/check-shrink-gate-wiring.mjs --repo="$GITHUB_WORKSPACE"',
     "fi",
   ].join("\n"),
 };
