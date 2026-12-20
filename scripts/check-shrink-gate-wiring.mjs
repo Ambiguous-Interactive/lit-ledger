@@ -93,10 +93,12 @@ const blockOf = (lines, headerIndex) =>
 
 // The block-list items under a `key:` header ("      - lint-workflows"
 // under ci-success's "    needs:"), or undefined when the block holds
-// anything but list items.
+// anything but list items. Blank lines never end a block and never unread
+// the list: a ci.yml trailing newline must not blank out the last item.
 const blockListItems = (lines, headerIndex) => {
   const items = [];
   for (const line of blockOf(lines, headerIndex)) {
+    if (line.trim() === "") continue;
     const item = /^-\s+(.+)$/.exec(line.trim());
     if (!item) return undefined;
     items.push(item[1].trim());
@@ -108,102 +110,36 @@ const blockListItems = (lines, headerIndex) => {
 // or the inline value.
 const runHeaderMatches = (line) => /^run:\s*\S/.test(line.trim());
 
-// The gate's scripts must be invoked by node on their own effective lines.
-// The invocation boundary accepts any non-word character before "node" —
-// "$(node …)", "`node …`" and "x=node …" are all invocations a wrapper can
-// hide behind — while a bare script-name mention (a git show probe, an
-// archive argument) is not an invocation.
-const CHECKER_INVOCATION =
-  /(?:^|[^\w])node\s+\S*check-openapi-allowlist-shrink-only\.mjs\b/;
-const VERIFIER_INVOCATION =
-  /(?:^|[^\w])node\s+\S*check-shrink-gate-wiring\.mjs\b/;
-const checkerInvocation = (line) => CHECKER_INVOCATION.test(line);
-const verifierInvocation = (line) => VERIFIER_INVOCATION.test(line);
-const gateScriptInvocation = (line) =>
-  checkerInvocation(line) || verifierInvocation(line);
-
-// The fail-closed arming run block extracts both scripts from the base
-// revision into one directory and invokes ONLY those extracted copies —
-// there is no head-copy fallback — so a head-checkout invocation cannot
-// dodge a base-owned verdict.
+// The fail-closed arming run block, allowlisted line by line: clear the
+// extracted directory, extract both scripts from the base revision into it,
+// then invoke only those base-extracted copies, verifier last. The exact
+// sequence is the base-owned contract for the arming block — evolving the
+// block requires updating this verifier in the same reviewed change — and
+// the archive has no fallback, so a base-missing script fails the step.
 const EXTRACTED_DIR = "$RUNNER_TEMP/shrink-guard-base";
-const EXTRACTED_CHECKER = `${EXTRACTED_DIR}/scripts/check-openapi-allowlist-shrink-only.mjs`;
-const EXTRACTED_VERIFIER = `${EXTRACTED_DIR}/scripts/check-shrink-gate-wiring.mjs`;
-const EXTRACTION_MESSAGE = `the ${SHRINK_JOB} gate step must extract the gate scripts with "git archive \\"$BASE\\" … tar -x -C \\"${EXTRACTED_DIR}\\""`;
-const CHECKER_PATH_MESSAGE = `the ${SHRINK_JOB} gate step must invoke the checker from the base-extracted copy (${EXTRACTED_CHECKER})`;
-const VERIFIER_PATH_MESSAGE = `the ${SHRINK_JOB} gate step must invoke the wiring verifier from the base-extracted copy (${EXTRACTED_VERIFIER})`;
+export const ARMING_SEQUENCE = [
+  'BASE="${BASE_SHA:-HEAD^}"',
+  `rm -rf "${EXTRACTED_DIR}"`,
+  `mkdir -p "${EXTRACTED_DIR}"`,
+  `git archive "$BASE" -- scripts/check-openapi-allowlist-shrink-only.mjs scripts/check-shrink-gate-wiring.mjs scripts/lib | tar -x -C "${EXTRACTED_DIR}"`,
+  `node "${EXTRACTED_DIR}/scripts/check-openapi-allowlist-shrink-only.mjs" --repo="$GITHUB_WORKSPACE" --base="$BASE" --head=HEAD`,
+  `node "${EXTRACTED_DIR}/scripts/check-shrink-gate-wiring.mjs" --repo="$GITHUB_WORKSPACE"`,
+];
 
-// An invocation wrapped in echo, a substitution, time, env or an assignment
-// reports the wrapper's status, not the script's: the line must be a bare
-// node command, first word on the line, with no command substitution
-// anywhere on it.
-const NODE_FIRST_MESSAGE = `every gate-script invocation in the ${SHRINK_JOB} gate step must be a bare node command (the line must start with "node" and hold no command substitution)`;
-const bareNodeInvocation = (line) => {
-  const trimmed = line.trim();
-  return (
-    /^node\s/.test(trimmed) && !trimmed.includes("$(") && !trimmed.includes("`")
-  );
-};
+// Effective lines are compared after trimming and collapsing internal
+// whitespace, so a benign re-indentation or line-wrapping edit passes while
+// anything else — an extra command, a missing line, a wrong order,
+// different arguments or quoting, substitutions, control structures,
+// redirections — is a mismatch.
+const normalizeLine = (line) => line.trim().replace(/\s+/g, " ");
 
-// An invocation chained with ";", "&&", "||" or "|" — or backgrounded with
-// "&" — reports the chain's status, not the script's, so a failure could
-// hide behind a trailing true. Once armed, the BASE-owned copy of this
-// verifier enforces this against the head workflow.
-const STANDALONE_MESSAGE = `the ${SHRINK_JOB} gate step's gate-script invocations must be standalone (no ";", "&&", "||" or "|" on an invocation line)`;
-const chainCharacters = (line) => /[;&|]/.test(line);
+const display = (line, absent) =>
+  line === undefined
+    ? absent
+    : `"${line.length > 100 ? `${line.slice(0, 100)}…` : line}"`;
 
-// GitHub runs steps under bash -e, so the LAST effective line decides the
-// step's result: the verifier invocation must be it, with nothing
-// executable after it.
-const LAST_LINE_MESSAGE = `the ${SHRINK_JOB} gate step must end with the wiring-verifier invocation (nothing executable may follow it)`;
-
-// A negated invocation inverts its exit status, and one inside an if/while/
-// until condition cannot stop the step — either way a red gate goes green.
-const CONDITION_MESSAGE = `the ${SHRINK_JOB} gate step must not run gate scripts negated or inside an if/while/until condition`;
-const conditionContext = (line) => {
-  const at =
-    line.search(CHECKER_INVOCATION) === -1
-      ? line.search(VERIFIER_INVOCATION)
-      : line.search(CHECKER_INVOCATION);
-  if (at === -1) return false;
-  return (
-    /^\s*!/.test(line) ||
-    /^\s*(?:if|while|until)\s/.test(line) ||
-    (/\b(?:if|while|until)\s/.test(line.slice(0, at)) &&
-      /;\s*(?:then|do)\b/.test(line.slice(at)))
-  );
-};
-
-// errexit can be disabled in more spellings than "set +e": catch the whole
-// family before the invocations run.
-const SET_PLUS_E_MESSAGE = `the ${SHRINK_JOB} gate step must not disable errexit (no "set +e", "set +E" or "set +o errexit")`;
-const errexitReset = (line) =>
-  /\bset\s+\+e/i.test(line) || /\bset\s+\+\s*o\s+erre/i.test(line);
-
-// The arming block's checker arguments are load-bearing: --base="$BASE"
-// --head=HEAD diffs the base revision against the committed head, so a
-// --base=HEAD --head=HEAD rewrite would diff nothing and pass.
-const CHECKER_ARGS_MESSAGE = `the ${SHRINK_JOB} gate step must invoke the checker with --repo="$GITHUB_WORKSPACE" --base="$BASE" --head=HEAD`;
-const VERIFIER_ARGS_MESSAGE = `the ${SHRINK_JOB} gate step must invoke the wiring verifier with --repo="$GITHUB_WORKSPACE"`;
-
-// The fail-closed arming block is a flat sequence of simple commands: no
-// control structure can skip the checker, and a heredoc could hide one.
-const FLAT_MESSAGE = `the ${SHRINK_JOB} gate step must be a flat sequence of simple commands (no if/while/until/for/case, no heredocs)`;
-const flatStructureViolation = (line) =>
-  /\b(?:if|while|until|for|case)\b/.test(line) ||
-  /^(?:fi|done|esac)\b/.test(line.trim()) ||
-  /;\s*(?:fi|done|esac)\b/.test(line) ||
-  line.includes("<<");
-
-// A previous step could prepopulate the extracted directory with
-// head-controlled scripts, so the block must clear it (rm -rf, then
-// mkdir -p) before the archive line extracts over it.
-const CLEAR_MESSAGE = `the ${SHRINK_JOB} gate step must clear the extracted directory before extracting (rm -rf "${EXTRACTED_DIR}", then mkdir -p "${EXTRACTED_DIR}", before the git archive)`;
-// The extraction line may pipe into tar — that chain is pinned — but a
-// ";" or "&&"/"||" around it would mask a failed extraction.
-const EXTRACTION_CHAIN_MESSAGE = `the ${SHRINK_JOB} gate step's extraction line must not chain or mask commands (no ";" and no "&&"/"||"; only the pipe into tar is allowed)`;
-const extractionChains = (line) =>
-  line.includes(";") || line.includes("&&") || line.includes("||");
+export const mismatchMessage = (index, expected, got) =>
+  `the ${SHRINK_JOB} gate step's run block must be exactly the arming sequence — first mismatch at line index ${index}: expected ${display(expected, "(the arming sequence ends here)")}, got ${display(got, "(the run block ended)")}`;
 
 const runScalar = (lines, headerIndex) => {
   const inline = /^run:\s*(.+)$/.exec(lines[headerIndex].trim());
@@ -250,10 +186,8 @@ export const inspectWorkflow = (text) => {
     }
   }
 
-  // (c) the gate step still extracts and runs the checker from the base
-  // revision, recognizable by its git archive extraction with the git show
-  // bootstrap fallback. Presence-based, so benign cosmetic edits pass and a
-  // gutted step fails.
+  // (c) the gate step's run block must be the EXACT arming sequence, judged
+  // on effective lines only — comment lines can never satisfy an invariant.
   if (shrinkHeader !== undefined) {
     const shrinkJob = blockOf(jobs, shrinkHeader);
     const stepHeader = findLine(
@@ -276,99 +210,20 @@ export const inspectWorkflow = (text) => {
         unexpectedShape(`no run scalar under the ${SHRINK_JOB} gate step`),
       );
     } else {
-      // Effective lines only: comment lines can never satisfy an invariant.
       const effective = run
         .split("\n")
         .filter(
           (line) => line.trim() !== "" && !line.trimStart().startsWith("#"),
-        );
-      // Extraction and invocations are judged together: the archive line
-      // must target the extracted directory, and both scripts must be
-      // invoked from it — head-checkout copies prove nothing.
-      const archiveIndex = effective.findIndex(
-        (line) =>
-          line.includes(`git archive "$BASE"`) &&
-          line.includes(`-C "${EXTRACTED_DIR}"`),
-      );
-      if (archiveIndex === -1) {
-        failures.push(EXTRACTION_MESSAGE);
-      } else {
-        if (
-          !effective
-            .slice(0, archiveIndex)
-            .some((line) => line.includes(`rm -rf "${EXTRACTED_DIR}"`)) ||
-          !effective
-            .slice(0, archiveIndex)
-            .some((line) => line.includes(`mkdir -p "${EXTRACTED_DIR}"`)) ||
-          effective.findIndex((line) =>
-            line.includes(`rm -rf "${EXTRACTED_DIR}"`),
-          ) >
-            effective.findIndex((line) =>
-              line.includes(`mkdir -p "${EXTRACTED_DIR}"`),
-            )
-        ) {
-          failures.push(CLEAR_MESSAGE);
+        )
+        .map(normalizeLine);
+      const limit = Math.max(effective.length, ARMING_SEQUENCE.length);
+      for (let index = 0; index < limit; index += 1) {
+        const expected = ARMING_SEQUENCE[index];
+        const got = effective[index];
+        if (expected !== got) {
+          failures.push(mismatchMessage(index, expected, got));
+          break;
         }
-        if (extractionChains(effective[archiveIndex])) {
-          failures.push(EXTRACTION_CHAIN_MESSAGE);
-        }
-      }
-      if (
-        !effective.some(
-          (line) => checkerInvocation(line) && line.includes(EXTRACTED_CHECKER),
-        )
-      ) {
-        failures.push(CHECKER_PATH_MESSAGE);
-      }
-      if (
-        !effective.some(
-          (line) =>
-            verifierInvocation(line) && line.includes(EXTRACTED_VERIFIER),
-        )
-      ) {
-        failures.push(VERIFIER_PATH_MESSAGE);
-      }
-      if (
-        !effective.some(
-          (line) =>
-            checkerInvocation(line) &&
-            line.includes(EXTRACTED_CHECKER) &&
-            line.includes(`--repo="$GITHUB_WORKSPACE"`) &&
-            line.includes(`--base="$BASE"`) &&
-            line.includes("--head=HEAD"),
-        )
-      ) {
-        failures.push(CHECKER_ARGS_MESSAGE);
-      }
-      if (
-        !effective.some(
-          (line) =>
-            verifierInvocation(line) &&
-            line.includes(EXTRACTED_VERIFIER) &&
-            line.includes(`--repo="$GITHUB_WORKSPACE"`),
-        )
-      ) {
-        failures.push(VERIFIER_ARGS_MESSAGE);
-      }
-      const invocationLines = effective.filter(gateScriptInvocation);
-      if (invocationLines.some((line) => !bareNodeInvocation(line))) {
-        failures.push(NODE_FIRST_MESSAGE);
-      }
-      if (invocationLines.some(chainCharacters)) {
-        failures.push(STANDALONE_MESSAGE);
-      }
-      const last = effective.at(-1);
-      if (!verifierInvocation(last)) {
-        failures.push(LAST_LINE_MESSAGE);
-      }
-      if (invocationLines.some(conditionContext)) {
-        failures.push(CONDITION_MESSAGE);
-      }
-      if (effective.some(flatStructureViolation)) {
-        failures.push(FLAT_MESSAGE);
-      }
-      if (effective.some(errexitReset)) {
-        failures.push(SET_PLUS_E_MESSAGE);
       }
     }
   }
