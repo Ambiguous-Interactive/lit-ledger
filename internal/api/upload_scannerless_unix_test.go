@@ -32,7 +32,7 @@ func TestScannerlessIntakeJourney(t *testing.T) {
 		DBPath: filepath.Join(dir, "scannerless.db"), DataDir: dir,
 		Storage: storage.Config{Kind: storage.KindLocal, LocalRoot: filepath.Join(dir, "media")},
 	}
-	e, database := setupTestServerWithoutDefaultAuth(t, cfg)
+	_, database := setupTestServerWithoutDefaultAuth(t, cfg)
 	owner := seedBookAuthzPrincipal(t, database, "scannerless-owner@example.test")
 	library := seedBookAuthzLibrary(t, database, "Scannerless library")
 	seedBookAuthzMembership(t, database, library.ID, owner.UserID, models.InvitationRoleContributor)
@@ -41,7 +41,7 @@ func TestScannerlessIntakeJourney(t *testing.T) {
 	// never wired (WithClamAV only arms its wake on a configured socket).
 	// The intake journey starts its own echo so the started workers own the
 	// live upload service; use the echo it returns.
-	e, _ = startUploadScanTestServer(t, database, cfg)
+	e, _ := startUploadScanTestServer(t, database, cfg)
 	adminToken := defaultAuthTokenForTest(t, e)
 
 	request := func(method, url, body, token string, want int) *httptest.ResponseRecorder {
