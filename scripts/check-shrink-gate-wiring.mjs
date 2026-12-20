@@ -205,11 +205,14 @@ export const inspectWorkflow = (text) => {
     const run =
       step && runHeader !== undefined ? runScalar(step, runHeader) : undefined;
     const unconditional = shrinkJob.every(
-      (line) => !/^\s*(if|continue-on-error):/.test(line),
+      (line) =>
+        !/^\s*(?:(?:if|continue-on-error)|["'](?:if|continue-on-error)["']):/.test(
+          line,
+        ),
     );
     if (!unconditional) {
       failures.push(
-        `the ${SHRINK_JOB} job and its steps must run unconditionally (no "if:" or "continue-on-error:")`,
+        `the ${SHRINK_JOB} job and its steps must run unconditionally (no "if:" or "continue-on-error:", quoted or not)`,
       );
     }
     if (stepHeader === undefined) {
