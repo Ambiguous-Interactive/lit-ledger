@@ -70,7 +70,7 @@ func (s *S3LibraryAssetStore) OpenLibraryAsset(ctx context.Context, key string) 
 	}
 	defer func() { _ = body.Close() }()
 
-	scratch, err := os.CreateTemp("", libraryAssetScratchPattern)
+	scratch, err := newLibraryAssetScratch()
 	if err != nil {
 		return nil, 0, fmt.Errorf("storage: creating asset scratch file: %w", err)
 	}
@@ -109,11 +109,20 @@ const libraryAssetScratchPattern = "litledger-s3-asset-*"
 // an older name belongs to a reader whose unlink the platform refused.
 const libraryAssetScratchTTL = time.Hour
 
+// newLibraryAssetScratch claims scratch for one download, first reaping
+// leftovers from downloads a replaced process never finished, so retention is
+// bounded by the TTL on every platform rather than by whether this host
+// happens to refuse unlinks.
+func newLibraryAssetScratch() (*os.File, error) {
+	sweepLibraryAssetScratch(os.TempDir())
+	return os.CreateTemp("", libraryAssetScratchPattern)
+}
+
 // openLibraryAssetScratch reopens a finished scratch file for reading and
 // drops its name where the platform allows. POSIX unlinks an open file, so
 // the bytes vanish when the caller closes the handle. Windows refuses to
-// unlink an open file, so the name survives until the next open sweeps
-// expired leftovers.
+// unlink an open file, so the name survives until the sweep that runs before
+// the next open reaps expired leftovers.
 func openLibraryAssetScratch(name string) (*os.File, error) {
 	// name is the os.CreateTemp path this call chain just wrote; it never
 	// carries caller input.

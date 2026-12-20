@@ -121,3 +121,44 @@ func TestSweepLibraryAssetScratchRemovesOnlyExpiredNames(t *testing.T) {
 		}
 	}
 }
+
+// A download interrupted by a replaced process leaves its scratch name
+// behind with no live handle to unlink it; claiming scratch for the next
+// download is what bounds that leftover's retention.
+func TestNewLibraryAssetScratchSweepsExpiredLeftoversFirst(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("TMPDIR redirection is a POSIX convention; the sweep helper itself is covered cross-platform")
+	}
+	t.Setenv("TMPDIR", t.TempDir())
+
+	plant := func(name string, age time.Duration) {
+		t.Helper()
+		path := filepath.Join(os.TempDir(), name)
+		if err := os.WriteFile(path, []byte("abandoned"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		expired := time.Now().Add(-age)
+		if err := os.Chtimes(path, expired, expired); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plant("litledger-s3-asset-expired", 2*libraryAssetScratchTTL)
+	plant("litledger-s3-asset-live", 0)
+
+	scratch, err := newLibraryAssetScratch()
+	if err != nil {
+		t.Fatalf("newLibraryAssetScratch() error = %v", err)
+	}
+	_ = scratch.Close()
+	_ = os.Remove(scratch.Name())
+	if _, err := os.Stat(scratch.Name()); runtime.GOOS != "windows" && !os.IsNotExist(err) {
+		t.Fatalf("the fresh scratch name survived on a POSIX host: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(os.TempDir(), "litledger-s3-asset-expired")); !os.IsNotExist(err) {
+		t.Fatalf("the expired leftover survived the pre-open sweep: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(os.TempDir(), "litledger-s3-asset-live")); err != nil {
+		t.Fatalf("the sweep removed a live download's scratch: %v", err)
+	}
+}
