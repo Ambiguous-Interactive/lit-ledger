@@ -987,13 +987,15 @@ jobs:
           package-manager-cache: false
 
       # The gate runs BEFORE the PR-controlled test step, compares committed
-      # trees (--base..--head), and runs a copy of the checker extracted out
-      # of the BASE revision, so neither a working-tree rewrite nor an edit
-      # to the head checkout's checker can weaken the verdict. The copy only
-      # imports ./lib and node builtins, so the extraction runs standalone,
-      # pointed back at this repository with --repo. The PR that introduces
-      # the gate has no checker at its base; it falls back to the head
-      # checkout's copy.
+      # trees (--base..--head), and runs two scripts extracted out of the
+      # BASE revision: the shrink-only checker (so neither a working-tree
+      # rewrite nor an edit to the head checkout's checker can weaken the
+      # verdict) and the wiring verifier (so the PR cannot unwire the gate
+      # from ci.yml or the head-owned workflow guard without a red run). Both
+      # copies only import ./lib and node builtins, so the extractions run
+      # standalone, pointed back at this repository with --repo. A script
+      # absent at the base — the PR that introduces it — falls back to the
+      # head checkout's copy.
       - name: Refuse added undocumented-route allowlist lines
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
@@ -1005,6 +1007,12 @@ jobs:
             node "$RUNNER_TEMP/shrink-guard-base/scripts/check-openapi-allowlist-shrink-only.mjs" --repo="$GITHUB_WORKSPACE" --base="$BASE" --head=HEAD
           else
             node scripts/check-openapi-allowlist-shrink-only.mjs --repo="$GITHUB_WORKSPACE" --base="$BASE" --head=HEAD
+          fi
+          if git show "$BASE":scripts/check-shrink-gate-wiring.mjs >/dev/null 2>&1; then
+            git archive "$BASE" -- scripts/check-shrink-gate-wiring.mjs scripts/lib | tar -x -C "$RUNNER_TEMP/shrink-guard-base"
+            node "$RUNNER_TEMP/shrink-guard-base/scripts/check-shrink-gate-wiring.mjs" --repo="$GITHUB_WORKSPACE"
+          else
+            node scripts/check-shrink-gate-wiring.mjs --repo="$GITHUB_WORKSPACE"
           fi
 
       - name: Test allowlist shrink guard
