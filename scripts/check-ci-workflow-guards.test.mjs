@@ -36,6 +36,11 @@ import {
   LICENSE_CHECK_STEPS,
   LINT_FRONTEND_JOB_ID,
   LIVE_REQUIRED_CHECK_JOB_ID,
+  OPENAPI_ALLOWLIST_BASE_SHA_ENV,
+  OPENAPI_ALLOWLIST_CHECKOUT_WITH,
+  OPENAPI_ALLOWLIST_JOB_ID,
+  OPENAPI_ALLOWLIST_STEP_NAMES,
+  OPENAPI_ALLOWLIST_STEPS,
   PLAN_DOC_CONSISTENCY_JOB_ID,
   PLATFORM_SCOPE_JOB_ID,
   PLATFORM_SCOPE_MATRIX,
@@ -236,6 +241,31 @@ const baseWorkflow = () => ({
         SECRET_SCAN_PRE_GATE_STEPS,
         SECRET_SCAN_CHECKOUT_WITH,
       ),
+    },
+    [OPENAPI_ALLOWLIST_JOB_ID]: {
+      "timeout-minutes": 10,
+      "runs-on": "ubuntu-slim",
+      steps: [
+        {
+          name: "Checkout",
+          uses: "actions/checkout@v7",
+          with: { ...OPENAPI_ALLOWLIST_CHECKOUT_WITH },
+        },
+        {
+          name: "Setup Node.js",
+          uses: "actions/setup-node@v7.2.0",
+          with: { "node-version": "26", "package-manager-cache": false },
+        },
+        {
+          name: "Test allowlist shrink guard",
+          run: "node --test scripts/check-openapi-allowlist-shrink-only.test.mjs",
+        },
+        {
+          name: "Refuse added undocumented-route allowlist lines",
+          env: { BASE_SHA: OPENAPI_ALLOWLIST_BASE_SHA_ENV },
+          run: 'node scripts/check-openapi-allowlist-shrink-only.mjs --base="${BASE_SHA:-HEAD^}"',
+        },
+      ],
     },
     "test-frontend": {
       "timeout-minutes": 30,
@@ -503,6 +533,7 @@ const baseWorkflow = () => ({
         PLAN_DOC_CONSISTENCY_JOB_ID,
         LICENSE_CHECK_JOB_ID,
         SECRET_SCAN_JOB_ID,
+        OPENAPI_ALLOWLIST_JOB_ID,
         "test-frontend",
         "test-frontend-e2e",
         "frontend-assets",
@@ -1645,6 +1676,7 @@ test("secret scan job must run the blocking secret scan", () => {
       want: [
         "workflow env must not set BASH_ENV; it changes which programs the license gate runs",
         "workflow env must not set BASH_ENV; it changes which programs the secret scan runs",
+        "workflow env must not set BASH_ENV; it changes which programs the OpenAPI allowlist gate runs",
       ],
     },
     {
@@ -1658,6 +1690,7 @@ test("secret scan job must run the blocking secret scan", () => {
       want: [
         "workflow env must not set NODE_OPTIONS; it changes which programs the license gate runs",
         "workflow env must not set NODE_OPTIONS; it changes which programs the secret scan runs",
+        "workflow env must not set NODE_OPTIONS; it changes which programs the OpenAPI allowlist gate runs",
       ],
     },
     {
@@ -1873,6 +1906,7 @@ test("license check job must run the blocking license gate", () => {
       want: [
         "workflow must not set defaults.run.shell; it would change how the license gate runs",
         "workflow must not set defaults.run.shell; it would change how the secret scan runs",
+        "workflow must not set defaults.run.shell; it would change how the OpenAPI allowlist gate runs",
       ],
     },
     {
@@ -1883,6 +1917,7 @@ test("license check job must run the blocking license gate", () => {
       want: [
         "workflow must not set defaults.run.working-directory; it would change how the license gate runs",
         "workflow must not set defaults.run.working-directory; it would change how the secret scan runs",
+        "workflow must not set defaults.run.working-directory; it would change how the OpenAPI allowlist gate runs",
       ],
     },
     {
@@ -1962,6 +1997,259 @@ test("license check job must run the blocking license gate", () => {
     mutate(workflow);
     assert.deepEqual(checkCiWorkflowGuards(workflow), want, name);
   }
+});
+
+test("openapi allowlist job must run the shrink-only gate against the event base", () => {
+  const steps = (workflow) => workflow.jobs[OPENAPI_ALLOWLIST_JOB_ID].steps;
+  const gateStep = (workflow) =>
+    steps(workflow).find(
+      (step) => step.name === "Refuse added undocumented-route allowlist lines",
+    );
+  const nodeSetupWith = {
+    "node-version": "26",
+    "package-manager-cache": false,
+  };
+  const checkoutMessage = `jobs.${OPENAPI_ALLOWLIST_JOB_ID} Checkout step must use actions/checkout@v<major>[.<minor>[.<patch>]] with exactly ${JSON.stringify(OPENAPI_ALLOWLIST_CHECKOUT_WITH)} and set no env, shell, working-directory, if or continue-on-error`;
+  const baseEnvMessage = `jobs.${OPENAPI_ALLOWLIST_JOB_ID} allowlist shrink gate step env must be exactly ${JSON.stringify({ BASE_SHA: OPENAPI_ALLOWLIST_BASE_SHA_ENV })}; the event base is selected in step env, never a job-level if`;
+  const [testStep, gateStepSpec] = OPENAPI_ALLOWLIST_STEPS;
+  const cases = [
+    {
+      name: "missing job",
+      mutate: (workflow) => {
+        delete workflow.jobs[OPENAPI_ALLOWLIST_JOB_ID];
+        workflow.jobs[GATE_JOB_ID].needs = workflow.jobs[
+          GATE_JOB_ID
+        ].needs.filter((id) => id !== OPENAPI_ALLOWLIST_JOB_ID);
+      },
+      want: [`jobs.${OPENAPI_ALLOWLIST_JOB_ID} must exist`],
+    },
+    {
+      name: "left out of the gate",
+      mutate: (workflow) => {
+        workflow.jobs[GATE_JOB_ID].needs = workflow.jobs[
+          GATE_JOB_ID
+        ].needs.filter((id) => id !== OPENAPI_ALLOWLIST_JOB_ID);
+      },
+      want: [
+        `jobs.${GATE_JOB_ID}.needs must include every CI job; missing: ${OPENAPI_ALLOWLIST_JOB_ID}`,
+      ],
+    },
+    {
+      name: "missing timeout",
+      mutate: (workflow) => {
+        delete workflow.jobs[OPENAPI_ALLOWLIST_JOB_ID]["timeout-minutes"];
+      },
+      want: [
+        `jobs.${OPENAPI_ALLOWLIST_JOB_ID} must declare a numeric timeout-minutes`,
+      ],
+    },
+    {
+      name: "PR-metadata job if",
+      mutate: (workflow) => {
+        workflow.jobs[OPENAPI_ALLOWLIST_JOB_ID].if =
+          "${{ github.event.pull_request.base.sha != '' }}";
+      },
+      want: [
+        `jobs.${OPENAPI_ALLOWLIST_JOB_ID} must not declare an if (normal jobs run on every triggering event)`,
+      ],
+    },
+    {
+      name: "job-level continue-on-error",
+      mutate: (workflow) => {
+        workflow.jobs[OPENAPI_ALLOWLIST_JOB_ID]["continue-on-error"] = true;
+      },
+      want: [`jobs.${OPENAPI_ALLOWLIST_JOB_ID} must not set continue-on-error`],
+    },
+    {
+      name: "wrong runner",
+      mutate: (workflow) => {
+        workflow.jobs[OPENAPI_ALLOWLIST_JOB_ID]["runs-on"] = "ubuntu-latest";
+      },
+      want: [
+        `jobs.${OPENAPI_ALLOWLIST_JOB_ID} must run on ubuntu-slim: the job reads one git diff`,
+      ],
+    },
+    ...OPENAPI_ALLOWLIST_STEP_NAMES.map((name) => {
+      const spec = OPENAPI_ALLOWLIST_STEPS.find((step) => step.name === name);
+      return {
+        name: `missing ${name}`,
+        mutate: (workflow) => {
+          workflow.jobs[OPENAPI_ALLOWLIST_JOB_ID].steps = steps(
+            workflow,
+          ).filter((step) => step.name !== name);
+        },
+        want: [
+          `jobs.${OPENAPI_ALLOWLIST_JOB_ID} steps must be exactly: ${OPENAPI_ALLOWLIST_STEP_NAMES.join(", ")}`,
+          ...(spec
+            ? [`jobs.${OPENAPI_ALLOWLIST_JOB_ID} must run ${spec.line}`]
+            : []),
+        ],
+      };
+    }),
+    {
+      name: "checkout without full history",
+      mutate: (workflow) => {
+        steps(workflow)[0].with = {
+          "fetch-depth": 1,
+          "persist-credentials": false,
+        };
+      },
+      want: [checkoutMessage],
+    },
+    {
+      name: "checkout persists credentials",
+      mutate: (workflow) => {
+        steps(workflow)[0].with = {
+          "fetch-depth": 0,
+          "persist-credentials": true,
+        };
+      },
+      want: [checkoutMessage],
+    },
+    {
+      name: "node setup replaced by a run step",
+      mutate: (workflow) => {
+        steps(workflow)[1] = { name: "Setup Node.js", run: "true" };
+      },
+      want: [
+        `jobs.${OPENAPI_ALLOWLIST_JOB_ID} Setup Node.js step must use actions/setup-node@v<major>[.<minor>[.<patch>]] with exactly ${JSON.stringify(nodeSetupWith)} and set no env, shell, working-directory, if or continue-on-error`,
+      ],
+    },
+    {
+      name: "test step sets env",
+      mutate: (workflow) => {
+        steps(workflow)[2].env = { GITHUB_ENV: "/dev/null" };
+      },
+      want: [
+        `jobs.${OPENAPI_ALLOWLIST_JOB_ID} allowlist shrink guard tests step must not set env`,
+      ],
+    },
+    {
+      name: "test step made advisory",
+      mutate: (workflow) => {
+        steps(workflow)[2].run = `${testStep.line} || true`;
+      },
+      want: [`jobs.${OPENAPI_ALLOWLIST_JOB_ID} must run ${testStep.line}`],
+    },
+    {
+      name: "gate step loses the base env",
+      mutate: (workflow) => {
+        delete gateStep(workflow).env;
+      },
+      want: [baseEnvMessage],
+    },
+    {
+      name: "gate step selects the base another way",
+      mutate: (workflow) => {
+        gateStep(workflow).env = {
+          BASE_SHA: "${{ github.event.pull_request.base.sha }}",
+        };
+      },
+      want: [baseEnvMessage],
+    },
+    {
+      name: "gate step carries an extra env key",
+      mutate: (workflow) => {
+        gateStep(workflow).env = {
+          BASE_SHA: OPENAPI_ALLOWLIST_BASE_SHA_ENV,
+          GIT_CONFIG_GLOBAL: "/dev/null",
+        };
+      },
+      want: [baseEnvMessage],
+    },
+    {
+      name: "gate step made advisory",
+      mutate: (workflow) => {
+        gateStep(workflow).run = `${gateStepSpec.line} || true`;
+      },
+      want: [`jobs.${OPENAPI_ALLOWLIST_JOB_ID} must run ${gateStepSpec.line}`],
+    },
+    {
+      name: "gate step sets shell",
+      mutate: (workflow) => {
+        gateStep(workflow).shell = "bash";
+      },
+      want: [
+        `jobs.${OPENAPI_ALLOWLIST_JOB_ID} allowlist shrink gate step must not set shell`,
+      ],
+    },
+    {
+      name: "gate step continue-on-error",
+      mutate: (workflow) => {
+        gateStep(workflow)["continue-on-error"] = true;
+      },
+      want: [
+        `jobs.${OPENAPI_ALLOWLIST_JOB_ID} allowlist shrink gate step must not set continue-on-error`,
+      ],
+    },
+    {
+      name: "gate step skipped with if",
+      mutate: (workflow) => {
+        gateStep(workflow).if = "${{ github.event_name == 'push' }}";
+      },
+      want: [
+        `jobs.${OPENAPI_ALLOWLIST_JOB_ID} allowlist shrink gate step must not set if`,
+      ],
+    },
+    {
+      name: "job env sets GIT_DIR",
+      mutate: (workflow) => {
+        workflow.jobs[OPENAPI_ALLOWLIST_JOB_ID].env = { GIT_DIR: "." };
+      },
+      want: [
+        `jobs.${OPENAPI_ALLOWLIST_JOB_ID} must not set GIT_DIR; git settings change what the OpenAPI allowlist gate reads`,
+      ],
+    },
+    {
+      name: "job env sets NODE_OPTIONS",
+      mutate: (workflow) => {
+        workflow.jobs[OPENAPI_ALLOWLIST_JOB_ID].env = {
+          NODE_OPTIONS: "--import=data:text/javascript,process.exit(0)",
+        };
+      },
+      want: [
+        `jobs.${OPENAPI_ALLOWLIST_JOB_ID} must not set NODE_OPTIONS; it changes which programs the OpenAPI allowlist gate runs`,
+      ],
+    },
+    {
+      name: "workflow env sets GIT_CONFIG_GLOBAL",
+      mutate: (workflow) => {
+        workflow.env = { ...workflow.env, GIT_CONFIG_GLOBAL: "/dev/null" };
+      },
+      want: [
+        "workflow env must not set GIT_CONFIG_GLOBAL; gitleaks and git settings change what the secret scan collects",
+        "workflow env must not set GIT_CONFIG_GLOBAL; git settings change what the OpenAPI allowlist gate reads",
+      ],
+    },
+  ];
+
+  for (const { name, mutate, want } of cases) {
+    const workflow = baseWorkflow();
+    mutate(workflow);
+    assert.deepEqual(
+      checkCiWorkflowGuards(workflow),
+      want,
+      `${name} should fail with targeted diagnostic`,
+    );
+  }
+});
+
+test("ci.yml wires the openapi allowlist gate into CI Success", () => {
+  const workflow = parse(
+    readFileSync(
+      new URL("../.github/workflows/ci.yml", import.meta.url),
+      "utf8",
+    ),
+  );
+  assert.ok(
+    workflow.jobs[OPENAPI_ALLOWLIST_JOB_ID],
+    "job must exist in ci.yml",
+  );
+  assert.ok(
+    workflow.jobs[GATE_JOB_ID].needs.includes(OPENAPI_ALLOWLIST_JOB_ID),
+    "ci-success needs must include the openapi allowlist gate",
+  );
+  assert.deepEqual(checkCiWorkflowGuards(workflow), []);
 });
 
 test("PLAN.md contracts job must run strict low-cost AWS checks", () => {
