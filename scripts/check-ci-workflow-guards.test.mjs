@@ -36,6 +36,12 @@ import {
   LICENSE_CHECK_STEPS,
   LINT_FRONTEND_JOB_ID,
   LIVE_REQUIRED_CHECK_JOB_ID,
+  OPENAPI_ALLOWLIST_BASE_SHA_ENV,
+  OPENAPI_ALLOWLIST_CHECKOUT_WITH,
+  OPENAPI_ALLOWLIST_GATE_STEP,
+  OPENAPI_ALLOWLIST_JOB_ID,
+  OPENAPI_ALLOWLIST_STEP_NAMES,
+  OPENAPI_ALLOWLIST_TEST_STEP,
   PLAN_DOC_CONSISTENCY_JOB_ID,
   PLATFORM_SCOPE_JOB_ID,
   PLATFORM_SCOPE_MATRIX,
@@ -55,6 +61,9 @@ import {
   jobRequiresDiagnosticsGuard,
   validatePlatformInventory,
 } from "./check-ci-workflow-guards.mjs";
+// The guard's gate-step pin must be the base-owned verifier's allowlisted
+// arming sequence verbatim; this import is the anti-drift assertion.
+import { ARMING_SEQUENCE } from "./check-shrink-gate-wiring.mjs";
 
 // The fixture models cancellable diagnostics and an unconditional gate.
 // Ruleset drift runs in its own workflow.
@@ -236,6 +245,31 @@ const baseWorkflow = () => ({
         SECRET_SCAN_PRE_GATE_STEPS,
         SECRET_SCAN_CHECKOUT_WITH,
       ),
+    },
+    [OPENAPI_ALLOWLIST_JOB_ID]: {
+      "timeout-minutes": 10,
+      "runs-on": "ubuntu-slim",
+      steps: [
+        {
+          name: "Checkout",
+          uses: "actions/checkout@v7",
+          with: { ...OPENAPI_ALLOWLIST_CHECKOUT_WITH },
+        },
+        {
+          name: "Setup Node.js",
+          uses: "actions/setup-node@v7.2.0",
+          with: { "node-version": "26", "package-manager-cache": false },
+        },
+        {
+          name: OPENAPI_ALLOWLIST_GATE_STEP.name,
+          env: { BASE_SHA: OPENAPI_ALLOWLIST_BASE_SHA_ENV },
+          run: OPENAPI_ALLOWLIST_GATE_STEP.run,
+        },
+        {
+          name: OPENAPI_ALLOWLIST_TEST_STEP.name,
+          run: OPENAPI_ALLOWLIST_TEST_STEP.line,
+        },
+      ],
     },
     "test-frontend": {
       "timeout-minutes": 30,
@@ -503,6 +537,7 @@ const baseWorkflow = () => ({
         PLAN_DOC_CONSISTENCY_JOB_ID,
         LICENSE_CHECK_JOB_ID,
         SECRET_SCAN_JOB_ID,
+        OPENAPI_ALLOWLIST_JOB_ID,
         "test-frontend",
         "test-frontend-e2e",
         "frontend-assets",
@@ -1873,6 +1908,7 @@ test("license check job must run the blocking license gate", () => {
       want: [
         "workflow must not set defaults.run.shell; it would change how the license gate runs",
         "workflow must not set defaults.run.shell; it would change how the secret scan runs",
+        "workflow must not set defaults.run.shell; it would change how the allowlist shrink gate runs",
       ],
     },
     {
@@ -1883,6 +1919,7 @@ test("license check job must run the blocking license gate", () => {
       want: [
         "workflow must not set defaults.run.working-directory; it would change how the license gate runs",
         "workflow must not set defaults.run.working-directory; it would change how the secret scan runs",
+        "workflow must not set defaults.run.working-directory; it would change how the allowlist shrink gate runs",
       ],
     },
     {
@@ -1961,6 +1998,112 @@ test("license check job must run the blocking license gate", () => {
     const workflow = baseWorkflow();
     mutate(workflow);
     assert.deepEqual(checkCiWorkflowGuards(workflow), want, name);
+  }
+});
+
+test("the shrink gate's pinned run block is the verifier's arming sequence", () => {
+  // The comparison runs against the gate step parsed from the REAL workflow:
+  // comparing the guard's own constant with the verifier's would pass
+  // whatever either says, while a ci.yml edit that drifts from the
+  // verifier's allowlisted contract must fail here.
+  const { jobs } = parse(
+    readFileSync(
+      new URL("../.github/workflows/ci.yml", import.meta.url),
+      "utf8",
+    ),
+  );
+  const gateStep = jobs[OPENAPI_ALLOWLIST_JOB_ID].steps.find(
+    (step) => step.name === OPENAPI_ALLOWLIST_GATE_STEP.name,
+  );
+  assert.equal(gateStep.run.trimEnd(), ARMING_SEQUENCE.join("\n"));
+});
+
+test("the shrink gate must be wired, flat and unconditional", () => {
+  const steps = (workflow) => workflow.jobs[OPENAPI_ALLOWLIST_JOB_ID].steps;
+  const gateStep = (workflow) =>
+    steps(workflow).find(
+      (step) => step.name === "Refuse added undocumented-route allowlist lines",
+    );
+  const cases = [
+    {
+      name: "left out of the gate",
+      mutate: (workflow) => {
+        workflow.jobs[GATE_JOB_ID].needs = workflow.jobs[
+          GATE_JOB_ID
+        ].needs.filter((id) => id !== OPENAPI_ALLOWLIST_JOB_ID);
+      },
+      want: [
+        `jobs.${GATE_JOB_ID}.needs must include every CI job; missing: ${OPENAPI_ALLOWLIST_JOB_ID}`,
+      ],
+    },
+    {
+      name: "missing timeout",
+      mutate: (workflow) => {
+        delete workflow.jobs[OPENAPI_ALLOWLIST_JOB_ID]["timeout-minutes"];
+      },
+      want: [
+        `jobs.${OPENAPI_ALLOWLIST_JOB_ID} must declare a numeric timeout-minutes`,
+      ],
+    },
+    {
+      name: "PR-metadata job if",
+      mutate: (workflow) => {
+        workflow.jobs[OPENAPI_ALLOWLIST_JOB_ID].if =
+          "${{ github.event.pull_request.base.sha != '' }}";
+      },
+      want: [
+        `jobs.${OPENAPI_ALLOWLIST_JOB_ID} must not declare an if (normal jobs run on every triggering event)`,
+      ],
+    },
+    {
+      name: "gate run block drifted",
+      mutate: (workflow) => {
+        gateStep(workflow).run = `${OPENAPI_ALLOWLIST_GATE_STEP.run}\ntrue`;
+      },
+      want: [
+        `jobs.${OPENAPI_ALLOWLIST_JOB_ID} allowlist shrink gate step must run exactly the verifier's allowlisted arming sequence`,
+      ],
+    },
+    {
+      name: "test step removed",
+      mutate: (workflow) => {
+        workflow.jobs[OPENAPI_ALLOWLIST_JOB_ID].steps = steps(workflow).filter(
+          (step) => step.name !== OPENAPI_ALLOWLIST_TEST_STEP.name,
+        );
+      },
+      want: [
+        `jobs.${OPENAPI_ALLOWLIST_JOB_ID} steps must be exactly: ${OPENAPI_ALLOWLIST_STEP_NAMES.join(", ")}`,
+        `jobs.${OPENAPI_ALLOWLIST_JOB_ID} must run ${OPENAPI_ALLOWLIST_TEST_STEP.line}`,
+      ],
+    },
+    {
+      name: "gate step tolerated to fail",
+      mutate: (workflow) => {
+        gateStep(workflow)["continue-on-error"] = true;
+      },
+      want: [
+        `jobs.${OPENAPI_ALLOWLIST_JOB_ID} allowlist shrink gate step must not set continue-on-error`,
+      ],
+    },
+    {
+      name: "gate step shell override",
+      mutate: (workflow) => {
+        gateStep(workflow).shell = "bash {0}";
+      },
+      want: [
+        `jobs.${OPENAPI_ALLOWLIST_JOB_ID} allowlist shrink gate step must not set shell`,
+      ],
+    },
+  ];
+
+  for (const { name, mutate, want } of cases) {
+    const workflow = baseWorkflow();
+    mutate(workflow);
+    assert.deepEqual(
+      checkCiWorkflowGuards(workflow),
+      want,
+      `${name} should fail with targeted diagnostic`,
+    );
   }
 });
 

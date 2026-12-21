@@ -4,13 +4,12 @@
 // The general workflow guard (check-ci-workflow-guards.mjs) pins the gate
 // job's exact shape, but it runs from the PR checkout, so the PR under test
 // could weaken it — or edit ci.yml to drop the gate from CI Success — in
-// the same change that adds allowlist lines. The arming change therefore
-// gives the shrink-gate step a run block that extracts THIS verifier from
-// the BASE revision and points it at the head workflow, where it fails once
-// ci.yml no longer wires the gate. Stage 1 (this change) lands the verifier
-// and the checker ahead of arming, so both exist at the base the arming
-// change diffs against; until then the repository's own ci.yml
-// intentionally fails the first invariant below.
+// the same change that adds allowlist lines. The shrink-gate step therefore
+// extracts THIS verifier from the BASE revision and points it at the head
+// workflow, where it fails once ci.yml no longer wires the gate. The
+// repository's own ci.yml satisfies this verifier: the arming change and
+// this allowlisted contract land together, so any later drift fails both
+// the head-owned guard and the base-owned copy that the gate step runs.
 //
 // It uses only node builtins and the repo's ./lib helpers — no npm
 // dependency, so the extracted copy runs standalone — and it reads only the
@@ -111,11 +110,12 @@ const blockListItems = (lines, headerIndex) => {
 const runHeaderMatches = (line) => /^run:\s*\S/.test(line.trim());
 
 // The fail-closed arming run block, allowlisted line by line: clear the
-// extracted directory, extract both scripts from the base revision into it,
-// then invoke only those base-extracted copies, verifier last. The exact
-// sequence is the base-owned contract for the arming block — evolving the
-// block requires updating this verifier in the same reviewed change — and
-// the archive has no fallback, so a base-missing script fails the step.
+// extracted directory, extract both scripts (all of tracked scripts/, so
+// the lib helpers come along) from the base revision into it, then invoke
+// only those base-extracted copies, verifier last — a base-missing script
+// fails its node invocation. The exact sequence is the base-owned contract
+// for the arming block — evolving the block requires updating this verifier
+// in the same reviewed change.
 const EXTRACTED_DIR = "$RUNNER_TEMP/shrink-guard-base";
 export const ARMING_SEQUENCE = [
   'BASE="${BASE_SHA:-HEAD^}"',
@@ -170,6 +170,19 @@ export const inspectWorkflow = (text) => {
   const failures = [];
   const unexpectedShape = (what) => `unexpected shape in the workflow: ${what}`;
 
+  // A workflow-level defaults.run.shell such as `true {0}` turns every run
+  // step into a no-op that exits 0 — the gate's steps included — so no
+  // defaults: block may exist anywhere in the workflow the gate runs in —
+  // quoted key spellings included, since YAML reads "defaults": as defaults:.
+  const workflowDefaults = lines.find((line) =>
+    /^\s*["']?defaults["']?:/.test(line),
+  );
+  if (workflowDefaults !== undefined) {
+    failures.push(
+      `the workflow must not set defaults:; a workflow-level default shell would turn the ${SHRINK_JOB} gate steps into no-ops`,
+    );
+  }
+
   const jobsHeader = findLine(lines, (line) => line === "jobs:");
   if (jobsHeader === undefined) {
     return { failures: [unexpectedShape("no top-level jobs: key")] };
@@ -221,6 +234,25 @@ export const inspectWorkflow = (text) => {
     if (!unconditional) {
       failures.push(
         `the ${SHRINK_JOB} job and its steps must run unconditionally (no "if:" or "continue-on-error:", quoted or not)`,
+      );
+    }
+    // A job-level default shell such as `true {0}` turns every run step into
+    // a no-op that exits 0, and a step-level shell override runs the arming
+    // block without errexit — neither may re-shape how the gate executes.
+    const defaultShell = shrinkJob.some((line) =>
+      /^\s*["']?defaults["']?:/.test(line),
+    );
+    if (defaultShell) {
+      failures.push(
+        `the ${SHRINK_JOB} job must not set defaults:; it would change how the gate steps run`,
+      );
+    }
+    const shellOverride = (step ?? []).some((line) =>
+      /^\s*["']?(?:shell|working-directory)["']?:/.test(line),
+    );
+    if (shellOverride) {
+      failures.push(
+        `the ${SHRINK_JOB} gate step must not set shell: or working-directory:; the arming block runs under bash -e as written`,
       );
     }
     if (stepHeader === undefined) {
