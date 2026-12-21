@@ -248,7 +248,7 @@ export const inspectWorkflow = (text) => {
       );
     }
     const shellOverride = (step ?? []).some((line) =>
-      /^\s*(shell|working-directory):/.test(line),
+      /^\s*["']?(?:shell|working-directory)["']?:/.test(line),
     );
     if (shellOverride) {
       failures.push(
