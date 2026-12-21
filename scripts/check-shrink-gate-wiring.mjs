@@ -172,8 +172,11 @@ export const inspectWorkflow = (text) => {
 
   // A workflow-level defaults.run.shell such as `true {0}` turns every run
   // step into a no-op that exits 0 — the gate's steps included — so no
-  // defaults: block may exist anywhere in the workflow the gate runs in.
-  const workflowDefaults = lines.find((line) => /^\s*defaults:/.test(line));
+  // defaults: block may exist anywhere in the workflow the gate runs in —
+  // quoted key spellings included, since YAML reads "defaults": as defaults:.
+  const workflowDefaults = lines.find((line) =>
+    /^\s*["']?defaults["']?:/.test(line),
+  );
   if (workflowDefaults !== undefined) {
     failures.push(
       `the workflow must not set defaults:; a workflow-level default shell would turn the ${SHRINK_JOB} gate steps into no-ops`,
@@ -236,7 +239,9 @@ export const inspectWorkflow = (text) => {
     // A job-level default shell such as `true {0}` turns every run step into
     // a no-op that exits 0, and a step-level shell override runs the arming
     // block without errexit — neither may re-shape how the gate executes.
-    const defaultShell = shrinkJob.some((line) => /^\s*defaults:/.test(line));
+    const defaultShell = shrinkJob.some((line) =>
+      /^\s*["']?defaults["']?:/.test(line),
+    );
     if (defaultShell) {
       failures.push(
         `the ${SHRINK_JOB} job must not set defaults:; it would change how the gate steps run`,
