@@ -2076,6 +2076,24 @@ test("the shrink gate must be wired, flat and unconditional", () => {
         `jobs.${OPENAPI_ALLOWLIST_JOB_ID} must run ${OPENAPI_ALLOWLIST_TEST_STEP.line}`,
       ],
     },
+    {
+      name: "gate step tolerated to fail",
+      mutate: (workflow) => {
+        gateStep(workflow)["continue-on-error"] = true;
+      },
+      want: [
+        `jobs.${OPENAPI_ALLOWLIST_JOB_ID} allowlist shrink gate step must not set continue-on-error`,
+      ],
+    },
+    {
+      name: "gate step shell override",
+      mutate: (workflow) => {
+        gateStep(workflow).shell = "bash {0}";
+      },
+      want: [
+        `jobs.${OPENAPI_ALLOWLIST_JOB_ID} allowlist shrink gate step must not set shell`,
+      ],
+    },
   ];
 
   for (const { name, mutate, want } of cases) {

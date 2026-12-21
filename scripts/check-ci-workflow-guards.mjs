@@ -1592,19 +1592,18 @@ const validateOpenapiAllowlistShrinkOnlyJob = (workflow, jobs, errors) => {
   recordRuntimeEnv(errors, `jobs.${jobId}`, job.env, "allowlist shrink gate");
   const gateStep = asArray(job.steps)[gateStepIndex];
   if (gateStep) {
-    for (const key of ["shell", "working-directory"]) {
+    for (const key of [
+      "shell",
+      "working-directory",
+      "if",
+      "continue-on-error",
+    ]) {
       if (hasOwn(gateStep, key)) {
         record(
           errors,
           `jobs.${jobId} allowlist shrink gate step must not set ${key}`,
         );
       }
-    }
-    if (hasOwn(gateStep, "if")) {
-      record(
-        errors,
-        `jobs.${jobId} allowlist shrink gate step must not set if`,
-      );
     }
     if (stepRun(gateStep) !== OPENAPI_ALLOWLIST_GATE_RUN) {
       record(
