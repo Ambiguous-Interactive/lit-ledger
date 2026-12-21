@@ -170,6 +170,16 @@ export const inspectWorkflow = (text) => {
   const failures = [];
   const unexpectedShape = (what) => `unexpected shape in the workflow: ${what}`;
 
+  // A workflow-level defaults.run.shell such as `true {0}` turns every run
+  // step into a no-op that exits 0 — the gate's steps included — so no
+  // defaults: block may exist anywhere in the workflow the gate runs in.
+  const workflowDefaults = lines.find((line) => /^\s*defaults:/.test(line));
+  if (workflowDefaults !== undefined) {
+    failures.push(
+      `the workflow must not set defaults:; a workflow-level default shell would turn the ${SHRINK_JOB} gate steps into no-ops`,
+    );
+  }
+
   const jobsHeader = findLine(lines, (line) => line === "jobs:");
   if (jobsHeader === undefined) {
     return { failures: [unexpectedShape("no top-level jobs: key")] };
