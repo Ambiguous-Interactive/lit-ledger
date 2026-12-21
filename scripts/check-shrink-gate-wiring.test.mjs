@@ -420,18 +420,18 @@ test("main prefers --workflow over the repo-derived default", async (t) => {
 
 // --- The real script, on the real repository --------------------------------
 
-// Stage 1 of the two-stage enable: the repository's own ci.yml does not yet
-// wire the gate — the arming change adds that step once these scripts exist
-// at base — so the real workflow failing invariant (a) here is the PINNED
-// pre-arming state. The arming change flips this assertion to the pass.
-test("the CLI reports the real workflow's expected pre-arming state", () => {
+// The repository's own ci.yml is wired: the shrink job exists, CI Success
+// needs it, and its gate step is the allowlisted arming sequence. Any later
+// drift in ci.yml fails here AND in the gate step itself, which runs the
+// base-owned copy of this verifier against the head workflow.
+test("the CLI reports the real workflow's armed wiring", () => {
   const result = spawnSync(process.execPath, [scriptPath], {
     cwd: repoRoot,
     encoding: "utf8",
   });
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /the shrink-gate wiring in .*ci\.yml is broken:/);
-  assert.match(result.stderr, /missing from jobs:/);
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /gate is wired into ci-success/);
+  assert.equal(result.stderr, "");
 });
 
 test("a copy of the verifier extracted to another tree runs standalone against --repo", (t) => {

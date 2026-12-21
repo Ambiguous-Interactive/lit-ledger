@@ -31,6 +31,9 @@ import {
   SCOPE_JOB_ID,
   SUITE_JOB_IDS,
 } from "./ci-platform-scope.mjs";
+// The arming sequence is the base-owned wiring verifier's allowlisted
+// contract; importing it keeps the guard's gate-step pin from drifting.
+import { ARMING_SEQUENCE } from "./check-shrink-gate-wiring.mjs";
 import { cliArgs } from "./lib/cli-argv.mjs";
 import { isMainModule } from "./lib/esm-entrypoint.mjs";
 
@@ -142,6 +145,38 @@ export const SECRET_SCAN_CHECKOUT_WITH = {
   "fetch-depth": 0,
   "persist-credentials": false,
 };
+export const OPENAPI_ALLOWLIST_JOB_ID = "openapi-allowlist-shrink-only";
+export const OPENAPI_ALLOWLIST_STEP_NAMES = [
+  "Checkout",
+  "Setup Node.js",
+  "Refuse added undocumented-route allowlist lines",
+  "Test allowlist shrink guard",
+];
+// The gate step's run block is the base-owned verifier's allowlisted arming
+// sequence, imported verbatim so the guard and the verifier cannot drift
+// apart: this contract is what the gate step's own base-owned copy enforces.
+export const OPENAPI_ALLOWLIST_GATE_RUN = ARMING_SEQUENCE.join("\n");
+export const OPENAPI_ALLOWLIST_GATE_STEP = {
+  name: "Refuse added undocumented-route allowlist lines",
+  run: OPENAPI_ALLOWLIST_GATE_RUN,
+};
+export const OPENAPI_ALLOWLIST_TEST_STEP = {
+  name: "Test allowlist shrink guard",
+  line: "node --test scripts/check-openapi-allowlist-shrink-only.test.mjs",
+};
+// Full history so the event's base commit is resolvable; like the secret
+// scan, the checkout keeps no credentials for the code it runs.
+export const OPENAPI_ALLOWLIST_CHECKOUT_WITH = {
+  "fetch-depth": 0,
+  "persist-credentials": false,
+};
+// The event's base commit is selected HERE and only here: the gate step's
+// env. A job-level if reading PR metadata could be false on a pull_request
+// and skip (i.e. pass) the gate; the empty string a push event yields makes
+// the checker fall back to HEAD^, where a squash merge makes each merge one
+// commit.
+export const OPENAPI_ALLOWLIST_BASE_SHA_ENV =
+  "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}";
 // Steps that run before a gate step could write NODE_OPTIONS or PATH to
 // $GITHUB_ENV, so each one either uses an expected action or runs an
 // exact command. The Checkout step is pinned separately.
@@ -767,6 +802,19 @@ const BLOCKING_GATES = [
 const GATE_RUNTIME_ENV =
   /^(?:NODE_OPTIONS|NODE_PATH|BASH_ENV|ENV|PATH|HOME)$|^(?:LD|DYLD)_/i;
 const CHECKOUT_ACTION_PREFIX = "actions/checkout@";
+// Steps that must run as pinned (the pre-gate steps and the checkout of a
+// gate job) may not be skipped, tolerated by their own failure, or change
+// how they run.
+const STEP_OVERRIDES = [
+  "env",
+  "shell",
+  "working-directory",
+  "if",
+  "continue-on-error",
+];
+const OVERRIDES_TEXT =
+  "set no env, shell, working-directory, if or continue-on-error";
+const hasOverride = (step) => STEP_OVERRIDES.some((key) => hasOwn(step, key));
 // A gate job's actions take a release tag. Tags in an upstream action repo
 // are its owner's, but GitHub also resolves a commit SHA from any fork
 // through the upstream name, so a SHA or branch ref could run a fork's code.
@@ -854,16 +902,6 @@ const validateBlockingGateJob = (
   }
   // Neither a pre-gate step nor the checkout may be skipped, tolerate its
   // own failure, or change how it runs.
-  const STEP_OVERRIDES = [
-    "env",
-    "shell",
-    "working-directory",
-    "if",
-    "continue-on-error",
-  ];
-  const OVERRIDES_TEXT =
-    "set no env, shell, working-directory, if or continue-on-error";
-  const hasOverride = (step) => STEP_OVERRIDES.some((key) => hasOwn(step, key));
   for (const { name, uses, run, with: inputs = {} } of preGateSteps) {
     const step = asArray(job.steps).find(
       (candidate) => stepName(candidate) === name,
@@ -1433,6 +1471,135 @@ const validateTestBackendCoverageShape = (jobs, errors) => {
   });
 };
 
+// The shrink-only gate runs the BASE-owned checker and its wiring verifier
+// against the head workflow, so a PR cannot weaken the verdict by editing
+// its own checkout: the job runs unconditionally on the slim runner, and the
+// gate step's run block is exactly the verifier's allowlisted arming
+// sequence (imported, not re-stated) with the base selection in its env.
+const validateOpenapiAllowlistShrinkOnlyJob = (jobs, errors) => {
+  const jobId = OPENAPI_ALLOWLIST_JOB_ID;
+  const job = jobs[jobId];
+  if (!job || typeof job !== "object" || Array.isArray(job)) {
+    record(errors, `jobs.${jobId} must exist`);
+    return;
+  }
+  if (hasOwn(job, "continue-on-error")) {
+    record(errors, `jobs.${jobId} must not set continue-on-error`);
+  }
+  if (job["runs-on"] !== SLIM_RUNNER) {
+    record(
+      errors,
+      `jobs.${jobId} must run on ${SLIM_RUNNER}: the job reads one git diff and runs two scripts`,
+    );
+  }
+  const names = asArray(job.steps).map(stepName);
+  if (JSON.stringify(names) !== JSON.stringify(OPENAPI_ALLOWLIST_STEP_NAMES)) {
+    record(
+      errors,
+      `jobs.${jobId} steps must be exactly: ${OPENAPI_ALLOWLIST_STEP_NAMES.join(", ")}`,
+    );
+  }
+  const checkout = asArray(job.steps).find(
+    (step) => stepName(step) === "Checkout",
+  );
+  if (
+    checkout &&
+    (!usesReleaseTag(checkout, CHECKOUT_ACTION_PREFIX) ||
+      JSON.stringify(checkout.with ?? {}) !==
+        JSON.stringify(OPENAPI_ALLOWLIST_CHECKOUT_WITH) ||
+      hasOverride(checkout))
+  ) {
+    record(
+      errors,
+      `jobs.${jobId} Checkout step must use ${CHECKOUT_ACTION_PREFIX}${RELEASE_TAG_HINT} with exactly ${JSON.stringify(OPENAPI_ALLOWLIST_CHECKOUT_WITH)} and ${OVERRIDES_TEXT}`,
+    );
+  }
+  const setupNode = asArray(job.steps).find(
+    (step) => stepName(step) === "Setup Node.js",
+  );
+  if (
+    setupNode &&
+    (!usesReleaseTag(setupNode, "actions/setup-node@") ||
+      JSON.stringify(setupNode.with ?? {}) !==
+        JSON.stringify(GATE_NODE_SETUP_WITH) ||
+      hasOverride(setupNode))
+  ) {
+    record(
+      errors,
+      `jobs.${jobId} Setup Node.js step must use actions/setup-node@${RELEASE_TAG_HINT} with exactly ${JSON.stringify(GATE_NODE_SETUP_WITH)} and ${OVERRIDES_TEXT}`,
+    );
+  }
+  // The gate step runs BEFORE the PR-controlled test step, so a test script
+  // scheduled first cannot rewrite the tree or the checker.
+  const gateStepIndex = findStepIndex(
+    job,
+    (step) => stepName(step) === OPENAPI_ALLOWLIST_GATE_STEP.name,
+  );
+  if (gateStepIndex === -1) {
+    record(
+      errors,
+      `jobs.${jobId} must include step '${OPENAPI_ALLOWLIST_GATE_STEP.name}'`,
+    );
+  }
+  const testStepIndex = requireStrictRunStep(job, errors, {
+    jobId,
+    name: OPENAPI_ALLOWLIST_TEST_STEP.name,
+    line: OPENAPI_ALLOWLIST_TEST_STEP.line,
+    label: "allowlist shrink guard tests",
+    message: `jobs.${jobId} must run ${OPENAPI_ALLOWLIST_TEST_STEP.line}`,
+  });
+  if (
+    gateStepIndex !== -1 &&
+    testStepIndex !== -1 &&
+    gateStepIndex > testStepIndex
+  ) {
+    record(
+      errors,
+      `jobs.${jobId} must run the allowlist shrink gate before its tests`,
+    );
+  }
+  const testStep = asArray(job.steps)[testStepIndex];
+  for (const key of ["shell", "env", "working-directory"]) {
+    if (hasOwn(testStep, key)) {
+      record(
+        errors,
+        `jobs.${jobId} allowlist shrink guard tests step must not set ${key}`,
+      );
+    }
+  }
+  const gateStep = asArray(job.steps)[gateStepIndex];
+  if (gateStep) {
+    if (hasOwn(gateStep, "continue-on-error")) {
+      record(
+        errors,
+        `jobs.${jobId} allowlist shrink gate step must not set continue-on-error`,
+      );
+    }
+    if (hasOwn(gateStep, "if")) {
+      record(
+        errors,
+        `jobs.${jobId} allowlist shrink gate step must not set if`,
+      );
+    }
+    if (stepRun(gateStep) !== OPENAPI_ALLOWLIST_GATE_RUN) {
+      record(
+        errors,
+        `jobs.${jobId} allowlist shrink gate step must run exactly the verifier's allowlisted arming sequence`,
+      );
+    }
+    // The base selection lives here and only here: the gate step's env.
+    if (
+      JSON.stringify(gateStep.env ?? {}) !==
+      JSON.stringify({ BASE_SHA: OPENAPI_ALLOWLIST_BASE_SHA_ENV })
+    ) {
+      record(
+        errors,
+        `jobs.${jobId} allowlist shrink gate step env must be exactly ${JSON.stringify({ BASE_SHA: OPENAPI_ALLOWLIST_BASE_SHA_ENV })}; the event base is selected in step env, never a job-level if`,
+      );
+    }
+  }
+};
+
 const validateGateJob = (jobs, errors) => {
   const gate = jobs[GATE_JOB_ID];
   if (!gate || typeof gate !== "object" || Array.isArray(gate)) {
@@ -1741,6 +1908,10 @@ export const checkCiWorkflowGuards = (workflow) => {
   // Keep PR test and coverage jobs routed through the tested script modes.
   validateTestBackendShape(jobs, errors);
   validateTestBackendCoverageShape(jobs, errors);
+
+  // The shrink-only allowlist gate: base-owned scripts, exact arming
+  // sequence, unconditional run.
+  validateOpenapiAllowlistShrinkOnlyJob(jobs, errors);
 
   // Live drift detection lives in .github/workflows/ruleset-drift.yml (a
   // non-fork context where the token can actually read base-repo rulesets).

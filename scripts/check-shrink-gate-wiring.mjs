@@ -4,13 +4,12 @@
 // The general workflow guard (check-ci-workflow-guards.mjs) pins the gate
 // job's exact shape, but it runs from the PR checkout, so the PR under test
 // could weaken it — or edit ci.yml to drop the gate from CI Success — in
-// the same change that adds allowlist lines. The arming change therefore
-// gives the shrink-gate step a run block that extracts THIS verifier from
-// the BASE revision and points it at the head workflow, where it fails once
-// ci.yml no longer wires the gate. Stage 1 (this change) lands the verifier
-// and the checker ahead of arming, so both exist at the base the arming
-// change diffs against; until then the repository's own ci.yml
-// intentionally fails the first invariant below.
+// the same change that adds allowlist lines. The shrink-gate step therefore
+// extracts THIS verifier from the BASE revision and points it at the head
+// workflow, where it fails once ci.yml no longer wires the gate. The
+// repository's own ci.yml satisfies this verifier: the arming change and
+// this allowlisted contract land together, so any later drift fails both
+// the head-owned guard and the base-owned copy that the gate step runs.
 //
 // It uses only node builtins and the repo's ./lib helpers — no npm
 // dependency, so the extracted copy runs standalone — and it reads only the
@@ -111,11 +110,12 @@ const blockListItems = (lines, headerIndex) => {
 const runHeaderMatches = (line) => /^run:\s*\S/.test(line.trim());
 
 // The fail-closed arming run block, allowlisted line by line: clear the
-// extracted directory, extract both scripts from the base revision into it,
-// then invoke only those base-extracted copies, verifier last. The exact
-// sequence is the base-owned contract for the arming block — evolving the
-// block requires updating this verifier in the same reviewed change — and
-// the archive has no fallback, so a base-missing script fails the step.
+// extracted directory, extract both scripts (all of tracked scripts/, so
+// the lib helpers come along) from the base revision into it, then invoke
+// only those base-extracted copies, verifier last — a base-missing script
+// fails its node invocation. The exact sequence is the base-owned contract
+// for the arming block — evolving the block requires updating this verifier
+// in the same reviewed change.
 const EXTRACTED_DIR = "$RUNNER_TEMP/shrink-guard-base";
 export const ARMING_SEQUENCE = [
   'BASE="${BASE_SHA:-HEAD^}"',

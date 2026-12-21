@@ -962,6 +962,44 @@ jobs:
             cat secret-scan-report.md >> "$GITHUB_STEP_SUMMARY"
           fi
 
+  openapi-allowlist-shrink-only:
+    name: OpenAPI Allowlist Shrink-Only
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    # The shrink-only policy is enforced against the event's base commit: the
+    # PR under test can edit any in-repo check, so the gate step extracts the
+    # checker and its verifier from the BASE revision and runs only those
+    # copies against this repository (fail-closed — a base-missing script
+    # fails the step). The base selection lives in the gate step's env, never
+    # a job-level if, and the exact wiring is the base-owned verifier's
+    # allowlisted contract.
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+
+      - name: Refuse added undocumented-route allowlist lines
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
+        run: |
+          BASE="${BASE_SHA:-HEAD^}"
+          rm -rf "$RUNNER_TEMP/shrink-guard-base"
+          mkdir -p "$RUNNER_TEMP/shrink-guard-base"
+          git archive "$BASE" -- scripts | tar -x -C "$RUNNER_TEMP/shrink-guard-base"
+          node "$RUNNER_TEMP/shrink-guard-base/scripts/check-openapi-allowlist-shrink-only.mjs" --repo="$GITHUB_WORKSPACE" --base="$BASE" --head=HEAD
+          node "$RUNNER_TEMP/shrink-guard-base/scripts/check-shrink-gate-wiring.mjs" --repo="$GITHUB_WORKSPACE"
+
+      - name: Test allowlist shrink guard
+        run: node --test scripts/check-openapi-allowlist-shrink-only.test.mjs
+
   export-verification:
     name: Export Verification
     runs-on: ubuntu-latest
@@ -1345,6 +1383,7 @@ jobs:
       - vulncheck-backend
       - license-check
       - secret-scan
+      - openapi-allowlist-shrink-only
       - export-verification
       - site-links
       - supervisor-integration
