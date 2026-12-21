@@ -197,16 +197,14 @@ test("the mismatch message names the line index, expected and got", () => {
 
 test("a shell or working-directory override on the gate step fails, quoted or not", () => {
   const override = `the ${SHRINK_JOB} gate step must not set shell: or working-directory:; the arming block runs under bash -e as written`;
-  const at = (lines) =>
-    lines.indexOf(`      - name: ${GATE_STEP_NAME}`);
+  const at = (lines) => lines.indexOf(`      - name: ${GATE_STEP_NAME}`);
   const insertAfter = (line) => (lines) => {
     lines.splice(at(lines) + 1, 0, line);
     return lines;
   };
   assert.deepEqual(
-    inspectWorkflow(
-      workflowFixture(insertAfter(`        "shell": "bash {0}"`)),
-    ).failures,
+    inspectWorkflow(workflowFixture(insertAfter(`        "shell": "bash {0}"`)))
+      .failures,
     [override],
   );
   assert.deepEqual(
