@@ -67,12 +67,21 @@ func (h serverInfoHandler) ServerInfo(c *echo.Context) error {
 }
 
 func serverBuildVersion() string {
-	return buildVersion(debug.ReadBuildInfo)
+	return buildVersion(stampedVersion, debug.ReadBuildInfo)
 }
 
-// buildVersion returns the main module version Go stamps from the VCS tag or
-// commit, or "dev" when the build carried no version control information.
-func buildVersion(readBuildInfo func() (*debug.BuildInfo, bool)) string {
+// stampedVersion is set via go build -ldflags -X at image build time so a
+// Docker image (.dockerignore drops .git) reports the release tag instead of
+// the module version's "dev".
+var stampedVersion string
+
+// buildVersion returns the release version stamped in via -ldflags -X, or the
+// main module version Go stamps from the VCS tag or commit, or "dev" when the
+// build carried neither.
+func buildVersion(stamped string, readBuildInfo func() (*debug.BuildInfo, bool)) string {
+	if stamped != "" {
+		return stamped
+	}
 	info, ok := readBuildInfo()
 	if !ok || info == nil {
 		return develBuildVersion

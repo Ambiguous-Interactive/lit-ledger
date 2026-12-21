@@ -126,7 +126,9 @@ _snapshot_function() {
     local func_name="$2"
     local snapshot
     snapshot="$(declare -f "$func_name" 2>/dev/null || true)"
-    if [[ -n "$snapshot" ]] && env | grep -Eq "^BASH_FUNC_${func_name}(%%|\\(\\))="; then
+    # Process substitution keeps env's SIGPIPE status out of the pipeline:
+    # under pipefail `env | grep -Eq` can flip the branch when grep exits early.
+    if [[ -n "$snapshot" ]] && grep -Eq "^BASH_FUNC_${func_name}(%%|\\(\\))=" < <(env); then
         snapshot=$'__CONTRACT_FUNCTION_EXPORTED__\n'"$snapshot"
     fi
     printf -v "$out_var" '%s' "$snapshot"
@@ -184,7 +186,7 @@ _restore_probe() { :; }
 _snapshot_function _restore_probe_snapshot _restore_probe
 export -f _restore_probe
 _restore_function _restore_probe "$_restore_probe_snapshot"
-if env | grep -Eq '^BASH_FUNC__restore_probe(%%|\(\))='; then
+if grep -Eq '^BASH_FUNC__restore_probe(%%|\(\))=' < <(env); then
     fail "function restore must remove export state when original function was not exported"
 else
     ok
@@ -193,7 +195,7 @@ export -f _restore_probe
 _snapshot_function _restore_probe_snapshot _restore_probe
 unset -f _restore_probe
 _restore_function _restore_probe "$_restore_probe_snapshot"
-if env | grep -Eq '^BASH_FUNC__restore_probe(%%|\(\))='; then
+if grep -Eq '^BASH_FUNC__restore_probe(%%|\(\))=' < <(env); then
     ok
 else
     fail "function restore must preserve export state when original function was exported"
