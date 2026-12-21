@@ -121,7 +121,10 @@ export const ARMING_SEQUENCE = [
   'BASE="${BASE_SHA:-HEAD^}"',
   `rm -rf "${EXTRACTED_DIR}"`,
   `mkdir -p "${EXTRACTED_DIR}"`,
-  `git archive "$BASE" -- scripts/check-openapi-allowlist-shrink-only.mjs scripts/check-shrink-gate-wiring.mjs scripts/lib | tar -x -C "${EXTRACTED_DIR}"`,
+  // The archive line stays under yamllint's 160-column limit: archiving all
+  // of tracked scripts/ extracts the same checker, verifier and lib layout
+  // the invocations reference, still fail-closed on a base-missing script.
+  `git archive "$BASE" -- scripts | tar -x -C "${EXTRACTED_DIR}"`,
   `node "${EXTRACTED_DIR}/scripts/check-openapi-allowlist-shrink-only.mjs" --repo="$GITHUB_WORKSPACE" --base="$BASE" --head=HEAD`,
   `node "${EXTRACTED_DIR}/scripts/check-shrink-gate-wiring.mjs" --repo="$GITHUB_WORKSPACE"`,
 ];
