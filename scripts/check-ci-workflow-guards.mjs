@@ -1476,7 +1476,7 @@ const validateTestBackendCoverageShape = (jobs, errors) => {
 // its own checkout: the job runs unconditionally on the slim runner, and the
 // gate step's run block is exactly the verifier's allowlisted arming
 // sequence (imported, not re-stated) with the base selection in its env.
-const validateOpenapiAllowlistShrinkOnlyJob = (jobs, errors) => {
+const validateOpenapiAllowlistShrinkOnlyJob = (workflow, jobs, errors) => {
   const jobId = OPENAPI_ALLOWLIST_JOB_ID;
   const job = jobs[jobId];
   if (!job || typeof job !== "object" || Array.isArray(job)) {
@@ -1559,7 +1559,13 @@ const validateOpenapiAllowlistShrinkOnlyJob = (jobs, errors) => {
     );
   }
   const testStep = asArray(job.steps)[testStepIndex];
-  for (const key of ["shell", "env", "working-directory"]) {
+  for (const key of [
+    "shell",
+    "env",
+    "working-directory",
+    "if",
+    "continue-on-error",
+  ]) {
     if (hasOwn(testStep, key)) {
       record(
         errors,
@@ -1567,13 +1573,32 @@ const validateOpenapiAllowlistShrinkOnlyJob = (jobs, errors) => {
       );
     }
   }
+  // A job-level default shell such as `true {0}` or a changed run directory
+  // turns every run step into a no-op that exits 0, and a runtime env key
+  // swaps the programs the gate runs; the gate must run as written.
+  for (const [scope, defaults] of [
+    ["workflow", workflow?.defaults],
+    [`jobs.${jobId}`, job.defaults],
+  ]) {
+    for (const key of ["shell", "working-directory"]) {
+      if (hasOwn(defaults?.run, key)) {
+        record(
+          errors,
+          `${scope} must not set defaults.run.${key}; it would change how the allowlist shrink gate runs`,
+        );
+      }
+    }
+  }
+  recordRuntimeEnv(errors, `jobs.${jobId}`, job.env, "allowlist shrink gate");
   const gateStep = asArray(job.steps)[gateStepIndex];
   if (gateStep) {
-    if (hasOwn(gateStep, "continue-on-error")) {
-      record(
-        errors,
-        `jobs.${jobId} allowlist shrink gate step must not set continue-on-error`,
-      );
+    for (const key of ["shell", "working-directory"]) {
+      if (hasOwn(gateStep, key)) {
+        record(
+          errors,
+          `jobs.${jobId} allowlist shrink gate step must not set ${key}`,
+        );
+      }
     }
     if (hasOwn(gateStep, "if")) {
       record(
@@ -1911,7 +1936,7 @@ export const checkCiWorkflowGuards = (workflow) => {
 
   // The shrink-only allowlist gate: base-owned scripts, exact arming
   // sequence, unconditional run.
-  validateOpenapiAllowlistShrinkOnlyJob(jobs, errors);
+  validateOpenapiAllowlistShrinkOnlyJob(workflow, jobs, errors);
 
   // Live drift detection lives in .github/workflows/ruleset-drift.yml (a
   // non-fork context where the token can actually read base-repo rulesets).

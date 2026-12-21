@@ -1908,6 +1908,7 @@ test("license check job must run the blocking license gate", () => {
       want: [
         "workflow must not set defaults.run.shell; it would change how the license gate runs",
         "workflow must not set defaults.run.shell; it would change how the secret scan runs",
+        "workflow must not set defaults.run.shell; it would change how the allowlist shrink gate runs",
       ],
     },
     {
@@ -1918,6 +1919,7 @@ test("license check job must run the blocking license gate", () => {
       want: [
         "workflow must not set defaults.run.working-directory; it would change how the license gate runs",
         "workflow must not set defaults.run.working-directory; it would change how the secret scan runs",
+        "workflow must not set defaults.run.working-directory; it would change how the allowlist shrink gate runs",
       ],
     },
     {
@@ -2000,9 +2002,20 @@ test("license check job must run the blocking license gate", () => {
 });
 
 test("the shrink gate's pinned run block is the verifier's arming sequence", () => {
-  // The guard imports the base-owned verifier's allowlisted contract rather
-  // than restating it, so the two cannot drift apart.
-  assert.equal(OPENAPI_ALLOWLIST_GATE_STEP.run, ARMING_SEQUENCE.join("\n"));
+  // The comparison runs against the gate step parsed from the REAL workflow:
+  // comparing the guard's own constant with the verifier's would pass
+  // whatever either says, while a ci.yml edit that drifts from the
+  // verifier's allowlisted contract must fail here.
+  const { jobs } = parse(
+    readFileSync(
+      new URL("../.github/workflows/ci.yml", import.meta.url),
+      "utf8",
+    ),
+  );
+  const gateStep = jobs[OPENAPI_ALLOWLIST_JOB_ID].steps.find(
+    (step) => step.name === OPENAPI_ALLOWLIST_GATE_STEP.name,
+  );
+  assert.equal(gateStep.run.trimEnd(), ARMING_SEQUENCE.join("\n"));
 });
 
 test("the shrink gate must be wired, flat and unconditional", () => {

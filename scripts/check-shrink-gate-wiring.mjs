@@ -223,6 +223,23 @@ export const inspectWorkflow = (text) => {
         `the ${SHRINK_JOB} job and its steps must run unconditionally (no "if:" or "continue-on-error:", quoted or not)`,
       );
     }
+    // A job-level default shell such as `true {0}` turns every run step into
+    // a no-op that exits 0, and a step-level shell override runs the arming
+    // block without errexit — neither may re-shape how the gate executes.
+    const defaultShell = shrinkJob.some((line) => /^\s*defaults:/.test(line));
+    if (defaultShell) {
+      failures.push(
+        `the ${SHRINK_JOB} job must not set defaults:; it would change how the gate steps run`,
+      );
+    }
+    const shellOverride = (step ?? []).some((line) =>
+      /^\s*(shell|working-directory):/.test(line),
+    );
+    if (shellOverride) {
+      failures.push(
+        `the ${SHRINK_JOB} gate step must not set shell: or working-directory:; the arming block runs under bash -e as written`,
+      );
+    }
     if (stepHeader === undefined) {
       failures.push(
         unexpectedShape(
