@@ -44,12 +44,23 @@ EOF
 
 # run_target <work> [KEY=VALUE ...]: runs the script with the given env
 # (a version and the fixture's digest must be supplied by the caller),
-# prints "rc=<n>".
+# prints "rc=<n>". The fixture archive URL applies only when the caller
+# did not supply MAESTRO_DOWNLOAD_URL — env's handling of duplicate
+# operands is implementation-defined, so a caller-supplied URL must never
+# be clobbered by a second assignment.
 run_target() {
   local work="$1"
   shift
   local rc=0
-  (cd "$work" && env "$@" MAESTRO_DOWNLOAD_URL="file://$work/maestro.zip" bash "$TARGET") >"$work/out" 2>&1 || rc=$?
+  local arg has_url=false
+  for arg in "$@"; do
+    case "$arg" in MAESTRO_DOWNLOAD_URL=*) has_url=true ;; esac
+  done
+  local url_args=()
+  if [[ "$has_url" != true ]]; then
+    url_args=("MAESTRO_DOWNLOAD_URL=file://$work/maestro.zip")
+  fi
+  (cd "$work" && env "$@" "${url_args[@]}" bash "$TARGET") >"$work/out" 2>&1 || rc=$?
   echo "rc=$rc"
 }
 
