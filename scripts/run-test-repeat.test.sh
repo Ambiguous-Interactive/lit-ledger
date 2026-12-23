@@ -166,6 +166,17 @@ else
   report "20-digit count is rejected instead of wrapping" fail
 fi
 
+# --- -- must not silently replace an earlier package --------------------------
+
+run_case "$case_dir/duplicate-package" 0 --run TestFlaky --count 1 ./internal/api -- ./internal/storage >"$case_dir/duplicate-package.rc"
+if grep -q '^rc=2$' "$case_dir/duplicate-package.rc" \
+  && [[ ! -e "$case_dir/duplicate-package/go-args" ]] \
+  && grep -q 'a package was already given' "$case_dir/duplicate-package/out"; then
+  report "-- after a bare package is rejected without invoking go" pass
+else
+  report "-- after a bare package is rejected without invoking go" fail
+fi
+
 # --- a nonzero go exit propagates verbatim -----------------------------------
 
 run_case "$case_dir/go-failure" 7 --run TestFlaky --count 2 -- ./internal/api >"$case_dir/go-failure.rc"

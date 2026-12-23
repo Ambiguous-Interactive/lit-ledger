@@ -80,6 +80,14 @@ while [[ $# -gt 0 ]]; do
         ;;
     --)
         shift
+        # A bare package earlier in the argument list must win: a second
+        # package behind -- is a caller mistake worth rejecting, not a
+        # silent overwrite of the first choice.
+        if [[ -n "$package" ]]; then
+            echo "a package was already given ($package); -- takes exactly one package argument" >&2
+            usage
+            exit 2
+        fi
         if [[ $# -ne 1 ]]; then
             echo "-- takes exactly one package argument" >&2
             usage
