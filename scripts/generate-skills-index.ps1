@@ -93,7 +93,9 @@ function Add-SkillsSection {
 
     foreach ($skill in $SectionSkills | Sort-Object { $_.Name }) {
         $link = "[$($skill.Name)]($($skill.FilePath))"
-        $Output.Value += "| $link | $($skill.Description) |"
+        # Escape pipes so a description containing | cannot break the table row.
+        $description = $skill.Description -replace '\|', '\|'
+        $Output.Value += "| $link | $description |"
     }
 
     $Output.Value += ""
