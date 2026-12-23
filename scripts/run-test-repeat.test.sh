@@ -155,6 +155,17 @@ else
   report "all-zero count 000 is rejected without invoking go" fail
 fi
 
+# --- counts beyond bash's integer width are rejected --------------------------
+
+run_case "$case_dir/overflow-count" 0 --run TestFlaky --count 18446744073709551617 -- ./internal/api >"$case_dir/overflow-count.rc"
+if grep -q '^rc=2$' "$case_dir/overflow-count.rc" \
+  && [[ ! -e "$case_dir/overflow-count/go-args" ]] \
+  && grep -q 'got: 18446744073709551617' "$case_dir/overflow-count/out"; then
+  report "20-digit count is rejected instead of wrapping" pass
+else
+  report "20-digit count is rejected instead of wrapping" fail
+fi
+
 # --- a nonzero go exit propagates verbatim -----------------------------------
 
 run_case "$case_dir/go-failure" 7 --run TestFlaky --count 2 -- ./internal/api >"$case_dir/go-failure.rc"

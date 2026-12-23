@@ -121,8 +121,23 @@ if [[ ! "$count" =~ ^[0-9]+$ ]]; then
     usage
     exit 2
 fi
-# Normalize before arithmetic: a bare [[ "08" -lt 1 ]] would read 08 as an
-# invalid octal literal and abort instead of judging the value.
+# Normalize and bound as a string before bash arithmetic: fixed-width bash
+# integers silently wrap (a 20-digit count would convert to garbage), and a
+# bare [[ "08" -lt 1 ]] would read 08 as an invalid octal literal. Strip the
+# leading zeros, reject what remains empty or longer than 18 digits, then
+# convert base 10 — go still owns the final range judgment.
+count_original="$count"
+count="${count#"${count%%[!0]*}"}"
+if [[ -z "$count" ]]; then
+    echo "--count must be an integer >= 1, got: $count_original" >&2
+    usage
+    exit 2
+fi
+if [[ ${#count} -gt 18 ]]; then
+    echo "--count must be an integer >= 1 and <= 999999999999999999, got: $count_original" >&2
+    usage
+    exit 2
+fi
 count="$((10#$count))"
 if [[ "$count" -lt 1 ]]; then
     echo "--count must be an integer >= 1, got: $count" >&2

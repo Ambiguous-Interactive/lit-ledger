@@ -55,6 +55,13 @@ trap 'kill "$server_pid" 2>/dev/null || true' EXIT
 
 ready=0
 for _ in $(seq 1 "${SITE_LINK_READINESS_ATTEMPTS:-60}"); do
+    # Guard against a port squatter: if another server holds the port, the
+    # python server fails to bind and exits — and readiness could otherwise
+    # succeed against the wrong listener. A dead server refuses the crawl.
+    if ! kill -0 "$server_pid" 2>/dev/null; then
+        echo "run-site-link-check: the local server exited before answering on 127.0.0.1:$port (port already in use?); refusing to crawl whatever is listening there" >&2
+        exit 1
+    fi
     if curl -sf "http://127.0.0.1:$port/index.html" >/dev/null; then
         ready=1
         break

@@ -75,6 +75,10 @@ jobs:
         # one argument.
         env:
           LIT_LEDGER_UPLOAD_LOCK_TRACE: ${{ inputs.trace }}
+          # Verbose output when tracing so the emitted trace lines survive a
+          # passing run: go suppresses successful packages' output otherwise,
+          # and a green 200-repeat run is exactly the evidence worth keeping.
+          GOFLAGS: ${{ inputs.trace && '-v' || '' }}
           TEST_REPEAT_PACKAGE: ${{ inputs.package }}
           TEST_REPEAT_TEST: ${{ inputs.test }}
           TEST_REPEAT_COUNT: ${{ inputs.count }}

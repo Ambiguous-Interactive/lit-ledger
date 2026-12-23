@@ -119,7 +119,17 @@ run_check() {
 }
 
 work_root="$(mktemp -d)"
-trap 'rm -rf "$work_root"' EXIT
+squat_pid=""
+cleanup() {
+  # The readiness fixture's squatter can outlive an early set -e exit, so
+  # the EXIT trap reaps it before removing the workspace.
+  if [[ -n "$squat_pid" ]]; then
+    kill "$squat_pid" 2>/dev/null || true
+    wait "$squat_pid" 2>/dev/null || true
+  fi
+  rm -rf "$work_root"
+}
+trap cleanup EXIT
 
 # --- a healthy site passes with crawl output ----------------------------------
 
@@ -199,9 +209,10 @@ fi
 
 # --- readiness failure refuses to crawl an unrelated listener ------------------
 # A port held by a server that never answers /index.html (the occupied-port
-# failure mode) must exit nonzero with the readiness diagnostic instead of
-# crawling whatever is listening there. The env override keeps the window
-# short so this case cannot hang.
+# failure mode) must exit nonzero with a diagnostic instead of crawling
+# whatever is listening there. The squatted port makes the runner's own
+# server exit (bind failure), which the liveness guard catches immediately.
+# The env override keeps the window short so this case cannot hang.
 
 squat_port="$(free_port)"
 squat_pid=""
@@ -227,8 +238,9 @@ readiness_rc=0
   >"$work/out" 2>&1 || readiness_rc=$?
 kill "$squat_pid" 2>/dev/null || true
 wait "$squat_pid" 2>/dev/null || true
+squat_pid=""
 if [[ "$readiness_rc" != "0" ]] &&
-  grep -q "never answered on 127.0.0.1:$squat_port" "$work/out" &&
+  grep -q "127.0.0.1:$squat_port" "$work/out" &&
   grep -q "refusing to crawl" "$work/out"; then
   report "readiness failure refuses to crawl an unrelated listener" pass
 else
