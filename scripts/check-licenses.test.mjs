@@ -1133,7 +1133,6 @@ test("Podfile.lock PODS entries become the pods the lock pins", () => {
 test("a Podfile.lock subspec keeps its root pod's collected license", () => {
   const locked = filterPodsByLock(
     [{ name: "GPLWidget", version: "2.0.0", license: "GPL-3.0" }],
-    [],
     podfileLockPackages("PODS:\n  - GPLWidget/Core (1.0)\n"),
   );
   assert.deepEqual(locked.packages, [
@@ -1158,14 +1157,15 @@ test("a Podfile.lock subspec keeps its root pod's collected license", () => {
   assert.deepEqual(result.artifacts[0].unresolved, []);
 });
 
-test("a locked pod without a collected podspec reports its root as unresolved", () => {
+test("a locked pod without a collected podspec judges as NOASSERTION", () => {
   const locked = filterPodsByLock(
     [{ name: "Expo", version: "58.1.5", license: "MIT" }],
-    [],
     podfileLockPackages("PODS:\n  - Vanishing (2.0)\n"),
   );
-  assert.deepEqual(locked.packages, []);
-  assert.deepEqual(locked.unresolved, ["Vanishing"]);
+  assert.deepEqual(locked.packages, [
+    { name: "Vanishing", license: NO_LICENSE },
+  ]);
+  assert.deepEqual(locked.unresolved, []);
 });
 
 test("plain root-name lock entries keep narrowing as before", () => {
@@ -1174,17 +1174,19 @@ test("plain root-name lock entries keep narrowing as before", () => {
       { name: "Expo", version: "58.1.5", license: "MIT" },
       { name: "NotPinned", license: "MIT" },
     ],
-    ["NoLicensePod"],
     podfileLockPackages(
       "PODS:\n  - Expo (58.1.5)\n  - Vanishing (2.0)\n  - NoLicensePod/UI (1.0)\n",
     ),
   );
   assert.deepEqual(locked.packages, [
     { name: "Expo", version: "58.1.5", license: "MIT" },
+    // Both lock pins nobody collected judge as NOASSERTION: the lock's
+    // runtime classpath cannot contain an unjudged pod. The parser's
+    // output sorts by pod name.
+    { name: "NoLicensePod", license: NO_LICENSE },
+    { name: "Vanishing", license: NO_LICENSE },
   ]);
-  // The unresolved pod survives through its subspec lock entry, and the
-  // lock pin nobody collected reports its root name.
-  assert.deepEqual(locked.unresolved, ["NoLicensePod", "Vanishing"]);
+  assert.deepEqual(locked.unresolved, []);
 });
 
 test("podspec licenses resolve from the podspec or the package.json fallback", () => {
@@ -1291,18 +1293,14 @@ test("the React Native config maps its iOS dependencies to podspec files", () =>
 
 test("pod collections merge with the earlier entry winning per pod name", () => {
   const merged = mergePodCollections(
-    {
-      packages: [{ name: "Expo", license: "MIT" }],
-      unresolved: ["ExpoFileSystem"],
-    },
+    { packages: [{ name: "Expo", license: "MIT" }] },
     {
       packages: [
         { name: "Expo", license: "GPL-3.0" },
         { name: "RNScreens", license: "MIT" },
       ],
-      unresolved: ["ExpoFileSystem", "Yoga"],
     },
-    { packages: [{ name: "React", license: "MIT" }], unresolved: ["Expo"] },
+    { packages: [{ name: "React", license: "MIT" }] },
   );
   assert.deepEqual(
     merged.packages.map(({ name, license }) => [name, license]),
@@ -1312,17 +1310,7 @@ test("pod collections merge with the earlier entry winning per pod name", () => 
       ["React", "MIT"],
     ],
   );
-  assert.deepEqual(merged.unresolved, ["ExpoFileSystem", "Yoga"]);
-
-  // A name an earlier collection reported unresolved stays unresolved even
-  // when a later collection resolves it, so merging never loosens a
-  // judgment.
-  const keptUnresolved = mergePodCollections(
-    { packages: [], unresolved: ["Mystery"] },
-    { packages: [{ name: "Mystery", license: "MIT" }], unresolved: [] },
-  );
-  assert.deepEqual(keptUnresolved.packages, []);
-  assert.deepEqual(keptUnresolved.unresolved, ["Mystery"]);
+  assert.deepEqual(merged.unresolved, []);
 });
 
 test("Gradle dependency reports flatten to resolved coordinates", () => {

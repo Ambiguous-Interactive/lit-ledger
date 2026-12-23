@@ -49,6 +49,12 @@
       "reason": "Browser-support data that browserslist reads at build time, reached through expo -> @expo/metro-config -> browserslist. The app bundle does not include it. CC-BY-4.0 asks only for attribution and has no copyleft terms."
     },
     {
+      "artifact": "ios",
+      "package": "glog",
+      "license": "NOASSERTION",
+      "reason": "The podspec declares license type 'Google' with a COPYING file, which names no SPDX id and no license family, so the gate cannot map it. The COPYING that declaration points at is glog's BSD 3-Clause license text."
+    },
+    {
       "artifact": "android",
       "package": "expo.modules.asset:expo.modules.asset",
       "license": "NOASSERTION",

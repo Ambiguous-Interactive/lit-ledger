@@ -738,25 +738,21 @@ export const podfileLockPackages = (text) => {
 // print CocoaPods subspecs as "- Pod/Subspec (version)", and a subspec
 // inherits the root pod's attributes, so an entry matches by its root pod
 // name: a locked "Foo/Bar" keeps the collected podspec "Foo" and its
-// license. Lock entries whose root has no collected podspec (the lock pins
-// a pod no collected package shipped) report the root name as unresolved.
-// `packages` is the collected package array, `unresolved` the collected
-// unresolved pod names, and `lockPods` the podfileLockPackages(text) output.
-export const filterPodsByLock = (packages, unresolved, lockPods) => {
+// license. A lock entry whose root has no collected podspec (the lock pins
+// a pod no collected package shipped) judges as NOASSERTION — the gate
+// fails closed on it unless the policy excepts it with a reason.
+// `packages` is the collected package array and `lockPods` the
+// podfileLockPackages(text) output.
+export const filterPodsByLock = (packages, lockPods) => {
   const lockRoots = new Set(lockPods.map(({ name }) => name.split("/")[0]));
-  const collectedNames = new Set([
-    ...packages.map(({ name }) => name),
-    ...unresolved,
-  ]);
-  return {
-    packages: packages.filter(({ name }) => lockRoots.has(name)),
-    unresolved: [
-      ...new Set([
-        ...unresolved.filter((name) => lockRoots.has(name)),
-        ...[...lockRoots].filter((name) => !collectedNames.has(name)),
-      ]),
-    ],
-  };
+  const judged = packages.filter(({ name }) => lockRoots.has(name));
+  const collectedNames = new Set(judged.map(({ name }) => name));
+  for (const name of lockRoots) {
+    if (!collectedNames.has(name)) {
+      judged.push({ name, license: NO_LICENSE });
+    }
+  }
+  return { packages: judged, unresolved: [] };
 };
 
 // The React Native config's iOS dependencies as {name, podspecPath} pairs,
@@ -796,10 +792,13 @@ export const podspecPathsFromReactNativeConfig = (config) =>
 // the React Native config or the react-native package reports. A name
 // claimed unresolved earlier stays unresolved even when a later collection
 // resolved it, so the merge can never loosen a judgment.
+// Merges pod collections from several sources, first collection winning per
+// pod name: the expo-autolinked pods claim their names before the React
+// Native config's and the react-native support package's lists, so a pod
+// several sources resolve is judged once, from the most specific source.
 export const mergePodCollections = (...collections) => {
   const packages = [];
   const claimedNames = new Set();
-  const unresolved = [];
   for (const collection of collections) {
     for (const pkg of collection?.packages ?? []) {
       if (!claimedNames.has(pkg.name)) {
@@ -807,14 +806,8 @@ export const mergePodCollections = (...collections) => {
         packages.push(pkg);
       }
     }
-    for (const name of collection?.unresolved ?? []) {
-      if (!claimedNames.has(name)) {
-        claimedNames.add(name);
-        unresolved.push(name);
-      }
-    }
   }
-  return { packages, unresolved };
+  return { packages, unresolved: [] };
 };
 
 const packageJsonLicenseTerm = (value) => {
@@ -1238,6 +1231,11 @@ const podspecFiles = (dir) => {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name);
     if (entry.isDirectory()) {
+      // Test-fixture podspecs (Expo's SPM fixtures, for one) are not pods
+      // the build links; walking them would judge files nobody ships.
+      if (entry.name === "__tests__" || entry.name === "fixtures") {
+        continue;
+      }
       files.push(...podspecFiles(path));
     } else if (entry.name.endsWith(".podspec")) {
       files.push(path);
@@ -1246,14 +1244,15 @@ const podspecFiles = (dir) => {
   return files;
 };
 
-// Judges podspec files into a pod collection: the pod's name is its s.name,
-// falling back to the given fallbackName and then to the sibling
-// package.json's name, and its license is the podspec's own declaration or
-// the sibling package.json's. A pod whose license neither source names
-// reports as unresolved.
+// Judges podspec files into a pod collection: the pod's name is its s.name
+// or spec.name, falling back to the given fallbackName and then to the
+// sibling package.json's name, and its license is the podspec's own
+// declaration or the sibling package.json's. A pod whose license neither
+// source names judges as NOASSERTION and fails the gate unless the policy
+// excepts it with a reason — an unjudged pod would read as compliant
+// without evidence.
 const podCollectionFromPodspecs = (podspecs) => {
   const packages = new Map();
-  const unresolved = new Set();
   for (const { path, fallbackName } of podspecs) {
     const manifest = readJson(
       join(podDirWithPackageJson(path), "package.json"),
@@ -1265,19 +1264,15 @@ const podCollectionFromPodspecs = (podspecs) => {
       fallbackName ??
       manifest.name;
     const license = podspecLicense(text, manifest.license);
-    if (license) {
-      if (!packages.has(name)) {
-        packages.set(name, {
-          name,
-          ...(manifest.version ? { version: manifest.version } : {}),
-          license,
-        });
-      }
-    } else {
-      unresolved.add(name);
+    if (!packages.has(name)) {
+      packages.set(name, {
+        name,
+        ...(manifest.version ? { version: manifest.version } : {}),
+        license: license ?? NO_LICENSE,
+      });
     }
   }
-  return { packages: [...packages.values()], unresolved: [...unresolved] };
+  return { packages: [...packages.values()], unresolved: [] };
 };
 
 // The expo-modules-autolinking CLI's bin script, which the React Native
@@ -1435,18 +1430,14 @@ const collectIos = async (podfileLockText) => {
   const collectedPods =
     podfileLockText === undefined
       ? merged
-      : filterPodsByLock(
-          merged.packages,
-          merged.unresolved,
-          podfileLockPackages(podfileLockText),
-        );
+      : filterPodsByLock(merged.packages, podfileLockPackages(podfileLockText));
 
   return {
     id: "ios",
     ecosystem: "ios",
     title: "iOS (CocoaPods) — official app",
     packages: [...collectedPods.packages].sort(comparePackages),
-    unresolved: [...collectedPods.unresolved].sort(compareText),
+    unresolved: [],
     firstParty: [],
   };
 };
