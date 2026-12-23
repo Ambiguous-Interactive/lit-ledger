@@ -17,26 +17,26 @@ on:
   workflow_dispatch:
     inputs:
       package:
-        description: 'Go package pattern'
+        description: "Go package pattern"
         required: false
-        default: './internal/api'
+        default: "./internal/api"
         type: string
       test:
-        description: 'Go test -run pattern'
+        description: "Go test -run pattern"
         required: true
         type: string
       count:
-        description: 'Repeat count passed to go test -count'
+        description: "Repeat count passed to go test -count"
         required: false
-        default: '200'
+        default: "200"
         type: string
       runner:
-        description: 'GitHub runner label'
+        description: "GitHub runner label"
         required: false
-        default: 'macos-latest'
+        default: "macos-latest"
         type: string
       trace:
-        description: 'Enable LIT_LEDGER_UPLOAD_LOCK_TRACE diagnostics'
+        description: "Enable LIT_LEDGER_UPLOAD_LOCK_TRACE diagnostics"
         required: false
         default: true
         type: boolean
@@ -68,10 +68,18 @@ jobs:
           go-version-file: go.mod
 
       - name: Run repeated test
+        # Dispatch inputs reach the shell through environment variables —
+        # never interpolated into the command line — so a pattern like
+        # `$(reboot)` arrives as data, not as a substitution for the script
+        # to execute. The quoted variable references below keep each value
+        # one argument.
         env:
           LIT_LEDGER_UPLOAD_LOCK_TRACE: ${{ inputs.trace }}
+          TEST_REPEAT_PACKAGE: ${{ inputs.package }}
+          TEST_REPEAT_TEST: ${{ inputs.test }}
+          TEST_REPEAT_COUNT: ${{ inputs.count }}
         run: >
           bash scripts/run-test-repeat.sh
-          --run "${{ inputs.test }}"
-          --count "${{ inputs.count }}"
-          -- "${{ inputs.package }}"
+          --run "$TEST_REPEAT_TEST"
+          --count "$TEST_REPEAT_COUNT"
+          -- "$TEST_REPEAT_PACKAGE"

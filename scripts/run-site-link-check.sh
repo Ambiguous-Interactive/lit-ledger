@@ -15,11 +15,14 @@ set -euo pipefail
 #   bash scripts/run-site-link-check.sh <site-dir> [port]   # port defaults to 8123
 #
 # Readiness waits up to 60 x 0.5s for /index.html before the crawl starts;
-# a site whose index never answers fails the crawl instead of hanging.
-# The checker resolves scripts/check_site_links.py relative to this
-# script's location (the repository root), so the same invocation works
-# from any working directory. Exit code is the checker's: 0 green, 1 when
-# at least one link check failed.
+# a site whose index never answers (or a port already held by another
+# server) fails the run instead of crawling whatever is listening there.
+# SITE_LINK_READINESS_ATTEMPTS overrides the 60-attempt window (tests use
+# it to keep failure paths fast). The checker resolves
+# scripts/check_site_links.py relative to this script's location (the
+# repository root), so the same invocation works from any working
+# directory. Exit code is the checker's: 0 green, 1 when at least one link
+# check failed or readiness never succeeded.
 
 if [[ $# -lt 1 || $# -gt 2 ]]; then
     echo "run-site-link-check: usage: $0 <site-dir> [port]" >&2
@@ -50,11 +53,17 @@ python3 -B -m http.server "$port" --bind 127.0.0.1 --directory "$site_dir" &
 server_pid=$!
 trap 'kill "$server_pid" 2>/dev/null || true' EXIT
 
-for _ in $(seq 1 60); do
+ready=0
+for _ in $(seq 1 "${SITE_LINK_READINESS_ATTEMPTS:-60}"); do
     if curl -sf "http://127.0.0.1:$port/index.html" >/dev/null; then
+        ready=1
         break
     fi
     sleep 0.5
 done
+if [[ "$ready" -ne 1 ]]; then
+    echo "run-site-link-check: $site_dir never answered on 127.0.0.1:$port within the readiness window; refusing to crawl whatever is listening there" >&2
+    exit 1
+fi
 
 python3 -B scripts/check_site_links.py --base-url "http://127.0.0.1:$port"

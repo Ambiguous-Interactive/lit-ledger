@@ -134,6 +134,27 @@ else
   report "non-numeric count is rejected without invoking go" fail
 fi
 
+# --- leading-zero counts are normalized as base 10 ---------------------------
+
+run_case "$case_dir/leading-zero-count" 0 --run TestFlaky --count 08 -- ./internal/api >"$case_dir/leading-zero-count.rc"
+if grep -q '^rc=0$' "$case_dir/leading-zero-count.rc" \
+  && [[ "$(cat "$case_dir/leading-zero-count/go-args")" == "test ./internal/api -run TestFlaky -count 8" ]]; then
+  report "leading-zero count 08 is normalized to base-10 8" pass
+else
+  report "leading-zero count 08 is normalized to base-10 8" fail
+fi
+
+# --- all-zero counts are rejected --------------------------------------------
+
+run_case "$case_dir/all-zero-count" 0 --run TestFlaky --count 000 -- ./internal/api >"$case_dir/all-zero-count.rc"
+if grep -q '^rc=2$' "$case_dir/all-zero-count.rc" \
+  && [[ ! -e "$case_dir/all-zero-count/go-args" ]] \
+  && grep -q 'integer >= 1' "$case_dir/all-zero-count/out"; then
+  report "all-zero count 000 is rejected without invoking go" pass
+else
+  report "all-zero count 000 is rejected without invoking go" fail
+fi
+
 # --- a nonzero go exit propagates verbatim -----------------------------------
 
 run_case "$case_dir/go-failure" 7 --run TestFlaky --count 2 -- ./internal/api >"$case_dir/go-failure.rc"

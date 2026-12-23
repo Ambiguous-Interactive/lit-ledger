@@ -197,6 +197,45 @@ else
   sed -n '1,30p' "$work_b/out" >&2 || true
 fi
 
+# --- readiness failure refuses to crawl an unrelated listener ------------------
+# A port held by a server that never answers /index.html (the occupied-port
+# failure mode) must exit nonzero with the readiness diagnostic instead of
+# crawling whatever is listening there. The env override keeps the window
+# short so this case cannot hang.
+
+squat_port="$(free_port)"
+squat_pid=""
+python3 - "$squat_port" <<'PY' &
+import socket
+import sys
+import time
+
+listener = socket.socket()
+listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+listener.bind(("127.0.0.1", int(sys.argv[1])))
+listener.listen(1)
+listener.accept()
+time.sleep(15)
+PY
+squat_pid=$!
+work="$work_root/readiness"
+make_mirror "$work"
+write_fixture "$work" healthy
+readiness_rc=0
+(cd "$work" && SITE_LINK_READINESS_ATTEMPTS=2 timeout 60 \
+  bash scripts/run-site-link-check.sh _site "$squat_port") \
+  >"$work/out" 2>&1 || readiness_rc=$?
+kill "$squat_pid" 2>/dev/null || true
+wait "$squat_pid" 2>/dev/null || true
+if [[ "$readiness_rc" != "0" ]] &&
+  grep -q "never answered on 127.0.0.1:$squat_port" "$work/out" &&
+  grep -q "refusing to crawl" "$work/out"; then
+  report "readiness failure refuses to crawl an unrelated listener" pass
+else
+  report "readiness failure refuses to crawl an unrelated listener" fail
+  sed -n '1,30p' "$work/out" >&2 || true
+fi
+
 # --- bad usage fails loudly ------------------------------------------------------
 
 work="$work_root/usage"

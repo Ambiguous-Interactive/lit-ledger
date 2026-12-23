@@ -116,7 +116,15 @@ if [[ -z "$count" ]]; then
     usage
     exit 2
 fi
-if [[ ! "$count" =~ ^[0-9]+$ ]] || [[ "$count" -lt 1 ]]; then
+if [[ ! "$count" =~ ^[0-9]+$ ]]; then
+    echo "--count must be an integer >= 1, got: $count" >&2
+    usage
+    exit 2
+fi
+# Normalize before arithmetic: a bare [[ "08" -lt 1 ]] would read 08 as an
+# invalid octal literal and abort instead of judging the value.
+count="$((10#$count))"
+if [[ "$count" -lt 1 ]]; then
     echo "--count must be an integer >= 1, got: $count" >&2
     usage
     exit 2
