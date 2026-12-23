@@ -73,6 +73,12 @@ type S3GeneratedCoverStore struct {
 	// happen within lockTTL of the winner's write or the retry judges the
 	// winner's live hold stale and steals it, admitting two holders.
 	lockAttempts int
+
+	// observationProbe runs after an acquisition reads the lock object and
+	// before the takeover decision. Tests use it to hold every contender
+	// at the same observed version until all of them have read; it is nil
+	// in production.
+	observationProbe func()
 }
 
 var _ GeneratedCoverStore = (*S3GeneratedCoverStore)(nil)
@@ -174,6 +180,9 @@ func (s *S3GeneratedCoverStore) TryLockGeneratedEPUBCover(ctx context.Context, i
 		}
 		if err != nil {
 			return nil, err
+		}
+		if s.observationProbe != nil {
+			s.observationProbe()
 		}
 		if observed.body != generatedCoverReleasedMarker && time.Since(observed.lastModified) <= s.lockTTL {
 			return nil, ErrUploadStageBusy

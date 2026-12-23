@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync"
 	"testing"
 	"time"
 
@@ -181,6 +182,17 @@ func TestS3GeneratedCoverStoreStaleTakeoverAdmitsExactlyOneContender(t *testing.
 		busy    bool
 		err     error
 	}
+	// Both contenders must complete their read of the seeded stale version
+	// before either writes: a contender whose read lands after its rival's
+	// takeover observes a fresh hold and reports busy without ever racing
+	// the competing If-Match writes this contract exists to pin.
+	var arrivals sync.WaitGroup
+	arrivals.Add(2)
+	observed := make(chan struct{})
+	barrier := func() {
+		arrivals.Done()
+		<-observed
+	}
 	results := make(chan contenderResult, 2)
 	for range 2 {
 		go func() {
@@ -191,6 +203,7 @@ func TestS3GeneratedCoverStoreStaleTakeoverAdmitsExactlyOneContender(t *testing.
 			// re-observation would widen the window to the winner's fresh
 			// hold aging past the compressed TTL.
 			contender.lockAttempts = 1
+			contender.observationProbe = barrier
 			takeover, err := contender.TryLockGeneratedEPUBCover(ctx, id)
 			switch {
 			case err == nil:
@@ -202,6 +215,10 @@ func TestS3GeneratedCoverStoreStaleTakeoverAdmitsExactlyOneContender(t *testing.
 			}
 		}()
 	}
+	go func() {
+		arrivals.Wait()
+		close(observed)
+	}()
 	held := 0
 	var winnerRelease func() error
 	for range 2 {

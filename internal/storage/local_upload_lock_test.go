@@ -75,12 +75,15 @@ func TestTryLockUploadStageReportsExhaustedRepairs(t *testing.T) {
 	t.Cleanup(func() { uploadLockAcquireProbe = nil })
 	const key = "intake/9/10/9e5b7c58-9d70-4f47-a1c8-2a4b1e6e91d2/ebook"
 	release, err := provider.TryLockUploadStage(t.Context(), key)
-	if err != nil {
-		if release != nil {
-			_ = release()
+	if err != nil && release != nil {
+		if releaseErr := release(); releaseErr != nil {
+			t.Errorf("releasing after the failed acquire: %v", releaseErr)
 		}
-	} else {
-		_ = release()
+	}
+	if err == nil {
+		if releaseErr := release(); releaseErr != nil {
+			t.Errorf("releasing the unexpectedly acquired lock: %v", releaseErr)
+		}
 		t.Fatal("locking a stage whose lock directory keeps vanishing = nil error, want exhaustion")
 	}
 	if probes != uploadLockAcquireAttempts {
@@ -113,12 +116,16 @@ func TestTryLockUploadStageBusyUntilRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if contender, err := provider.TryLockUploadStage(t.Context(), key); !errors.Is(err, ErrUploadStageBusy) {
+	if contender, contenderErr := provider.TryLockUploadStage(t.Context(), key); !errors.Is(contenderErr, ErrUploadStageBusy) {
 		if contender != nil {
-			_ = contender()
+			if contenderErr := contender(); contenderErr != nil {
+				t.Errorf("releasing the unexpectedly acquired contender lock: %v", contenderErr)
+			}
 		}
-		_ = release()
-		t.Fatalf("contending lock error = %v, want stage busy", err)
+		if releaseErr := release(); releaseErr != nil {
+			t.Errorf("releasing the held lock: %v", releaseErr)
+		}
+		t.Fatalf("contending lock error = %v, want stage busy", contenderErr)
 	}
 	if err := release(); err != nil {
 		t.Fatal(err)
