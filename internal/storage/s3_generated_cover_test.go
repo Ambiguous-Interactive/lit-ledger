@@ -185,13 +185,20 @@ func TestS3GeneratedCoverStoreStaleTakeoverAdmitsExactlyOneContender(t *testing.
 	// Both contenders must complete their read of the seeded stale version
 	// before either writes: a contender whose read lands after its rival's
 	// takeover observes a fresh hold and reports busy without ever racing
-	// the competing If-Match writes this contract exists to pin.
+	// the competing If-Match writes this contract exists to pin. A
+	// contender that fails before its read never arrives, so the wait is
+	// bounded: a timed-out barrier proceeds against a single observation
+	// and the collected results fail the test on the contender's error.
+	observed := make(chan struct{})
+	const observationWindow = 30 * time.Second
 	var arrivals sync.WaitGroup
 	arrivals.Add(2)
-	observed := make(chan struct{})
 	barrier := func() {
 		arrivals.Done()
-		<-observed
+		select {
+		case <-observed:
+		case <-time.After(observationWindow):
+		}
 	}
 	results := make(chan contenderResult, 2)
 	for range 2 {
