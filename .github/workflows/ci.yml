@@ -1029,13 +1029,18 @@ jobs:
     #
     # BOOTSTRAP WINDOW: a base revision older than the checker (the
     # checker's own landing PR, or a base branch that predates it) has no
-    # checker to extract, so the step falls back to the PR-head copy and
-    # says so with a ::warning:: line. This is the only window in which
+    # checker to extract, so the step falls back to the PR's copy — run in
+    # git-range mode over the merge ref's second parent (the PR's own
+    # commits) and WITHOUT any token in its environment, so PR-controlled
+    # code never sees a credential. This is the only window in which
     # PR-controlled checker code runs: once the checker is on the default
     # branch, every default-branch-based pull request is judged by the
     # base-owned copy again, so a pull request can never weaken a gate
     # that already exists, and a weakened verdict from the bootstrap
-    # window gates only a base branch that itself lacks the gate.
+    # window gates only a base branch that itself lacks the gate. A push
+    # event has no PR base at all: it takes the checker's documented
+    # no-op pass, so the squash merge that lands the checker never judges
+    # its own GitHub-authored commit.
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -1055,17 +1060,21 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          BASE="${BASE_SHA:-HEAD^}"
+          BASE="${BASE_SHA:-}"
           CHECKER="$RUNNER_TEMP/dco-guard-base/scripts/check-dco-signoff.mjs"
           rm -rf "$RUNNER_TEMP/dco-guard-base"
           mkdir -p "$RUNNER_TEMP/dco-guard-base"
+          if [ -z "$BASE" ]; then
+            echo "DCO sign-off: no pull request or merge-group base (push event); documented no-op pass"
+            exit 0
+          fi
           if git cat-file -e "$BASE:scripts/check-dco-signoff.mjs" 2>/dev/null; then
             git archive "$BASE" -- scripts | tar -x -C "$RUNNER_TEMP/dco-guard-base"
-          else
-            echo "::warning::DCO checker missing at base $BASE; judged by this PR's own copy while the checker bootstraps onto the default branch"
-            CHECKER="scripts/check-dco-signoff.mjs"
+            node "$CHECKER" --pr="$PR_NUMBER"
+            exit
           fi
-          node "$CHECKER" --pr="$PR_NUMBER"
+          echo "::warning::DCO checker missing at base $BASE; judged by this PR's own token-less copy while the checker bootstraps onto the default branch"
+          env -u GITHUB_TOKEN -u GH_TOKEN -u GITHUB_REPOSITORY node scripts/check-dco-signoff.mjs --base="$BASE" --head=HEAD^2
 
       - name: Test DCO sign-off guard
         run: node --test scripts/check-dco-signoff.test.mjs

@@ -34,6 +34,7 @@ import {
   DCO_SIGNOFF_CHECK_STEP_NAME,
   DCO_SIGNOFF_INVOCATION,
   DCO_SIGNOFF_JOB_ID,
+  DCO_SIGNOFF_PUSH_NOOP,
   DCO_SIGNOFF_TEST_STEP_NAME,
   DCO_SIGNOFF_TEST_STEP_RUN,
   FORBIDDEN_PULL_REQUEST_TYPE,
@@ -2279,6 +2280,25 @@ test("the DCO gate must judge with a base-owned checker (bootstrap-aware)", () =
       ],
     },
     {
+      name: "bootstrap fallback runs with a token",
+      mutate: (workflow) => {
+        checkStep(workflow).run = DCO_SIGNOFF_CHECK_RUN.replace(
+          DCO_SIGNOFF_BOOTSTRAP_FALLBACK,
+          'node scripts/check-dco-signoff.mjs --base="$BASE" --head=HEAD^2',
+        );
+      },
+      want: [
+        `jobs.${DCO_SIGNOFF_JOB_ID} check step must fall back to ${DCO_SIGNOFF_BOOTSTRAP_FALLBACK} only when the base predates the checker`,
+      ],
+    },
+    {
+      name: "push-event no-op removed",
+      mutate: dropLineContaining(DCO_SIGNOFF_PUSH_NOOP),
+      want: [
+        `jobs.${DCO_SIGNOFF_JOB_ID} check step must keep the push-event no-op pass ("${DCO_SIGNOFF_PUSH_NOOP}")`,
+      ],
+    },
+    {
       name: "invocation removed",
       mutate: dropLineContaining(DCO_SIGNOFF_INVOCATION),
       want: [
@@ -2288,7 +2308,8 @@ test("the DCO gate must judge with a base-owned checker (bootstrap-aware)", () =
     {
       name: "pull_request_target referenced",
       mutate: (workflow) => {
-        checkStep(workflow).run = `${DCO_SIGNOFF_CHECK_RUN}\ngit checkout \${{ github.event.pull_request_target.sha }}`;
+        checkStep(workflow).run =
+          `${DCO_SIGNOFF_CHECK_RUN}\ngit checkout \${{ github.event.pull_request_target.sha }}`;
       },
       want: [
         `jobs.${DCO_SIGNOFF_JOB_ID} check step must not reference pull_request_target: the gate reads PR commit metadata through the API, it never checks out PR-controlled code with elevated context`,
@@ -2315,7 +2336,9 @@ test("the DCO gate must judge with a base-owned checker (bootstrap-aware)", () =
         );
         steps.unshift(testStep);
       },
-      want: [`jobs.${DCO_SIGNOFF_JOB_ID} must run the DCO gate before its tests`],
+      want: [
+        `jobs.${DCO_SIGNOFF_JOB_ID} must run the DCO gate before its tests`,
+      ],
     },
   ];
 

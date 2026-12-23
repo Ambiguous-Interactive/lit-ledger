@@ -4,34 +4,42 @@
 // CONTRIBUTING.md asks every contributor to certify the Developer
 // Certificate of Origin 1.1 with a `Signed-off-by:` trailer (`git commit
 // -s`) and states there is no CLA. Nothing verified that until now. This
-// check reads a pull request's commits and fails when one of them lacks a
-// `Signed-off-by:` trailer whose name and email exactly match the commit
-// author, or when the trailer carries no `<email>` at all. Exact,
-// case-included matching is deliberate: `git commit -s` copies the author
-// identity into the trailer, so a mismatch means the trailer certifies
-// someone other than the person who wrote the change.
+// check reads a pull request's commits and fails when none of them
+// carries a `Signed-off-by:` trailer whose name and email exactly match
+// the commit author, or when the only trailers carry no `<email>` at
+// all. Only the message's final paragraph — git's trailer block — is
+// parsed, so a sign-off line quoted in body prose certifies nothing.
+// Exact, case-included matching is deliberate: `git commit -s` copies the
+// author identity into the trailer, so a mismatch means the trailer
+// certifies someone other than the person who wrote the change.
 //
 // Recorded deviation beyond the issue text — GitHub bot commits are
-// exempt. A GitHub App identity commits with a `@users.noreply.github.com`
-// email whose local part ends in `[bot]` (for example
-// `49699333+dependabot[bot]@users.noreply.github.com`). Bots cannot sign
-// the DCO: there is no legal identity behind the account to certify with,
-// so a required trailer would block every automated dependency and
-// security PR indefinitely. The ecosystem's DCO checks exempt the same
-// accounts.
+// exempt. Bots cannot sign the DCO: there is no legal identity behind the
+// account to certify with, so a required trailer would block every
+// automated dependency and security PR indefinitely, and the ecosystem's
+// DCO checks exempt the same accounts. In API mode the exemption
+// requires GitHub's VERIFIED author identity (the commit's associated
+// account reports `type: "Bot"`); a contributor-controlled author email
+// shaped like a bot's never exempts anything. Only the git-range mode —
+// fixtures and the checker's bootstrap window, where no API exists —
+// falls back to the `...[bot]@users.noreply.github.com` email shape.
 //
-// Fork safety / trust model: on a pull_request event the checked-out merge
-// ref contains PR-controlled code, so CI must not execute this checkout's
-// copy of the script with the workflow GITHUB_TOKEN. The `dco-signoff` job
-// extracts this file from the event's BASE revision (`git archive | tar`,
-// the mechanism the OpenAPI shrink gate arms) and runs only that
-// base-owned copy, pointed at the PR by number through step env. A PR
-// cannot weaken the checker that judges it, and the checker executes
-// nothing from the PR — it reads commit metadata through the GitHub API
-// only. Events without a pull request (push, merge_group) pass as a
-// documented no-op: squash merges and merge-queue merge commits are
-// GitHub-authored and cannot carry contributor sign-offs, and the source
-// commits were already checked while the PR was open.
+// Fork safety / trust model: on a pull_request event the checked-out
+// merge ref contains PR-controlled code, so CI must not execute this
+// checkout's copy of the script with the workflow GITHUB_TOKEN. The
+// `dco-signoff` job extracts this file from the event's BASE revision
+// (`git archive | tar`, the mechanism the OpenAPI shrink gate arms) and
+// runs only that base-owned copy, pointed at the PR by number through
+// step env. A PR cannot weaken the checker that judges it, and the
+// checker executes nothing from the PR — it reads commit metadata through
+// the GitHub API only. While the base revision predates this checker
+// (its own landing window), the job falls back to the PR's copy run
+// WITHOUT any token, in git-range mode over the merge ref's second
+// parent; that window ends once the checker is on the default branch.
+// Events without a pull request (push, merge_group) pass as a documented
+// no-op: squash merges and merge-queue merge commits are GitHub-authored
+// and cannot carry contributor sign-offs, and the source commits were
+// already checked while the PR was open.
 //
 // Exit codes: 0 every checked commit is signed (or there was nothing to
 // check), 1 at least one commit violates the policy, 2 usage or
@@ -50,9 +58,10 @@ export const MAX_PAGES = 50;
 const HELP = `Usage: check-dco-signoff.mjs [--pr=NUMBER] [--repo=OWNER/NAME]
                          [--api=URL] [--base=SHA --head=SHA] [--git=PATH]
 
-Fails when a commit in the checked range lacks a Signed-off-by trailer
-matching its author. GitHub bot commits (a @users.noreply.github.com email
-whose local part ends in "[bot]") are exempt: bots cannot sign the DCO.
+Fails when a commit in the checked range has no Signed-off-by trailer
+block entry matching its author. GitHub bot commits are exempt: bots
+cannot sign the DCO. API mode exempts only GitHub-verified bot authors;
+git-range mode (fixtures) falls back to the bot-shaped noreply email.
 
   --pr=NUMBER      check the commits of that pull request, fetched from the
                    GitHub API with GITHUB_TOKEN (or GH_TOKEN); the empty
@@ -113,35 +122,45 @@ export const parseArgs = (argv) => {
   return options;
 };
 
-// The last Signed-off-by line of the message wins, whichever paragraph it
-// sits in: `git commit -s` appends it to the end, and a later trailer is
-// the contributor's latest certification. The trailer KEY is matched
-// case-insensitively with optional whitespace after the colon — git and
-// the DCO app accept those spellings — while the VALUE comparison stays
-// exact.
-export const parseSignedOffBy = (message) => {
+// The commit's sign-off trailers, parsed from the message's final
+// paragraph — git's trailer block, where `git commit -s` appends. Only
+// that block counts: a `Signed-off-by:` line in body prose, or in an
+// earlier paragraph, certifies nothing. Every trailer line in the block
+// is collected and a commit passes when ANY of them matches the author,
+// so a maintainer's later `git commit --amend -s` never invalidates the
+// author's own certification. The KEY is matched case-insensitively with
+// optional whitespace after the colon — git and the DCO app accept those
+// spellings — while the VALUE comparison stays exact.
+export const parseSignoffTrailers = (message) => {
   const lines = String(message ?? "")
     .replace(/\r\n?/g, "\n")
     .split("\n");
-  for (let index = lines.length - 1; index >= 0; index -= 1) {
+  let end = lines.length;
+  while (end > 0 && lines[end - 1].trim() === "") end -= 1;
+  let start = end;
+  while (start > 0 && lines[start - 1].trim() !== "") start -= 1;
+  const trailers = [];
+  for (let index = start; index < end; index += 1) {
     const match = /^signed-off-by:[ \t]*(.+?)[ \t]*$/i.exec(lines[index]);
     if (!match) continue;
     const withEmail = /^(.*)<([^<>]*)>$/.exec(match[1]);
-    if (withEmail) {
-      return {
-        name: withEmail[1].trim(),
-        email: withEmail[2].trim(),
-      };
-    }
-    // A trailer without an <email> block cannot match an author identity.
-    return { name: match[1].trim(), email: "" };
+    trailers.push(
+      withEmail
+        ? { name: withEmail[1].trim(), email: withEmail[2].trim() }
+        : { name: match[1].trim(), email: "" },
+    );
   }
-  return undefined;
+  return trailers;
 };
 
-// GitHub renders App-authored commits with a noreply email whose local
-// part ends in "[bot]", optionally behind a numeric namespacing prefix
-// (`49699333+dependabot[bot]@...`).
+// Git-mode identity heuristic: GitHub renders App-authored commits with a
+// noreply email whose local part ends in "[bot]", optionally behind a
+// numeric namespacing prefix (`49699333+dependabot[bot]@...`). Commit
+// metadata alone cannot prove the account is a bot, so the API mode never
+// uses this — it exempts only GitHub-verified bot authors (see
+// fetchPullCommits). The heuristic serves the git-range mode that
+// fixtures and the checker's bootstrap window run in, where no API is
+// available.
 export const isBotAuthor = (authorEmail) => {
   const email = String(authorEmail ?? "")
     .trim()
@@ -158,26 +177,26 @@ export const formatAuthor = (commit) =>
   `${commit.authorName ?? ""} <${commit.authorEmail ?? ""}>`;
 
 // The reason one commit violates the policy, or undefined when it passes:
-// an exempt bot, or a trailer whose name and email equal the author's.
+// a verified bot author, or a trailer block containing a sign-off whose
+// name and email equal the author's.
 export const commitViolation = (commit) => {
-  if (isBotAuthor(commit.authorEmail)) return undefined;
-  const signoff = parseSignedOffBy(commit.message);
-  if (!signoff) return "missing Signed-off-by trailer";
-  if (signoff.email === "") {
+  if (commit.authorIsBot === true) return undefined;
+  const trailers = parseSignoffTrailers(commit.message);
+  if (trailers.length === 0) return "missing Signed-off-by trailer";
+  const matches = trailers.some(
+    (trailer) =>
+      trailer.email !== "" &&
+      trailer.name === commit.authorName &&
+      trailer.email === commit.authorEmail,
+  );
+  if (matches) return undefined;
+  if (trailers.every((trailer) => trailer.email === "")) {
     return 'malformed Signed-off-by trailer (expected "Name <email>")';
   }
-  const mismatches = [];
-  if (signoff.name !== commit.authorName) {
-    mismatches.push(
-      `Signed-off-by name ${JSON.stringify(signoff.name)} does not match commit author ${JSON.stringify(commit.authorName ?? "")}`,
-    );
-  }
-  if (signoff.email !== commit.authorEmail) {
-    mismatches.push(
-      `Signed-off-by email ${JSON.stringify(signoff.email)} does not match commit author ${JSON.stringify(commit.authorEmail ?? "")}`,
-    );
-  }
-  return mismatches.length === 0 ? undefined : mismatches.join("; ");
+  const found = trailers
+    .map((trailer) => `${trailer.name} <${trailer.email}>`)
+    .join(", ");
+  return `no Signed-off-by trailer matches the commit author ${JSON.stringify(formatAuthor(commit))} (found: ${found})`;
 };
 
 // The pure core: commit descriptors in, violations out. A descriptor is
@@ -224,6 +243,10 @@ export const commitsFromGitLog = ({ gitRoot, base, head }) => {
         sha,
         authorName,
         authorEmail,
+        // Git metadata cannot verify the account behind the commit, so the
+        // email heuristic marks the exemption here; the API mode replaces
+        // it with GitHub's verified author identity.
+        authorIsBot: isBotAuthor(authorEmail),
         message: message.join("\x1f").replace(/^\n/, ""),
       };
     });
@@ -232,9 +255,23 @@ export const commitsFromGitLog = ({ gitRoot, base, head }) => {
 export const pullCommitQuery = ({ apiBase, repository, pr, page }) =>
   `${apiBase}/repos/${repository}/pulls/${pr}/commits?per_page=${PER_PAGE}&page=${page}`;
 
+export const pullQuery = ({ apiBase, repository, pr }) =>
+  `${apiBase}/repos/${repository}/pulls/${pr}`;
+
 // The commit descriptors of a pull request, following pagination until a
 // short page ends the list. Accepts `fetchImpl` so tests never touch the
 // network.
+//
+// Completeness: the commits endpoint caps what it returns (250 commits)
+// regardless of pagination, so a short page alone does not prove the end
+// of the list. The pull request's `commits` count is fetched first and the
+// verdict is refused (exit 2, never a pass) unless every reported commit
+// came back — a gate that cannot see all commits must fail, not guess.
+//
+// Bot identity: the API's associated `author` object is GitHub's verified
+// account for the commit, so `type === "Bot"` is the only exemption
+// signal here. A contributor-controlled author email shaped like a bot's
+// never exempts a commit on this path.
 export const fetchPullCommits = async ({
   pr,
   repository,
@@ -249,6 +286,20 @@ export const fetchPullCommits = async ({
     "X-GitHub-Api-Version": "2022-11-28",
   };
   if (token) headers.Authorization = `Bearer ${token}`;
+  const pullUrl = pullQuery({ apiBase, repository, pr });
+  const pullResponse = await fetchImpl(pullUrl, { headers });
+  if (!pullResponse.ok) {
+    throw new Error(
+      `GET ${pullUrl} failed with HTTP ${pullResponse.status} ${pullResponse.statusText}`,
+    );
+  }
+  const pull = await pullResponse.json();
+  const expectedCommits = pull?.commits;
+  if (!Number.isInteger(expectedCommits) || expectedCommits < 0) {
+    throw new Error(
+      `GET ${pullUrl} returned no usable commits count; refusing an incomplete verdict`,
+    );
+  }
   for (let page = 1; page <= maxPages; page += 1) {
     const url = pullCommitQuery({ apiBase, repository, pr, page });
     const response = await fetchImpl(url, { headers });
@@ -266,14 +317,19 @@ export const fetchPullCommits = async ({
         sha: entry.sha,
         authorName: entry.commit?.author?.name,
         authorEmail: entry.commit?.author?.email,
+        authorIsBot: entry.author?.type === "Bot",
         message: entry.commit?.message,
       });
     }
-    if (batch.length < PER_PAGE) return commits;
+    if (commits.length >= expectedCommits) return commits;
+    if (batch.length < PER_PAGE) break;
   }
-  throw new Error(
-    `pull request #${pr} exceeds ${maxPages * PER_PAGE} commits; refusing to page further`,
-  );
+  if (commits.length < expectedCommits) {
+    throw new Error(
+      `pull request #${pr} reports ${expectedCommits} commits but the commits API returned ${commits.length}; the endpoint caps its results, and the gate refuses a verdict over an incomplete list`,
+    );
+  }
+  return commits;
 };
 
 const report = (result, { commits, label, log, error }) => {

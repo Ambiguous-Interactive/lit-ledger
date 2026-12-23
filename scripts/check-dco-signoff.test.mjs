@@ -18,8 +18,9 @@ import {
   isBotAuthor,
   main,
   parseArgs,
-  parseSignedOffBy,
+  parseSignoffTrailers,
   pullCommitQuery,
+  pullQuery,
 } from "./check-dco-signoff.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -87,51 +88,63 @@ const runCheck = async (args = [], deps = {}) => {
 
 // --- Pure helpers -----------------------------------------------------------
 
-test("parseSignedOffBy reads the last trailer, tolerating key case and spacing", () => {
+test("parseSignoffTrailers reads the trailer block, tolerating key case and spacing", () => {
   assert.deepEqual(
-    parseSignedOffBy(
+    parseSignoffTrailers(
       `Work\n\nSigned-off-by: ${AUTHOR.name} <${AUTHOR.email}>\n`,
     ),
-    { name: AUTHOR.name, email: AUTHOR.email },
+    [{ name: AUTHOR.name, email: AUTHOR.email }],
   );
   assert.deepEqual(
-    parseSignedOffBy(`Work\n\nsigned-off-by: ${AUTHOR.name} <${AUTHOR.email}>`),
-    { name: AUTHOR.name, email: AUTHOR.email },
+    parseSignoffTrailers(`Work\n\nsigned-off-by: ${AUTHOR.name} <${AUTHOR.email}>`),
+    [{ name: AUTHOR.name, email: AUTHOR.email }],
   );
   assert.deepEqual(
-    parseSignedOffBy(
+    parseSignoffTrailers(
       `Work\n\nSIGNED-OFF-BY:\t  ${AUTHOR.name} <${AUTHOR.email}>  `,
     ),
-    { name: AUTHOR.name, email: AUTHOR.email },
+    [{ name: AUTHOR.name, email: AUTHOR.email }],
   );
   assert.deepEqual(
-    parseSignedOffBy("Work\n\nSigned-off-by:Jane <jane@example.invalid>"),
-    { name: "Jane", email: "jane@example.invalid" },
+    parseSignoffTrailers("Work\n\nSigned-off-by:Jane <jane@example.invalid>"),
+    [{ name: "Jane", email: "jane@example.invalid" }],
   );
-  // The most recent trailer is the contributor's latest certification.
+  // Every trailer in the block is collected, in order.
   assert.deepEqual(
-    parseSignedOffBy(
+    parseSignoffTrailers(
       `Work\n\nSigned-off-by: Old <old@example.invalid>\nSigned-off-by: ${AUTHOR.name} <${AUTHOR.email}>`,
     ),
-    { name: AUTHOR.name, email: AUTHOR.email },
+    [
+      { name: "Old", email: "old@example.invalid" },
+      { name: AUTHOR.name, email: AUTHOR.email },
+    ],
   );
   // CRLF bodies parse like LF bodies.
   assert.deepEqual(
-    parseSignedOffBy(
+    parseSignoffTrailers(
       `Work\r\n\r\nSigned-off-by: ${AUTHOR.name} <${AUTHOR.email}>\r\n`,
     ),
-    { name: AUTHOR.name, email: AUTHOR.email },
+    [{ name: AUTHOR.name, email: AUTHOR.email }],
   );
 });
 
-test("parseSignedOffBy reports absence and email-less trailers", () => {
-  assert.equal(parseSignedOffBy("Just a message, no trailer\n"), undefined);
-  assert.equal(parseSignedOffBy(""), undefined);
-  assert.equal(parseSignedOffBy(undefined), undefined);
-  assert.deepEqual(parseSignedOffBy("Signed-off-by: just a name"), {
-    name: "just a name",
-    email: "",
-  });
+test("parseSignoffTrailers ignores sign-off lines outside the final paragraph", () => {
+  // Body prose (even a well-formed trailer line) is not a certification
+  // when a later paragraph follows it.
+  assert.deepEqual(
+    parseSignoffTrailers(
+      `Work\n\nSigned-off-by: ${AUTHOR.name} <${AUTHOR.email}>\n\nNotes on the fix.\n`,
+    ),
+    [],
+  );
+  // Only the final paragraph is the trailer block; trailing blank lines do
+  // not create one.
+  assert.deepEqual(parseSignoffTrailers("Just a message, no trailer\n"), []);
+  assert.deepEqual(parseSignoffTrailers(""), []);
+  assert.deepEqual(parseSignoffTrailers(undefined), []);
+  assert.deepEqual(parseSignoffTrailers("Signed-off-by: just a name"), [
+    { name: "just a name", email: "" },
+  ]);
 });
 
 test("isBotAuthor exempts exactly the GitHub bot identities", () => {
@@ -173,7 +186,7 @@ test("a trailer naming or mailing someone else fails with the exact mismatch", (
         message: "Fix\n\nSigned-off-by: John Doe <jane@example.invalid>",
       }),
     ),
-    /Signed-off-by name "John Doe" does not match commit author "Jane Doe"/,
+    /no Signed-off-by trailer matches the commit author "Jane Doe <jane@example.invalid>" \(found: John Doe <jane@example.invalid>\)/,
   );
   assert.match(
     commitViolation(
@@ -181,7 +194,7 @@ test("a trailer naming or mailing someone else fails with the exact mismatch", (
         message: "Fix\n\nSigned-off-by: Jane Doe <john@example.invalid>",
       }),
     ),
-    /Signed-off-by email "john@example.invalid" does not match commit author "jane@example.invalid"/,
+    /no Signed-off-by trailer matches the commit author/,
   );
   // Exact means case-included: a case-derailed email is not the author.
   assert.match(
@@ -190,7 +203,7 @@ test("a trailer naming or mailing someone else fails with the exact mismatch", (
         message: "Fix\n\nSigned-off-by: Jane Doe <JANE@EXAMPLE.INVALID>",
       }),
     ),
-    /does not match commit author/,
+    /no Signed-off-by trailer matches the commit author/,
   );
   assert.equal(
     commitViolation(commit({ message: "Fix\n\nSigned-off-by: just a name" })),
@@ -198,14 +211,54 @@ test("a trailer naming or mailing someone else fails with the exact mismatch", (
   );
 });
 
-test("bot commits are exempt whether signed or not", () => {
+test("any trailer in the block matching the author passes, even with later co-signers", () => {
+  // A maintainer appending a trailer (`git commit --amend -s`, `git
+  // cherry-pick -s`) must not invalidate the author's own certification.
+  assert.equal(
+    commitViolation(
+      commit({
+        message: `Fix\n\nSigned-off-by: ${AUTHOR.name} <${AUTHOR.email}>\nSigned-off-by: Maintainer <maintainer@example.invalid>`,
+      }),
+    ),
+    undefined,
+  );
+  // The author's trailer anywhere in the block counts, not just the last.
+  assert.equal(
+    commitViolation(
+      commit({
+        message: `Fix\n\nSigned-off-by: Maintainer <maintainer@example.invalid>\nSigned-off-by: ${AUTHOR.name} <${AUTHOR.email}>`,
+      }),
+    ),
+    undefined,
+  );
+  // A prose line in an earlier paragraph is not a certification even when
+  // the trailer block later carries someone else's sign-off.
+  assert.match(
+    commitViolation(
+      commit({
+        message: `Fix\n\nSigned-off-by: ${AUTHOR.name} <${AUTHOR.email}>\n\nCo-authored-by examples below.\n\nSigned-off-by: Maintainer <maintainer@example.invalid>`,
+      }),
+    ),
+    /no Signed-off-by trailer matches the commit author/,
+  );
+});
+
+test("verified bot commits are exempt whether signed or not; a bot-shaped email is not", () => {
   const bot = commit({
     authorName: "dependabot[bot]",
     authorEmail: "49699333+dependabot[bot]@users.noreply.github.com",
     message: "Bump vite from 5 to 6\n",
+    authorIsBot: true,
   });
   assert.equal(commitViolation(bot), undefined);
   assert.deepEqual(evaluateSignoffs([bot]), { ok: true, violations: [] });
+  // The API mode exempts only GitHub's verified identity: the same commit
+  // WITHOUT the verified flag (a contributor-controlled bot-shaped email)
+  // violates the policy.
+  assert.match(
+    commitViolation({ ...bot, authorIsBot: undefined }),
+    /missing Signed-off-by trailer/,
+  );
 });
 
 test("mixed commits report every violation and keep the passing ones quiet", () => {
@@ -219,6 +272,7 @@ test("mixed commits report every violation and keep the passing ones quiet", () 
     authorName: "dependabot[bot]",
     authorEmail: "dependabot[bot]@users.noreply.github.com",
     message: "Bump\n",
+    authorIsBot: true,
   });
   const renamed = commit({
     sha: "dddd4444",
@@ -231,7 +285,7 @@ test("mixed commits report every violation and keep the passing ones quiet", () 
     ["aaaa1111", "dddd4444"],
   );
   assert.match(result.violations[0].reason, /missing Signed-off-by/);
-  assert.match(result.violations[1].reason, /name "Someone Else"/);
+  assert.match(result.violations[1].reason, /no Signed-off-by trailer matches/);
   assert.deepEqual(formatAuthor(unsigned), "Jane Doe <jane@example.invalid>");
 });
 
@@ -322,6 +376,26 @@ test("--pr mode fails closed on an API error", async () => {
   assert.match(run.err, /HTTP 403 Forbidden/);
 });
 
+// A fetch stub that answers the pull request endpoint (its `commits` count)
+// and hands the given pages to the commits endpoint in order.
+const pullStub = ({ commits, pages }) => {
+  const requested = [];
+  const fetchImpl = async (url) => {
+    requested.push(String(url));
+    if (String(url) === pullQuery({ apiBase: DEFAULT_API_BASE, repository: "octo/hello-world", pr: "7" })) {
+      return { ok: true, status: 200, statusText: "OK", json: async () => ({ commits }) };
+    }
+    const page = Number(new URL(url).searchParams.get("page"));
+    return {
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      json: async () => pages[page - 1] ?? [],
+    };
+  };
+  return { requested, fetchImpl };
+};
+
 test("--pr mode paginates the commits API and evaluates each page", async () => {
   // A full first page is what sends the fetcher to page 2.
   const signedMessage = `work\n\nSigned-off-by: ${AUTHOR.name} <${AUTHOR.email}>\n`;
@@ -340,23 +414,14 @@ test("--pr mode paginates the commits API and evaluates each page", async () => 
       },
     ],
   ];
-  const requested = [];
-  const fetchImpl = async (url) => {
-    requested.push(String(url));
-    const page = Number(new URL(url).searchParams.get("page"));
-    return {
-      ok: true,
-      status: 200,
-      statusText: "OK",
-      json: async () => pages[page - 1],
-    };
-  };
+  const { requested, fetchImpl } = pullStub({ commits: 101, pages });
   const run = await runCheck(["--pr=7", "--repo=octo/hello-world"], {
     env: {},
     fetchImpl,
   });
   assert.equal(run.code, 1);
   assert.deepEqual(requested, [
+    pullQuery({ apiBase: DEFAULT_API_BASE, repository: "octo/hello-world", pr: "7" }),
     pullCommitQuery({
       apiBase: DEFAULT_API_BASE,
       repository: "octo/hello-world",
@@ -372,14 +437,87 @@ test("--pr mode paginates the commits API and evaluates each page", async () => 
   ]);
   assert.match(
     run.err,
-    /sha-3 John Doe <john@example.invalid>: Signed-off-by email "jane@example.invalid" does not match commit author "john@example.invalid"/,
+    /sha-3 John Doe <john@example.invalid>: no Signed-off-by trailer matches the commit author "John Doe <john@example.invalid>" \(found: John Doe <jane@example.invalid>\)/,
   );
+});
+
+test("--pr mode refuses a verdict when the API returned fewer commits than the pull request reports", async () => {
+  // The commits endpoint caps its results; a short page alone does not
+  // prove completeness, so the pull request's own count is the authority.
+  const signedMessage = `work\n\nSigned-off-by: ${AUTHOR.name} <${AUTHOR.email}>\n`;
+  const pages = [
+    Array.from({ length: 100 }, (_, index) => ({
+      sha: `signed-${index}`,
+      commit: { author: { ...AUTHOR }, message: signedMessage },
+    })),
+    Array.from({ length: 100 }, (_, index) => ({
+      sha: `signed-more-${index}`,
+      commit: { author: { ...AUTHOR }, message: signedMessage },
+    })),
+    Array.from({ length: 50 }, (_, index) => ({
+      sha: `signed-rest-${index}`,
+      commit: { author: { ...AUTHOR }, message: signedMessage },
+    })),
+    [],
+  ];
+  const { fetchImpl } = pullStub({ commits: 300, pages });
+  const run = await runCheck(["--pr=7", "--repo=octo/hello-world"], {
+    env: {},
+    fetchImpl,
+  });
+  assert.equal(run.code, 2);
+  assert.match(
+    run.err,
+    /reports 300 commits but the commits API returned 250.*refuses a verdict over an incomplete list/s,
+  );
+});
+
+test("--pr mode exempts only GitHub-verified bot authors", async () => {
+  const pages = [
+    [
+      {
+        sha: "verified-bot",
+        author: { login: "dependabot[bot]", type: "Bot" },
+        commit: {
+          author: {
+            name: "dependabot[bot]",
+            email: "49699333+dependabot[bot]@users.noreply.github.com",
+          },
+          message: "Bump vite from 5 to 6\n",
+        },
+      },
+      {
+        // A contributor-controlled author email shaped like a bot's never
+        // exempts the commit: only the verified identity does.
+        sha: "forged-email",
+        author: { login: "attacker", type: "User" },
+        commit: {
+          author: {
+            name: "attacker",
+            email: "attacker[bot]@users.noreply.github.com",
+          },
+          message: "Hostile change\n",
+        },
+      },
+    ],
+  ];
+  const { fetchImpl } = pullStub({ commits: 2, pages });
+  const run = await runCheck(["--pr=7", "--repo=octo/hello-world"], {
+    env: {},
+    fetchImpl,
+  });
+  assert.equal(run.code, 1);
+  assert.match(run.err, /forged-email/);
+  assert.doesNotMatch(run.err, /verified-bot/);
 });
 
 test("--pr mode falls back to GITHUB_REPOSITORY and env API overrides", async () => {
   const requested = [];
   const fetchImpl = async (url) => {
     requested.push(String(url));
+    if (String(url) === pullQuery({ apiBase: "https://github.example.invalid/api", repository: "octo/hello-world", pr: "42" })) {
+      return { ok: true, status: 200, statusText: "OK", json: async () => ({ commits: 0 }) };
+    }
     return { ok: true, status: 200, statusText: "OK", json: async () => [] };
   };
   const run = await runCheck(["--pr=42"], {
@@ -393,11 +531,10 @@ test("--pr mode falls back to GITHUB_REPOSITORY and env API overrides", async ()
   assert.equal(run.code, 0);
   assert.equal(
     requested[0],
-    pullCommitQuery({
+    pullQuery({
       apiBase: "https://github.example.invalid/api",
       repository: "octo/hello-world",
       pr: "42",
-      page: 1,
     }),
   );
 });

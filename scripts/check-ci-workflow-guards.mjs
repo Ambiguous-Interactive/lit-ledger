@@ -181,23 +181,29 @@ export const DCO_SIGNOFF_BASE_EXTRACTION =
 export const DCO_SIGNOFF_BOOTSTRAP_WARNING =
   "::warning::DCO checker missing at base";
 export const DCO_SIGNOFF_BOOTSTRAP_FALLBACK =
-  'CHECKER="scripts/check-dco-signoff.mjs"';
+  'env -u GITHUB_TOKEN -u GH_TOKEN -u GITHUB_REPOSITORY node scripts/check-dco-signoff.mjs --base="$BASE" --head=HEAD^2';
+export const DCO_SIGNOFF_PUSH_NOOP =
+  "DCO sign-off: no pull request or merge-group base (push event); documented no-op pass";
 export const DCO_SIGNOFF_INVOCATION = 'node "$CHECKER" --pr="$PR_NUMBER"';
 // The check step's run block assembled from those fragments: the anti-drift
 // test compares it with the step parsed from the real ci.yml, so an edit to
 // either side must land on both or fail the guard.
 export const DCO_SIGNOFF_CHECK_RUN = [
-  'BASE="${BASE_SHA:-HEAD^}"',
+  'BASE="${BASE_SHA:-}"',
   'CHECKER="$RUNNER_TEMP/dco-guard-base/scripts/check-dco-signoff.mjs"',
   'rm -rf "$RUNNER_TEMP/dco-guard-base"',
   'mkdir -p "$RUNNER_TEMP/dco-guard-base"',
+  'if [ -z "$BASE" ]; then',
+  `  echo "${DCO_SIGNOFF_PUSH_NOOP}"`,
+  "  exit 0",
+  "fi",
   `if ${DCO_SIGNOFF_BASE_OWNERSHIP_GUARD} 2>/dev/null; then`,
   `  ${DCO_SIGNOFF_BASE_EXTRACTION}`,
-  "else",
-  `  echo "${DCO_SIGNOFF_BOOTSTRAP_WARNING} $BASE; judged by this PR's own copy while the checker bootstraps onto the default branch"`,
-  `  ${DCO_SIGNOFF_BOOTSTRAP_FALLBACK}`,
+  `  ${DCO_SIGNOFF_INVOCATION}`,
+  "  exit",
   "fi",
-  DCO_SIGNOFF_INVOCATION,
+  `echo "${DCO_SIGNOFF_BOOTSTRAP_WARNING} $BASE; judged by this PR's own token-less copy while the checker bootstraps onto the default branch"`,
+  DCO_SIGNOFF_BOOTSTRAP_FALLBACK,
 ].join("\n");
 // Full history so the event's base commit is resolvable; like the secret
 // scan, the checkout keeps no credentials for the code it runs.
@@ -1703,7 +1709,10 @@ const validateDcoSignoffJob = (jobs, errors) => {
     (step) => stepName(step) === DCO_SIGNOFF_CHECK_STEP_NAME,
   );
   if (checkStepIndex === -1) {
-    record(errors, `jobs.${jobId} must include step '${DCO_SIGNOFF_CHECK_STEP_NAME}'`);
+    record(
+      errors,
+      `jobs.${jobId} must include step '${DCO_SIGNOFF_CHECK_STEP_NAME}'`,
+    );
     return;
   }
   const checkStep = asArray(job.steps)[checkStepIndex];
@@ -1740,8 +1749,9 @@ const validateDcoSignoffJob = (jobs, errors) => {
     );
   }
   // The bootstrap window (a base revision older than the checker) must stay
-  // loud: the fallback to the PR-head copy is the one place PR-controlled
-  // checker code can run.
+  // loud and credential-free: the fallback to the PR-head copy is the one
+  // place PR-controlled checker code can run, so it must strip the token
+  // from its environment and mark itself with the loud warning.
   if (!runContainsText(run, DCO_SIGNOFF_BOOTSTRAP_WARNING)) {
     record(
       errors,
@@ -1752,6 +1762,14 @@ const validateDcoSignoffJob = (jobs, errors) => {
     record(
       errors,
       `jobs.${jobId} check step must fall back to ${DCO_SIGNOFF_BOOTSTRAP_FALLBACK} only when the base predates the checker`,
+    );
+  }
+  // A push event has no PR base and no PR commits to judge; the squash
+  // merge that lands the checker must not be judged by its own fallback.
+  if (!runContainsText(run, DCO_SIGNOFF_PUSH_NOOP)) {
+    record(
+      errors,
+      `jobs.${jobId} check step must keep the push-event no-op pass ("${DCO_SIGNOFF_PUSH_NOOP}")`,
     );
   }
   if (!runContainsLine(run, DCO_SIGNOFF_INVOCATION)) {
@@ -1774,7 +1792,11 @@ const validateDcoSignoffJob = (jobs, errors) => {
     line: DCO_SIGNOFF_TEST_STEP_RUN,
     label: "DCO sign-off guard tests",
   });
-  if (checkStepIndex !== -1 && testStepIndex !== -1 && testStepIndex < checkStepIndex) {
+  if (
+    checkStepIndex !== -1 &&
+    testStepIndex !== -1 &&
+    testStepIndex < checkStepIndex
+  ) {
     record(errors, `jobs.${jobId} must run the DCO gate before its tests`);
   }
 };
