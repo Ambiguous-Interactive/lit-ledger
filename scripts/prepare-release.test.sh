@@ -117,7 +117,9 @@ fi
 
 work="$work_root/missing-repo"
 write_fixture "$work"
-out="$(run_target "$work" SYFT_PATH="$work/tools/syft")"
+# GITHUB_REPOSITORY= (explicitly empty): Actions runners export it globally,
+# so the missing-input path must be exercised hermetically.
+out="$(run_target "$work" SYFT_PATH="$work/tools/syft" GITHUB_REPOSITORY=)"
 if [[ "$out" == "rc=1" ]] && grep -q "GITHUB_REPOSITORY" "$work/out"; then
   report "a missing GITHUB_REPOSITORY fails naming the variable" pass
 else
