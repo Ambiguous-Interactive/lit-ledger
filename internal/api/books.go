@@ -106,6 +106,12 @@ type bookSeriesDTO struct {
 // the book fields directly (there are several — the web UI, migration tests)
 // keep working without changes.
 //
+// The embedded Book's CoverImagePath is the one field the payload strips
+// per caller: it is operator-facing filesystem layout (a path relative to
+// the active Calibre library root), so buildBookDetailDTO clears it unless
+// the caller may administer the book's library — mirroring how bookListDTO
+// never carries it at all. See principalMaySeeCoverPath.
+//
 // HasCover is a purely-derived boolean: true iff CoverImagePath or
 // CoverImageURL is non-empty. It never touches the filesystem — the web UI
 // uses it as a cheap gate for "should I request /api/books/{id}/cover or
@@ -141,7 +147,9 @@ type bookDetailDTO struct {
 // The detail DTO keeps the raw paths for the admin edit flow
 // (`GET /api/books/{id}` is consumed by BookForm.tsx which needs to
 // pre-fill the CoverImagePath text input); the list endpoint has no
-// such flow.
+// such flow. On the detail surface the path is likewise admin-only:
+// buildBookDetailDTO strips it for callers who may not administer the
+// book's library.
 type bookListDTO struct {
 	ID              int64           `json:"id"`
 	Title           string          `json:"title"`
@@ -231,6 +239,21 @@ func safeExternalCoverURL(raw string) string {
 		return ""
 	}
 	return u.String()
+}
+
+// principalMaySeeCoverPath reports whether the caller may receive the
+// operator-facing coverImagePath on a book detail payload: an instance
+// admin, or an active library_admin of the book's own library. This mirrors
+// the list DTO's standing rule that filesystem layout detail never reaches
+// members — coverImagePath names the server's Calibre library layout, and
+// the only client flow that consumes it (the BookForm admin edit pre-fill)
+// belongs to those admins. Legacy read-side library id 0 is normalized by
+// AuthPrincipal.IsLibraryAdminOf, so callers pass the book's raw owner id.
+// Contributors keep their write path (PUT still accepts coverImagePath and
+// an absent key preserves the stored column); they just no longer read the
+// stored value back.
+func principalMaySeeCoverPath(principal *services.AuthPrincipal, libraryID int64) bool {
+	return principal != nil && principal.IsLibraryAdminOf(libraryID)
 }
 
 // BookHandler handles HTTP requests for book resources.
@@ -514,12 +537,16 @@ func (h *BookHandler) GetByID(c *echo.Context) error {
 	}
 
 	ctx := c.Request().Context()
-	book, err := h.bookVisibleToPrincipal(c, id)
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	book, err := h.svc.GetByIDForPrincipal(ctx, principal, id)
 	if err != nil {
 		return handleError(c, err)
 	}
 
-	dto := h.buildBookDetailDTO(ctx, book)
+	dto := h.buildBookDetailDTO(ctx, book, principal)
 	return c.JSON(http.StatusOK, ItemResponse[bookDetailDTO]{Data: dto})
 }
 
@@ -532,8 +559,19 @@ func (h *BookHandler) GetByID(c *echo.Context) error {
 // which lets React Query mutations populate the cache with `hasCover`,
 // `formats`, `editions`, etc. (otherwise the cache shape diverges and the
 // detail page reverts on the next refetch).
-func (h *BookHandler) buildBookDetailDTO(ctx context.Context, book *models.Book) bookDetailDTO {
+//
+// The operator-facing coverImagePath is cleared unless the principal may
+// administer the book's library (see principalMaySeeCoverPath) — the one
+// caller-dependent field on an otherwise caller-independent shape, so the
+// React Query cache never mixes member-visible and admin-visible payload
+// variants of the same key.
+func (h *BookHandler) buildBookDetailDTO(ctx context.Context, book *models.Book, principal *services.AuthPrincipal) bookDetailDTO {
 	dto := bookDetailDTO{Book: *book, HasCover: bookHasCover(*book)}
+	if !principalMaySeeCoverPath(principal, book.LibraryID) {
+		// omitempty drops the JSON key entirely, so member-facing payloads
+		// carry no coverImagePath key at all rather than an empty string.
+		dto.CoverImagePath = ""
+	}
 	if book.PublisherID != nil {
 		if pub, err := h.svc.GetPublisherByID(ctx, *book.PublisherID); err == nil {
 			dto.Publisher = &bookPublisherDTO{ID: pub.ID, Name: pub.Name}
@@ -1028,7 +1066,7 @@ func (h *BookHandler) Update(c *echo.Context) error {
 		return handleError(c, err)
 	}
 
-	dto := h.buildBookDetailDTO(ctx, updated)
+	dto := h.buildBookDetailDTO(ctx, updated, principal)
 	return c.JSON(http.StatusOK, ItemResponse[bookDetailDTO]{Data: dto})
 }
 

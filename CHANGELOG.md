@@ -453,6 +453,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Security
 
+- Book detail responses no longer disclose the server's Calibre library layout to members. `GET /api/books/{id}` (and the response body of a successful `PUT /api/books/{id}`) now includes the operator-facing `coverImagePath` only when the caller is an instance admin or an admin of the book's owning library; every other caller's payload omits the key entirely, matching the list endpoint, which never carried it. Members keep rendering covers through `hasCover`, `coverImageUrl` and the cover endpoint, and write paths are unchanged — a `PUT` body without the key still preserves the stored column. The admin edit form's cover-path pre-fill keeps working for admin callers. `docs/openapi.yaml` documents the field as admin-only and the generated domain type reflects the split.
+
 - Build the server and supervisor with Go 1.27.5, which fixes standard-library vulnerabilities flagged by the backend scan.
 
 - OPDS EPUB and cover lookups recheck the reading-device credential before opening the copy. Revoking one device leaves the reader's other credentials active.

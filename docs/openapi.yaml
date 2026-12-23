@@ -1922,10 +1922,13 @@ paths:
         The detail payload carries the resolved publisher and series display
         objects, the Calibre-observed format set, and the cross-source
         edition list, and reports hasCover so clients can render the cover
-        placeholder without round-tripping the cover endpoint. Filesystem
-        cover paths are operator-facing fields consumed by the admin edit
-        flow; clients that only render covers use hasCover and the cover
-        endpoint instead.
+        placeholder without round-tripping the cover endpoint. The
+        filesystem cover path (coverImagePath) is an operator-facing field
+        consumed by the admin edit flow: it is present only when the caller
+        is an instance admin or an admin of the book's library, and the key
+        is omitted from every other caller's payload. Clients that only
+        render covers use hasCover, coverImageUrl, and the cover endpoint
+        instead.
       tags:
         - books
       parameters:
@@ -3410,10 +3413,12 @@ components:
       additionalProperties: false
       description: >
         The GET /api/books/{id} payload. It carries every list-payload field
-        plus the library id, the operator-facing cover path, and the resolved
-        publisher / series / format / edition surfaces, mirroring the
-        server's bookDetailDTO, which embeds the Book model. Flattened rather
-        than allOf-extended because BookPayload is closed.
+        plus the library id, the resolved publisher / series / format /
+        edition surfaces, and — for callers who may administer the book's
+        library (instance admins and the book's library admins) — the
+        operator-facing cover path, mirroring the server's bookDetailDTO,
+        which embeds the Book model. Flattened rather than allOf-extended
+        because BookPayload is closed.
       required:
         - id
         - libraryId
@@ -3449,6 +3454,11 @@ components:
           type: number
         coverImagePath:
           type: string
+          description: >
+            Admin-only. Calibre-relative filesystem path of the local cover
+            file, consumed by the admin edit flow. Present only when the
+            caller is an instance admin or an admin of the book's library;
+            other callers receive the payload without this key.
         coverImageUrl:
           type: string
         publisherId:
