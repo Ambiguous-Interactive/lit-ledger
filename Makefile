@@ -333,6 +333,9 @@ test-scripts-shell:
 	bash scripts/export-public-tree.test.sh
 	bash scripts/assemble-docs-site.test.sh
 	bash scripts/run-site-link-check.test.sh
+	bash scripts/build-mobile-preview-apk.test.sh
+	bash scripts/install-maestro.test.sh
+	bash scripts/prepare-release.test.sh
 	bash scripts/run-test-repeat.test.sh
 
 test-line-endings-contracts: ## Verify tracked text files have LF endings in the git index

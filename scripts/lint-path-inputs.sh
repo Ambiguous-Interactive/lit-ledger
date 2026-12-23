@@ -4,7 +4,7 @@
 #
 # Guardrail against bare <Input> fields for server-side filesystem paths.
 # Every UI that collects a filesystem path MUST use <PathInputWithBrowser>
-# from @/components/filesystem. See .llm/skills/ui-path-inputs.md.
+# from @/components/filesystem. See .llm/skills/ui-path-inputs/SKILL.md.
 #
 # This is the "belt" half of a belt-and-suspenders setup. The custom
 # ESLint rule `lit-ledger/no-bare-path-input` (see
@@ -153,7 +153,7 @@ if [[ $violations -gt 0 ]]; then
     echo "" >&2
     echo "Use <PathInputWithBrowser> from @/components/filesystem for any" >&2
     echo "server-side filesystem path field. See:" >&2
-    echo "  .llm/skills/ui-path-inputs.md" >&2
+    echo "  .llm/skills/ui-path-inputs/SKILL.md" >&2
     echo "  web/src/components/filesystem/PathInputWithBrowser.tsx" >&2
     echo "" >&2
     echo "If this is genuinely NOT a server filesystem path, mark the element" >&2

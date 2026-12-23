@@ -18,7 +18,7 @@
 # with docker/docker-compose.yml's defaults so the dev path exercises the
 # same surface production does -- this is enforced by the
 # scripts/lint-runtime-gid-shared.sh contract; see also
-# `.llm/skills/dependency-autohost.md` rule 9.
+# `.llm/skills/dependency-autohost/SKILL.md` rule 9.
 #
 # IMPORTANT: this file lists ONLY the supervisor service. The supervisor
 # itself owns the lifecycle of the dep containers (calibre, ollama) — see

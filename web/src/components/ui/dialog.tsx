@@ -233,7 +233,7 @@ function DialogContent({
         so clicks inside the modal don't bubble to the overlay and
         dismiss it. It is not an interactive target itself (focus lives
         on the dialog via tabIndex={-1} + keyboard listeners at the
-        document level). See .llm/skills/ui-cursor-affordance.md for the
+        document level). See .llm/skills/ui-cursor-affordance/SKILL.md for the
         "stop-propagation container" escape hatch.
       */}
       {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/click-events-have-key-events */}

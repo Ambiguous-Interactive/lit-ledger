@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-04-13
 - Deciders: lit-ledger maintainers
-- Related skill: [.llm/skills/calibre-multi-library.md](../../.llm/skills/calibre-multi-library.md)
+- Related skill: [.llm/skills/calibre-multi-library/SKILL.md](../../.llm/skills/calibre-multi-library/SKILL.md)
 - Related migrations: `internal/db/migrations/013_file_hash_index.sql`,
   `internal/db/migrations/014_calibre_presence.sql`,
   `internal/db/migrations/015_calibre_schedules.sql`
@@ -134,7 +134,7 @@ implementation began:
    - Property and fuzz tests (symmetry, transitivity, determinism,
      panic recovery, clock-skew clamp).
    - This ADR plus the
-     [calibre-multi-library](../../.llm/skills/calibre-multi-library.md)
+     [calibre-multi-library](../../.llm/skills/calibre-multi-library/SKILL.md)
      skill, cross-linked from `.llm/skills-index.md`.
 
 ## Decision
@@ -146,7 +146,7 @@ per-library per-kind schedules backed by SQLite and driven by
 four-layer codification strategy.
 
 The normative Do-Not-Regress list lives in
-`.llm/skills/calibre-multi-library.md`; this ADR captures the
+`.llm/skills/calibre-multi-library/SKILL.md`; this ADR captures the
 rationale.
 
 ## Matching new source rows
@@ -331,8 +331,8 @@ from automatic matching. Later observations establish their own evidence.
 
 ## References
 
-- Procedural skill: [.llm/skills/calibre-multi-library.md](../../.llm/skills/calibre-multi-library.md)
-- Base Calibre plumbing: [.llm/skills/calibre-integration.md](../../.llm/skills/calibre-integration.md)
-- Testing rubric: [.llm/skills/comprehensive-testing.md](../../.llm/skills/comprehensive-testing.md)
-- Library data model: [.llm/skills/library-data-model.md](../../.llm/skills/library-data-model.md)
+- Procedural skill: [.llm/skills/calibre-multi-library/SKILL.md](../../.llm/skills/calibre-multi-library/SKILL.md)
+- Base Calibre plumbing: [.llm/skills/calibre-integration/SKILL.md](../../.llm/skills/calibre-integration/SKILL.md)
+- Testing rubric: [.llm/skills/comprehensive-testing/SKILL.md](../../.llm/skills/comprehensive-testing/SKILL.md)
+- Library data model: [.llm/skills/library-data-model/SKILL.md](../../.llm/skills/library-data-model/SKILL.md)
 - MADR template: <https://adr.github.io/madr/>

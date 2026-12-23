@@ -10,12 +10,15 @@ readonly CI_WORKFLOW=".github/workflows/ci.yml"
 readonly GORELEASER_CONFIG=".goreleaser.yml"
 readonly DOCKERFILE="docker/Dockerfile"
 readonly WINDOWS_ARCHIVE_VERIFIER="$SCRIPT_DIR/verify-windows-release-archives.sh"
+readonly PREPARE_RELEASE_SCRIPT="$SCRIPT_DIR/prepare-release.sh"
 
 contract_init "release contracts"
 
 contract_assert_file_exists "$RELEASE_WORKFLOW" "release workflow file must exist"
 contract_assert_file_exists "$GORELEASER_CONFIG" "goreleaser config must exist"
 contract_assert_file_exists "$DOCKERFILE" "docker image build file must exist"
+contract_assert_file_exists "$PREPARE_RELEASE_SCRIPT" \
+    "release preparation script must exist"
 
 assert_fixed_string_in_file 'goreleaser/goreleaser-action' \
     "release workflow must use goreleaser action" "$RELEASE_WORKFLOW"
@@ -27,8 +30,12 @@ assert_pattern_in_file '^[[:space:]]*attestations:[[:space:]]*write' \
     "release workflow must grant attestations: write" "$RELEASE_WORKFLOW"
 assert_fixed_string_in_file 'linux/amd64,linux/arm64' \
     "release workflow must push multi-arch docker images" "$RELEASE_WORKFLOW"
+assert_fixed_string_in_file 'run: bash scripts/prepare-release.sh' \
+    "release workflow must prepare release tools and the image name through the checkout script" "$RELEASE_WORKFLOW"
+assert_fixed_string_in_file "SYFT_PATH: \${{ steps.syft.outputs.cmd }}" \
+    "release workflow must wire the syft binary path into the release-preparation script" "$RELEASE_WORKFLOW"
 assert_fixed_string_in_file "\${GITHUB_REPOSITORY,,}" \
-    "release workflow must lowercase the GHCR image path" "$RELEASE_WORKFLOW"
+    "release script must lowercase the GHCR image path" "$PREPARE_RELEASE_SCRIPT"
 assert_fixed_string_in_file 'dist/*_windows_arm64.zip' \
     "CI must verify and upload a Windows ARM64 release archive" "$CI_WORKFLOW"
 assert_fixed_string_in_file 'run: bash scripts/verify-windows-release-archives.sh dist' \

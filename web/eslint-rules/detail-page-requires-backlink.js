@@ -21,7 +21,7 @@
  *     are not detected — the rule matches on the opener identifier
  *     (`Link` / `NavLink` / `a`) literally.
  *
- * See `.llm/skills/ui-ux-patterns.md#clickability-contract`.
+ * See `.llm/skills/ui-ux-patterns-navigation/SKILL.md#clickability-contract`.
  */
 
 // Path suffixes (forward-slash normalized) for the pages this rule guards.
@@ -107,7 +107,7 @@ const rule = {
     schema: [],
     messages: {
       missingBacklink:
-        'Detail / nested-route pages must render a back-link or breadcrumb (<Link to="/...">) so users can navigate up. See .llm/skills/ui-ux-patterns.md#clickability-contract.',
+        'Detail / nested-route pages must render a back-link or breadcrumb (<Link to="/...">) so users can navigate up. See .llm/skills/ui-ux-patterns-navigation/SKILL.md#clickability-contract.',
     },
   },
   create(context) {

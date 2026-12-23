@@ -14,7 +14,7 @@ import (
 	"github.com/labstack/echo/v5"
 )
 
-// LOAD-BEARING TEST: see .llm/skills/dependency-autohost.md
+// LOAD-BEARING TEST: see .llm/skills/dependency-autohost/SKILL.md
 // "Lifecycle invariant".
 //
 // The reconciler is the SOLE production caller of Manager.EnsureRunning
@@ -72,7 +72,7 @@ func (c *countingManager) String() string                   { return c.id + "@co
 // Registry containing an enabled Manager invokes EnsureRunning at
 // least once within a tight timeout.
 //
-// LOAD-BEARING TEST: see .llm/skills/dependency-autohost.md
+// LOAD-BEARING TEST: see .llm/skills/dependency-autohost/SKILL.md
 // "Lifecycle invariant".
 func TestRouterServices_DepsReconcilerInvokesEnsure(t *testing.T) {
 	t.Parallel()
@@ -107,7 +107,7 @@ func TestRouterServices_DepsReconcilerInvokesEnsure(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("EnsureRunning was never invoked within 2s; "+
-		"this is the load-bearing invariant — see .llm/skills/dependency-autohost.md "+
+		"this is the load-bearing invariant — see .llm/skills/dependency-autohost/SKILL.md "+
 		"\"Lifecycle invariant\". Calls=%d", mgr.ensureCalls.Load())
 }
 
@@ -118,7 +118,7 @@ func TestRouterServices_DepsReconcilerInvokesEnsure(t *testing.T) {
 // test above proves the Reconciler+Registry pair works in isolation;
 // this test proves RegisterRoutes actually constructs and returns one.
 //
-// LOAD-BEARING TEST: see .llm/skills/dependency-autohost.md
+// LOAD-BEARING TEST: see .llm/skills/dependency-autohost/SKILL.md
 // "Lifecycle invariant".
 func TestRouterServices_ReconcilerWiredByRegisterRoutes(t *testing.T) {
 	t.Parallel()
@@ -148,7 +148,7 @@ func TestRouterServices_ReconcilerWiredByRegisterRoutes(t *testing.T) {
 	}
 	if svcs.Reconciler == nil {
 		t.Fatal("RouterServices.Reconciler is nil; the deps lifecycle path is unwired " +
-			"(regression in RegisterRoutes — see .llm/skills/dependency-autohost.md " +
+			"(regression in RegisterRoutes — see .llm/skills/dependency-autohost/SKILL.md " +
 			"\"Lifecycle invariant\")")
 	}
 	if svcs.HealthCache == nil {

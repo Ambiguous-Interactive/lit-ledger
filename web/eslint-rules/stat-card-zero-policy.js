@@ -106,7 +106,7 @@ const rule = {
         schema: [],
         messages: {
             zeroPolicyRequired:
-                'Every <StatCard> must declare a zero-count policy: `hideWhenZero`, `showWhenZero`, or `data-stat-card-zero-policy="rationale"` for opt-out. See .llm/skills/ui-empty-error-states.md',
+                'Every <StatCard> must declare a zero-count policy: `hideWhenZero`, `showWhenZero`, or `data-stat-card-zero-policy="rationale"` for opt-out. See .llm/skills/ui-empty-error-states/SKILL.md',
         },
     },
     create(context) {

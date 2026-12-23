@@ -13,8 +13,8 @@
     binaries plus Linux-only symlinks that Windows tools cannot follow.
     The symptom is Vite reporting
         Failed to resolve import "@lit-ledger/api-client"
-    (see .llm/skills/quick-launch-dev-troubleshooting.md and
-    .llm/skills/dev-launcher-contracts.md).
+    (see .llm/skills/quick-launch-dev-troubleshooting/SKILL.md and
+    .llm/skills/dev-launcher-contracts/SKILL.md).
 
     Deletion prefers `rimraf` (a project devDependency) because rimraf
     transparently handles long Windows paths, locked junctions, and EBUSY

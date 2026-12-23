@@ -3,7 +3,7 @@
 // The supervisor owns Docker daemon access on behalf of the lit-ledger main
 // process. lit-ledger talks to it over a unix socket via the narrow RPC
 // defined in internal/supervisor/proto. Per the security design (see
-// .llm/skills/supervisor-rpc-contract.md, once Phase 4 lands the skill):
+// .llm/skills/supervisor-rpc-contract/SKILL.md, once Phase 4 lands the skill):
 //
 //   - The supervisor binary runs in its own container that mounts
 //     /var/run/docker.sock; the lit-ledger image MUST NOT mount it.
@@ -38,7 +38,7 @@
 // Security invariant: docker/Dockerfile.supervisor runs this binary as a
 // non-root `supervisor` user in the host docker gid plus shared runtime
 // gid, so docker.sock access does not require uid 0. See
-// .llm/skills/supervisor-rpc-contract.md.
+// .llm/skills/supervisor-rpc-contract/SKILL.md.
 package main
 
 import (

@@ -255,7 +255,7 @@ is_db_portability_policy_path() {
         internal/db/migrations/*.sql)
             return 0
             ;;
-        docs/adr/0003-database-portability-strategy.md|docs/db-portability/migration-rules.md|.llm/skills/platform-invariants.md)
+        docs/adr/0003-database-portability-strategy.md|docs/db-portability/migration-rules.md|.llm/skills/platform-invariants/SKILL.md)
             return 0
             ;;
         Makefile|package.json)
@@ -328,7 +328,7 @@ is_contract_assertions_lib_path() {
 is_llm_size_contract_path() {
     local path="$1"
     # In bash `case`, `*` can match `/`, so `.llm/*.md` already covers
-    # nested markdown files such as `.llm/skills/foo.md`.
+    # nested markdown files such as `.llm/skills/foo/SKILL.md`.
     # Keep a single branch to avoid SC2221/SC2222 overlap regressions.
     case "$path" in
         .llm/*.md)
@@ -445,7 +445,7 @@ is_dev_deps_launcher_contract_path() {
         docker/docker-compose.yml|docker/docker-compose.dev-deps.yml|docker/docker-compose.dependencies.yml)
             return 0
             ;;
-        .llm/skills/dev-launcher-contracts.md|.llm/skills/quick-launch-dev.md|.llm/skills/quick-launch-dev-troubleshooting.md|.llm/skills/dependency-autohost.md|.llm/skills/otel-first-logging.md)
+        .llm/skills/dev-launcher-contracts/SKILL.md|.llm/skills/quick-launch-dev/SKILL.md|.llm/skills/quick-launch-dev-troubleshooting/SKILL.md|.llm/skills/dependency-autohost/SKILL.md|.llm/skills/otel-first-logging/SKILL.md)
             return 0
             ;;
         *)
@@ -519,8 +519,8 @@ is_dev_launcher_workspace_resolution_contract_path() {
     # either launcher (scripts/dev.sh, scripts/dev.ps1), the contract test
     # itself, the clean-node-modules recovery helpers (the heal path
     # delegates to them), or the LLM skill docs that pin the invariants
-    # (.llm/skills/dev-launcher-contracts.md,
-    # .llm/skills/quick-launch-dev-troubleshooting.md) change. This shifts
+    # (.llm/skills/dev-launcher-contracts/SKILL.md,
+    # .llm/skills/quick-launch-dev-troubleshooting/SKILL.md) change. This shifts
     # the Layer 2 invariant check left from pre-commit to preflight so
     # probe/heal/diagnostic drift surfaces before staging.
     case "$path" in
@@ -530,7 +530,7 @@ is_dev_launcher_workspace_resolution_contract_path() {
         scripts/clean-node-modules.sh|scripts/clean-node-modules.ps1)
             return 0
             ;;
-        .llm/skills/dev-launcher-contracts.md|.llm/skills/quick-launch-dev-troubleshooting.md)
+        .llm/skills/dev-launcher-contracts/SKILL.md|.llm/skills/quick-launch-dev-troubleshooting/SKILL.md)
             return 0
             ;;
         *)
@@ -557,7 +557,7 @@ is_ruleset_contract_path() {
         scripts/lib/ruleset-status-checks.sh)
             return 0
             ;;
-        .llm/skills/ci-single-gate.md|Makefile)
+        .llm/skills/ci-single-gate/SKILL.md|Makefile)
             return 0
             ;;
         *)

@@ -17,7 +17,7 @@
  *     branches so transient classes are caught)
  *   - `classnames(...)` — alias of cn()
  *
- * See .llm/skills/ui-button-primitives.md.
+ * See .llm/skills/ui-button-primitives/SKILL.md.
  */
 
 /** @type {import('eslint').Rule.RuleModule} */
@@ -32,7 +32,7 @@ const rule = {
         schema: [],
         messages: {
             adHocButton:
-                "Use a Button / FileUploadButton primitive from components/ui/ rather than ad-hoc styled spans. See .llm/skills/ui-button-primitives.md",
+                "Use a Button / FileUploadButton primitive from components/ui/ rather than ad-hoc styled spans. See .llm/skills/ui-button-primitives/SKILL.md",
         },
     },
     create(context) {

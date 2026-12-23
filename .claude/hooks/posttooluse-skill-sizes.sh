@@ -4,8 +4,9 @@
 #
 # Claude Code PostToolUse hook. Triggered after Edit/Write on files under
 # .llm/skills/ or on .llm/context.md. Measures the line count of just the
-# edited file and blocks if it exceeds the 300-line hard limit (and warns
-# if it sits in the 280–300 critical band).
+# edited file and blocks if it exceeds the hard limit (and warns if it sits
+# in the critical band): SKILL.md files use the issue #26 bands (150 hard /
+# 140 critical); .llm/context.md keeps the original bands (300 / 280).
 #
 # Single-file scoping: the repo-wide `make lint-skill-sizes` still runs at
 # pre-commit and in `preflight:all-early`, so latent overflow in sibling
@@ -22,8 +23,11 @@
 set -euo pipefail
 
 # Limits mirror scripts/lint-skill-sizes.ps1 and .llm/context.md guidance.
-readonly SKILL_HARD_LIMIT=300
-readonly SKILL_CRITICAL_THRESHOLD=280
+# Issue #26: SKILL.md hard line count is 150; context.md keeps 300.
+readonly SKILL_HARD_LIMIT=150
+readonly SKILL_CRITICAL_THRESHOLD=140
+readonly CONTEXT_HARD_LIMIT=300
+readonly CONTEXT_CRITICAL_THRESHOLD=280
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -53,7 +57,14 @@ esac
 rel="${abs#"$REPO_ROOT"/}"
 
 case "$rel" in
-    .llm/skills/*.md|.llm/context.md) ;;
+    .llm/skills/*/SKILL.md)
+        hard_limit=$SKILL_HARD_LIMIT
+        critical_threshold=$SKILL_CRITICAL_THRESHOLD
+        ;;
+    .llm/context.md)
+        hard_limit=$CONTEXT_HARD_LIMIT
+        critical_threshold=$CONTEXT_CRITICAL_THRESHOLD
+        ;;
     *) exit 0 ;;
 esac
 
@@ -69,27 +80,27 @@ if [[ -s "$abs" ]] && [[ "$(tail -c1 "$abs" | wc -l | tr -d ' ')" -eq 0 ]]; then
     line_count=$((line_count + 1))
 fi
 
-if (( line_count > SKILL_HARD_LIMIT )); then
+if (( line_count > hard_limit )); then
     {
         echo "[claude-hook:skill-sizes] HARD LIMIT EXCEEDED"
         echo "  file:              $rel"
         echo "  current lines:     $line_count"
-        echo "  hard limit:        $SKILL_HARD_LIMIT"
-        echo "  critical threshold: $SKILL_CRITICAL_THRESHOLD (split at this point)"
-        echo "  guidance:          .llm/skills/manage-skills.md"
+        echo "  hard limit:        $hard_limit"
+        echo "  critical threshold: $critical_threshold (split at this point)"
+        echo "  guidance:          .llm/skills/manage-skills/SKILL.md"
         echo "  run locally:       make lint-skill-sizes"
     } >&2
     exit 2
 fi
 
-if (( line_count >= SKILL_CRITICAL_THRESHOLD )); then
+if (( line_count >= critical_threshold )); then
     {
         echo "[claude-hook:skill-sizes] WARNING: critical band (soft warn, not blocking)"
         echo "  file:              $rel"
         echo "  current lines:     $line_count"
-        echo "  critical threshold: $SKILL_CRITICAL_THRESHOLD"
-        echo "  hard limit:        $SKILL_HARD_LIMIT"
-        echo "  guidance:          .llm/skills/manage-skills.md"
+        echo "  critical threshold: $critical_threshold"
+        echo "  hard limit:        $hard_limit"
+        echo "  guidance:          .llm/skills/manage-skills/SKILL.md"
     } >&2
 fi
 

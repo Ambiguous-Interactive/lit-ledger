@@ -316,7 +316,7 @@ func TestConnectorContract_AllRegisteredInSharedRegistry(t *testing.T) {
 // the format set) is legitimate for connectors that mix media types;
 // the exemption table makes that decision visible and auditable.
 //
-// See .llm/skills/media-type-coverage.md for the full invariant.
+// See .llm/skills/media-type-coverage/SKILL.md for the full invariant.
 func TestConnectorContract_MediaTypeOrDerived(t *testing.T) {
 	t.Parallel()
 

@@ -151,7 +151,7 @@ for dir in "${workspace_dirs[@]+"${workspace_dirs[@]}"}"; do
                     "internal workspace dep must be specified as \"*\" (not file:/workspace:/version range) -- npm fall-back to copy/pack-extract on file: specs produces broken junctions on Windows; see plan/it-looks-like-running-generic-metcalfe.md (Layer 1)" \
                     "$rel_pj" \
                     "spec" \
-                    "${section}.${key} = ${value} (set to \"*\" -- see .llm/skills/dev-launcher-contracts.md for rationale)"
+                    "${section}.${key} = ${value} (set to \"*\" -- see .llm/skills/dev-launcher-contracts/SKILL.md for rationale)"
             fi
         fi
     done <<< "$deps_dump"

@@ -79,7 +79,7 @@ var (
 //
 // Extending the allowlist is a deliberate act: if you need to add a new
 // entry, also update invariant 9a in
-// .llm/skills/source-connector-contract.md and add a CHANGELOG entry
+// .llm/skills/source-connector-contract/SKILL.md and add a CHANGELOG entry
 // under ## [Unreleased] explaining the exemption.
 func TestOnlyEditionsRepositoryInsertsEditions(t *testing.T) {
 	t.Parallel()
@@ -160,11 +160,11 @@ func TestOnlyEditionsRepositoryInsertsEditions(t *testing.T) {
 			t.Fatalf("os.ReadFile(%q): %v", path, err)
 		}
 		if editionInsertPattern.Match(content) {
-			t.Errorf("%s contains a raw `INSERT INTO editions` (or INSERT OR … / REPLACE INTO) statement; edition writes must go through EditionsRepository.UpsertByBookSourceFormat (see .llm/skills/source-connector-contract.md invariant 9a)",
+			t.Errorf("%s contains a raw `INSERT INTO editions` (or INSERT OR … / REPLACE INTO) statement; edition writes must go through EditionsRepository.UpsertByBookSourceFormat (see .llm/skills/source-connector-contract/SKILL.md invariant 9a)",
 				relKey)
 		}
 		if editionUpdatePattern.Match(content) {
-			t.Errorf("%s contains a raw `UPDATE editions SET {book_id|source_id|format} = …` statement; writes to the three columns feeding editions_unique_bst must go through EditionsRepository to stay idempotent (see .llm/skills/source-connector-contract.md invariant 9a)",
+			t.Errorf("%s contains a raw `UPDATE editions SET {book_id|source_id|format} = …` statement; writes to the three columns feeding editions_unique_bst must go through EditionsRepository to stay idempotent (see .llm/skills/source-connector-contract/SKILL.md invariant 9a)",
 				relKey)
 		}
 	}

@@ -23,7 +23,7 @@
  *   placeholder="path/to/library"         (no leading slash)
  *
  * The sibling guardrail (scripts/lint-path-inputs.sh) provides a grep-based
- * belt check for CI / pre-push. See .llm/skills/ui-path-inputs.md.
+ * belt check for CI / pre-push. See .llm/skills/ui-path-inputs/SKILL.md.
  */
 
 const INPUT_LIKE_NAMES = new Set(["Input", "input", "Textarea", "textarea"]);
@@ -140,7 +140,7 @@ const rule = {
             barePathInput:
                 "Bare <{{tag}}> with a filesystem-path placeholder ({{placeholder}}) is forbidden. " +
                 "Use <PathInputWithBrowser> from @/components/filesystem instead. " +
-                "See .llm/skills/ui-path-inputs.md. If this placeholder is genuinely " +
+                "See .llm/skills/ui-path-inputs/SKILL.md. If this placeholder is genuinely " +
                 'not a server filesystem path, add data-pathinput-override="allowed" ' +
                 "and an eslint-disable-next-line comment.",
         },

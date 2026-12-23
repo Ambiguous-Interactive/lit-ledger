@@ -65,7 +65,7 @@ Remediation:
     canonical caller and update this lint to point at it.
 
 See:
-  - .llm/skills/dependency-autohost.md "Lifecycle invariant"
+  - .llm/skills/dependency-autohost/SKILL.md "Lifecycle invariant"
   - internal/api/router_deps_lifecycle_test.go::TestRouterServices_DepsReconcilerInvokesEnsure
 
 EOF

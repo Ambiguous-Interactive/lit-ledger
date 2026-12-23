@@ -170,7 +170,7 @@ type PhaseSnapshot struct {
 // deferred). The supervising goroutine is the SOLE caller of
 // EnsureRunning in production wiring — see the load-bearing test
 // internal/api/router_deps_lifecycle_test.go::TestRouterServices_DepsReconcilerInvokesEnsure
-// and `.llm/skills/dependency-autohost.md` "Lifecycle invariant".
+// and `.llm/skills/dependency-autohost/SKILL.md` "Lifecycle invariant".
 //
 // Reconciler is goroutine-safe: every read or write of the per-dep
 // state map goes through r.mu. The supervising goroutine, the public

@@ -48,7 +48,7 @@ const LowConfidenceSkipReasonPrefix = "low-confidence:"
 // per-field contributor's confidence is at or above the floor).
 //
 // Auto-apply trade-off (documented in
-// `.llm/skills/enrichment-jobs.md`): bulk apply uses merged defaults;
+// `.llm/skills/enrichment-jobs/SKILL.md`): bulk apply uses merged defaults;
 // the per-book EnrichmentPanel still lets users cherry-pick per-field
 // sources. Operators who need per-field control should run individual
 // enrichments after the bulk pass.

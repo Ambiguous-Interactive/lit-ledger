@@ -19,7 +19,7 @@
  * whose initializer resolves (directly or transitively) to a `book`-like
  * identifier.
  *
- * See .llm/skills/media-source-coverage.md for the invariant this rule
+ * See .llm/skills/media-source-coverage/SKILL.md for the invariant this rule
  * enforces.
  */
 
@@ -297,7 +297,7 @@ const rule = {
         "This component renders book.title and book.source but does not render <SourceBadge>. " +
         "Add <SourceBadge source={book.source} /> or mark an opener with " +
         'data-source-badge-override="allowed" if a badge truly does not apply. ' +
-        "See .llm/skills/media-source-coverage.md.",
+        "See .llm/skills/media-source-coverage/SKILL.md.",
     },
   },
   create(context) {

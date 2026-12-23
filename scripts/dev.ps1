@@ -829,7 +829,7 @@ function Get-WorkspaceResolutionDiagnostic([string]$RepoRoot, [string]$FailedPac
     $lines.Add('  2. Reinstall: npm install --workspaces --include-workspace-root --include=dev --include=optional') | Out-Null
     $lines.Add('  3. Retry the launcher.') | Out-Null
     $lines.Add('') | Out-Null
-    $lines.Add('See .llm/skills/quick-launch-dev-troubleshooting.md for the full playbook.') | Out-Null
+    $lines.Add('See .llm/skills/quick-launch-dev-troubleshooting/SKILL.md for the full playbook.') | Out-Null
 
     foreach ($line in $lines) {
         [Console]::Error.WriteLine($line)

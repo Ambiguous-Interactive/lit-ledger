@@ -7,7 +7,7 @@
 # surfaces (BookCard badge, BookDetail badge, FilterPanel option, Dashboard
 # stat strip, ingestion stamping site), and every entry (surfaced or not)
 # MUST appear in the migration CHECK list. See
-# .llm/skills/media-source-coverage.md for the full invariant.
+# .llm/skills/media-source-coverage/SKILL.md for the full invariant.
 #
 # Exits:
 #   0 — no violations
@@ -253,7 +253,7 @@ done
 # Summary
 # -----------------------------------------------------------------------------
 if [[ $violations -gt 0 ]]; then
-    fail "FAIL: $violations violation(s) — see .llm/skills/media-source-coverage.md"
+    fail "FAIL: $violations violation(s) — see .llm/skills/media-source-coverage/SKILL.md"
     exit 1
 fi
 

@@ -155,17 +155,13 @@ jobs:
         run: npx expo prebuild --platform android --no-install
 
       # The emulator runs x86_64 only, so the build skips the arm64-v8a
-      # native libraries that mobile-preview.yml adds for phones.
+      # native libraries that mobile-preview.yml adds for phones. The
+      # extracted script times the build, publishes the APK into the
+      # job-env APK_DIR, records the telemetry, and reclaims the
+      # runner's disk afterwards.
       - name: Build the x86_64 preview APK
         if: steps.apk-cache.outputs.cache-hit != 'true'
-        run: |
-          started=$(date +%s)
-          (cd apps/mobile/android && ./gradlew :app:assembleRelease --no-daemon -PreactNativeArchitectures=x86_64)
-          mkdir -p "$APK_DIR"
-          cp apps/mobile/android/app/build/outputs/apk/release/app-release.apk "$APK_DIR/"
-          echo "x86_64 APK build: $(($(date +%s) - started))s, $(stat -c %s "$APK_DIR/app-release.apk") bytes" | tee -a "$GITHUB_STEP_SUMMARY"
-          rm -rf apps/mobile/android "$HOME/.gradle"
-          echo "Free disk after the build: $(df -h --output=avail / | tail -1 | xargs)" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: bash scripts/build-mobile-preview-apk.sh
 
       - name: Save the emulator APK
         if: steps.apk-cache.outputs.cache-hit != 'true'
@@ -201,11 +197,7 @@ jobs:
         env:
           MAESTRO_VERSION: "2.13.0"
           MAESTRO_SHA256: ccc536679ed35e3a84b7e9e5c364f2371204c291fb331fec8c00e3e496dda5ff
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/maestro.zip" "https://github.com/mobile-dev-inc/maestro/releases/download/cli-$MAESTRO_VERSION/maestro.zip"
-          echo "$MAESTRO_SHA256  $RUNNER_TEMP/maestro.zip" | sha256sum --check
-          unzip -q "$RUNNER_TEMP/maestro.zip" -d "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/maestro/bin" >> "$GITHUB_PATH"
+        run: bash scripts/install-maestro.sh
 
       # A Google APIs image has Chrome, which serves expo-web-browser's auth
       # session, and lets adb run as root. KVM on the runner offers two vCPUs

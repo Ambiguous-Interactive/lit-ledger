@@ -45,7 +45,7 @@
 #       carries an allow-comment.
 #   1 — at least one offender. Each offender is printed as
 #       `<path>:<line>: <line text>` followed by the remediation pointer
-#       to .llm/skills/otel-first-logging.md.
+#       to .llm/skills/otel-first-logging/SKILL.md.
 #
 # Run via:
 #   make lint-provider-tagged-clients
@@ -165,7 +165,7 @@ Remediation:
     in your PR description.
 
 See:
-  - .llm/skills/otel-first-logging.md "Outbound HTTP clients" rule
+  - .llm/skills/otel-first-logging/SKILL.md "Outbound HTTP clients" rule
   - internal/observability/httpclient.go (NewProviderClient,
     NewProviderClientWithTimeout)
 

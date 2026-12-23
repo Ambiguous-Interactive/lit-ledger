@@ -16,7 +16,7 @@ func TestLibraryDataModelFTSExampleIncludesSQLiteTieBreaker(t *testing.T) {
 		t.Fatal("runtime.Caller(0) failed")
 	}
 	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", ".."))
-	path := filepath.Join(repoRoot, ".llm", "skills", "library-data-model.md")
+	path := filepath.Join(repoRoot, ".llm", "skills", "library-data-model-core-tables", "SKILL.md")
 
 	content, err := os.ReadFile(path)
 	if err != nil {

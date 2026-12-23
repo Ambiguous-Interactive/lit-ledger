@@ -328,18 +328,18 @@ assert_pattern_in_file 'scripts/clean-node-modules' \
 
 # Diagnostic must point at the troubleshooting skill so an operator hitting
 # fail-fast has a playbook, not just a one-liner.
-assert_fixed_string_in_file '.llm/skills/quick-launch-dev-troubleshooting.md' \
-  "dev.sh diagnostic must reference .llm/skills/quick-launch-dev-troubleshooting.md" \
+assert_fixed_string_in_file '.llm/skills/quick-launch-dev-troubleshooting/SKILL.md' \
+  "dev.sh diagnostic must reference .llm/skills/quick-launch-dev-troubleshooting/SKILL.md" \
   "$DEV_SH"
-assert_fixed_string_in_file '.llm/skills/quick-launch-dev-troubleshooting.md' \
-  "dev.ps1 diagnostic must reference .llm/skills/quick-launch-dev-troubleshooting.md" \
+assert_fixed_string_in_file '.llm/skills/quick-launch-dev-troubleshooting/SKILL.md' \
+  "dev.ps1 diagnostic must reference .llm/skills/quick-launch-dev-troubleshooting/SKILL.md" \
   "$DEV_PS1"
 
 # When LIT_LEDGER_DEV_SKIP_FRONTEND_INSTALL is truthy AND the probe fails,
 # the launcher MUST emit a diagnostic explaining that auto-heal was
 # explicitly skipped because the operator opted out of install management.
-# Locks in the skill-doc promise (.llm/skills/dev-launcher-contracts.md +
-# .llm/skills/quick-launch-dev-troubleshooting.md) that the skip-disabled
+# Locks in the skill-doc promise (.llm/skills/dev-launcher-contracts/SKILL.md +
+# .llm/skills/quick-launch-dev-troubleshooting/SKILL.md) that the skip-disabled
 # branch is observable, not a silent abort. The fragment "opted out of
 # install management" is the stable phrase; both launchers carry it
 # verbatim today, and the fixed-string match resists prose reflows

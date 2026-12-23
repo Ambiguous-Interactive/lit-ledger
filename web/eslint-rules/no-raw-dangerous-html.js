@@ -5,7 +5,7 @@
  * LibraryThing summaries) must flow through `<SafeHtml>` so it is
  * DOMPurify-sanitized with a strict allowlist and anchor-hardening hook.
  *
- * See .llm/skills/ui-safe-html.md for the invariant and allowlist.
+ * See .llm/skills/ui-safe-html/SKILL.md for the invariant and allowlist.
  *
  * Escape hatch: the sanitizer itself is exempt — the rule checks the
  * source filename and skips exactly `web/src/components/SafeHtml.tsx`.
@@ -28,7 +28,7 @@ const rule = {
         schema: [],
         messages: {
             rawDangerousHtml:
-                "Use <SafeHtml> instead of raw dangerouslySetInnerHTML. See .llm/skills/ui-safe-html.md",
+                "Use <SafeHtml> instead of raw dangerouslySetInnerHTML. See .llm/skills/ui-safe-html/SKILL.md",
         },
     },
     create(context) {

@@ -205,7 +205,7 @@ func TestReasonValues_Closed(t *testing.T) {
 // coordination instead of letting docs silently drift.
 func TestMaxCandidates_StableAtFive(t *testing.T) {
 	if MaxCandidates != 5 {
-		t.Fatalf("MaxCandidates changed: got %d, want 5; if this is intentional, update .llm/skills/source-query-resilience.md and CHANGELOG.md as well", MaxCandidates)
+		t.Fatalf("MaxCandidates changed: got %d, want 5; if this is intentional, update .llm/skills/source-query-resilience/SKILL.md and CHANGELOG.md as well", MaxCandidates)
 	}
 }
 

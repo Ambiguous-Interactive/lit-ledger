@@ -1739,7 +1739,7 @@ workspace_resolution_diagnostic() {
     echo "  2. Reinstall: npm install --workspaces --include-workspace-root --include=dev --include=optional"
     echo "  3. Retry the launcher."
     echo ""
-    echo "See .llm/skills/quick-launch-dev-troubleshooting.md for the full playbook."
+    echo "See .llm/skills/quick-launch-dev-troubleshooting/SKILL.md for the full playbook."
   } >&2
 }
 

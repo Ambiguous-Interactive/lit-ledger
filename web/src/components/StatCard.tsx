@@ -6,7 +6,7 @@ import DataErrorState from "./DataErrorState";
 
 // Zero-policy props: callers MUST declare their stance on `count === 0` so the
 // dashboard's empty-vs-noisy contract is explicit at the call site. See
-// `.llm/skills/ui-empty-error-states.md` — the companion ESLint rule
+// `.llm/skills/ui-empty-error-states/SKILL.md` — the companion ESLint rule
 // `lit-ledger/stat-card-zero-policy` (Wave 2B) statically enforces a choice.
 interface StatCardBaseProps {
   title: string;
@@ -33,7 +33,7 @@ export type StatCardZeroPolicyProps =
 // Two-member discriminated union: every caller MUST either provide a `to`
 // route OR opt out explicitly via `as="static"`. The Dashboard clickability
 // contract relies on there being no silent `<div>` fallback — see
-// `.llm/skills/ui-ux-patterns.md#clickability-contract`.
+// `.llm/skills/ui-ux-patterns-navigation/SKILL.md#clickability-contract`.
 export type StatCardProps = (
   | { to: string; as?: never }
   | { to?: never; as: "static" }
@@ -103,7 +103,7 @@ export function StatCard(props: StatCardProps) {
   // `data-stat-card-static="true"` marks a deliberately non-navigable stat
   // so the `stat-card-link-contract` Vitest suite and downstream a11y tests
   // can distinguish a legitimate `as="static"` opt-out from an accidentally
-  // bare fallback. See `.llm/skills/ui-ux-patterns.md#clickability-contract`.
+  // bare fallback. See `.llm/skills/ui-ux-patterns-navigation/SKILL.md#clickability-contract`.
   return (
     <div data-testid={testId} data-stat-card-static="true" className="block">
       {body}

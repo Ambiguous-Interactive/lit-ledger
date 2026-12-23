@@ -47,7 +47,7 @@ import type { Setting } from "@/lib/settings-registry";
 // user toward the opt-in checkbox instead of falsely claiming there
 // is nothing to reset.
 //
-// Per `.llm/skills/web-accessibility.md`: default focus lands on the
+// Per `.llm/skills/web-accessibility/SKILL.md`: default focus lands on the
 // Cancel button, not Confirm. The Dialog primitive handles the focus
 // trap; we just point the initial-focus ref at the safer choice.
 // -----------------------------------------------------------------------------

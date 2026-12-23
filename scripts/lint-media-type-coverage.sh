@@ -6,7 +6,7 @@
 # canonical MediaType enumeration (digital / physical / both / unknown) MUST
 # appear in the frontend surfaces (FilterPanel, Dashboard, MediaTypeBadge),
 # the backend constants (internal/models/book.go), and the migration 020
-# CHECK list. See .llm/skills/media-type-coverage.md for the full invariant.
+# CHECK list. See .llm/skills/media-type-coverage/SKILL.md for the full invariant.
 #
 # Exits:
 #   0 — no violations
@@ -146,7 +146,7 @@ done
 # 7. Backend constants list in internal/models/book.go MUST mirror the
 #    frontend CANONICAL_MEDIA_TYPES list. The two lists are single-
 #    canonical-list-mirror contract; adding a value on one side without
-#    the other is an invariant violation. See .llm/skills/media-type-coverage.md.
+#    the other is an invariant violation. See .llm/skills/media-type-coverage/SKILL.md.
 #    We already verified each MediaType<X> constant name exists above;
 #    here we also assert no extra constants exist beyond CANONICAL_IDS.
 # -----------------------------------------------------------------------------
@@ -170,7 +170,7 @@ done
 # Summary
 # -----------------------------------------------------------------------------
 if [[ $violations -gt 0 ]]; then
-    fail "FAIL: $violations violation(s) — see .llm/skills/media-type-coverage.md"
+    fail "FAIL: $violations violation(s) — see .llm/skills/media-type-coverage/SKILL.md"
     exit 1
 fi
 pass_note "OK: media-type coverage invariant holds (${#CANONICAL_IDS[@]} values)"

@@ -12,7 +12,7 @@
  * literally. The Vitest contract provides the runtime backstop via the
  * `[data-card-root="true"]` / `[data-testid^="stat-card"]` DOM markers.
  *
- * See `.llm/skills/ui-ux-patterns.md#clickability-contract`.
+ * See `.llm/skills/ui-ux-patterns-navigation/SKILL.md#clickability-contract`.
  */
 
 import { DASHBOARD_DENSITY_CAPS } from "./dashboard-density-caps.js";
@@ -37,7 +37,7 @@ const rule = {
     schema: [],
     messages: {
       densityCapExceeded:
-        "Dashboard density cap exceeded ({{kind}}={{count}}; max={{cap}}). Adding another widget requires splitting the page or raising the cap in dashboard-density-cap.js with a rationale comment. See .llm/skills/ui-ux-patterns.md#clickability-contract.",
+        "Dashboard density cap exceeded ({{kind}}={{count}}; max={{cap}}). Adding another widget requires splitting the page or raising the cap in dashboard-density-cap.js with a rationale comment. See .llm/skills/ui-ux-patterns-navigation/SKILL.md#clickability-contract.",
     },
   },
   create(context) {
