@@ -44,6 +44,15 @@ app_dir="${APP_DIR:-apps/mobile}"
 android_dir="$app_dir/android"
 apk_source="$android_dir/app/build/outputs/apk/release/app-release.apk"
 
+# The cleanup at the end removes $android_dir; an APK_DIR inside it would
+# lose the copied APK. Fail before the build instead of deleting the output.
+apk_abs="$(readlink -m "$APK_DIR")"
+android_abs="$(readlink -m "$android_dir")"
+if [[ "$apk_abs" == "$android_abs" || "$apk_abs" == "$android_abs"/* ]]; then
+    echo "build-mobile-preview-apk: APK_DIR ($APK_DIR) is inside $android_dir, which this script removes after the build; point APK_DIR outside it (the workflow uses a runner temp directory)" >&2
+    exit 1
+fi
+
 if [[ ! -x "$android_dir/gradlew" ]]; then
     echo "build-mobile-preview-apk: $android_dir/gradlew not found or not executable; run 'npx expo prebuild --platform android --no-install' in $app_dir first" >&2
     exit 1

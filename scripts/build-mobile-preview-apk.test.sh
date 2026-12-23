@@ -165,6 +165,20 @@ else
   sed -n '1,20p' "$work/out" >&2
 fi
 
+# --- an APK_DIR inside the removed android tree fails before building -------
+
+work="$work_root/apk-inside-android"
+mkdir -p "$work/apps/mobile/android/gradle" "$work/apps/mobile/android/artifacts"
+: >"$work/apps/mobile/android/gradlew"
+chmod +x "$work/apps/mobile/android/gradlew"
+out="$(run_target "$work" APK_DIR="apps/mobile/android/artifacts")"
+if [[ "$out" == "rc=1" ]] && grep -q "is inside" "$work/out"; then
+  report "an APK_DIR inside the removed android tree fails before building" pass
+else
+  report "an APK_DIR inside the removed android tree fails before building" fail
+  sed -n '1,20p' "$work/out" >&2 || true
+fi
+
 echo ""
 echo "build-mobile-preview-apk tests: $PASS passed, $FAIL failed"
 if [[ "$FAIL" -gt 0 ]]; then
