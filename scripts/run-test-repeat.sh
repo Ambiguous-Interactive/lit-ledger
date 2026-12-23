@@ -172,9 +172,18 @@ fi
 echo "test-repeat: ${go_args[*]}"
 
 go_rc=0
-"${go_args[@]}" || go_rc=$?
+go_output="$(mktemp)"
+trap 'rm -f "$go_output"' EXIT
+# Capture before echoing so an empty selection can be judged: go exits 0
+# with "[no tests to run]" when the -run pattern matches nothing, which
+# must not read as 200 completed repetitions.
+"${go_args[@]}" >"$go_output" 2>&1 || go_rc=$?
+cat "$go_output"
 if [[ "$go_rc" -ne 0 ]]; then
     echo "test-repeat: FAIL (go test exit ${go_rc})" >&2
+elif grep -q "no tests to run" "$go_output"; then
+    echo "test-repeat: FAIL (the -run pattern matched no tests; nothing repeated)" >&2
+    go_rc=1
 else
     echo "test-repeat: PASS (${count} repeats)"
 fi

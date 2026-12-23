@@ -25,16 +25,22 @@ report() {
   esac
 }
 
-# write_stub_go <dir> <args-file> <exit-code>: installs a fake `go` whose
-# argv (space-joined) lands in <args-file> before exiting with <exit-code>.
+# write_stub_go <dir> <args-file> <exit-code> [output]: installs a fake `go`
+# whose argv (space-joined) lands in <args-file> and whose optional output
+# prints before exiting with <exit-code>.
 write_stub_go() {
-  local bin="$1" args_file="$2" exit_code="$3"
+  local bin="$1" args_file="$2" exit_code="$3" stub_output="${4:-}"
   mkdir -p "$bin"
-  cat >"$bin/go" <<EOF
-#!/usr/bin/env bash
-printf '%s\n' "\$*" > "$args_file"
-exit $exit_code
-EOF
+  {
+    printf '#!/usr/bin/env bash\n'
+    # The generated line is: printf '%s\n' "$*" > <args-file>
+    # so $* expands when the STUB runs, not while it is generated.
+    printf "printf '%%s\\\\n' \"\$*\" > %s\n" "$args_file"
+    if [[ -n "$stub_output" ]]; then
+      printf "printf '%%s\\\\n' %s\n" "'$stub_output'"
+    fi
+    printf 'exit %s\n' "$exit_code"
+  } >"$bin/go"
   chmod +x "$bin/go"
 }
 
@@ -175,6 +181,25 @@ if grep -q '^rc=2$' "$case_dir/duplicate-package.rc" \
   report "-- after a bare package is rejected without invoking go" pass
 else
   report "-- after a bare package is rejected without invoking go" fail
+fi
+
+# --- an empty test selection must not read as PASS -----------------------------
+# go exits 0 with "[no tests to run]" when the -run pattern matches nothing;
+# the runner must fail instead of claiming completed repetitions.
+
+no_tests_dir="$case_dir/no-tests"
+mkdir -p "$no_tests_dir/bin"
+write_stub_go "$no_tests_dir/bin" "$no_tests_dir/go-args" 0 "ok  ./internal/api 0.001s [no tests to run]"
+no_tests_rc=0
+PATH="$no_tests_dir/bin:$PATH" bash "$TARGET" --run 'TestNothingMatches' --count 200 \
+  -- ./internal/api >"$no_tests_dir/out" 2>&1 || no_tests_rc=$?
+if [[ "$no_tests_rc" != "0" ]] &&
+  grep -q "matched no tests" "$no_tests_dir/out" &&
+  ! grep -q "PASS (200 repeats)" "$no_tests_dir/out"; then
+  report "an empty -run selection fails instead of reporting PASS" pass
+else
+  report "an empty -run selection fails instead of reporting PASS" fail
+  sed -n '1,30p' "$no_tests_dir/out" >&2 || true
 fi
 
 # --- a nonzero go exit propagates verbatim -----------------------------------
