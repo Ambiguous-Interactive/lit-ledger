@@ -98,6 +98,35 @@ else
   sed -n '1,20p' "$work/out" >&2 || true
 fi
 
+# --- a stale executable cannot mask an archive with a changed layout --------
+
+work="$work_root/stale"
+make_zip_fixture "$work" >/dev/null
+mkdir -p "$work/tools/maestro/bin"
+printf '#!/bin/sh\necho stale\n' >"$work/tools/maestro/bin/maestro"
+chmod +x "$work/tools/maestro/bin/maestro"
+: >"$work/github-path"
+# Rebuild the archive WITHOUT the bin/maestro executable to simulate an
+# upstream layout change (zip updates existing archives, so the stale zip
+# must be deleted or the removed entry survives inside it).
+rm -f "$work/src/maestro/bin/maestro"
+rm -f "$work/maestro.zip"
+(cd "$work/src" && zip -q -r "$work/maestro.zip" maestro)
+digest="$(sha256sum "$work/maestro.zip" | cut -d' ' -f1)"
+out="$(run_target "$work" \
+  MAESTRO_VERSION=2.13.0 \
+  MAESTRO_SHA256="$digest" \
+  MAESTRO_INSTALL_DIR="$work/tools" \
+  GITHUB_PATH="$work/github-path")"
+if [[ "$out" == "rc=1" ]] \
+  && grep -q "missing after unpacking" "$work/out" \
+  && [[ ! -e "$work/tools/maestro/bin/maestro" ]]; then
+  report "a stale executable cannot mask an archive with a changed layout" pass
+else
+  report "a stale executable cannot mask an archive with a changed layout" fail
+  sed -n '1,20p' "$work/out" >&2 || true
+fi
+
 # --- failed download fails cleanly --------------------------------------------
 
 work="$work_root/bad-url"

@@ -73,6 +73,9 @@ if ! printf '%s  %s\n' "$MAESTRO_SHA256" "$zip_path" | sha256sum --check; then
     exit 1
 fi
 
+# Extract into a clean directory so a stale maestro/bin/maestro from a
+# previous install cannot mask an archive whose layout changed.
+rm -rf "${install_dir:?}/maestro"
 unzip -q "$zip_path" -d "$install_dir"
 bin_dir="$install_dir/maestro/bin"
 if [[ ! -x "$bin_dir/maestro" ]]; then
