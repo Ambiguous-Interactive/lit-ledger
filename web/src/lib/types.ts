@@ -33,6 +33,13 @@ export interface Book {
   pageCount?: number;
   language?: string;
   publicationDate?: string;
+  /**
+   * Admin-only on the detail surface: the Calibre-relative filesystem path
+   * of the local cover file, consumed by the BookForm edit pre-fill. The
+   * server includes this key only for instance admins / the book's library
+   * admins; member-facing payloads omit it. Rendering falls back to
+   * `coverImageUrl` / `hasCover` + the cover endpoint.
+   */
   coverImagePath?: string;
   /**
    * Short blurb distinct from `description`. Populated from Calibre's

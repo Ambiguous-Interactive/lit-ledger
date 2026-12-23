@@ -494,12 +494,19 @@ export interface EditionPayload {
 
 /**
  * Wire shape of one book on the detail surface (`GET /api/books/{id}`).
- * Extends the list payload with the library id, the operator-facing cover
- * path, and the resolved publisher / series / format / edition surfaces.
- * Mirrors the server's `bookDetailDTO`, which embeds the Book model.
+ * Extends the list payload with the library id, the admin-only operator
+ * cover path, and the resolved publisher / series / format / edition
+ * surfaces. Mirrors the server's `bookDetailDTO`, which embeds the Book
+ * model.
  */
 export interface BookDetailPayload extends BookPayload {
   libraryId: number;
+  /**
+   * Admin-only: the Calibre-relative filesystem path of the local cover
+   * file, consumed by the admin edit flow. The server includes this key
+   * only when the caller is an instance admin or an admin of the book's
+   * library; member-facing payloads omit it entirely.
+   */
   coverImagePath?: string;
   publisher?: BookPublisherSummary;
   series?: BookSeriesSummary;
