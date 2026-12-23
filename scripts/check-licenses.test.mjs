@@ -22,6 +22,7 @@ import {
   gradleDependencyReportPackages,
   isLicenseAllowed,
   mavenLicenseId,
+  parentPomPath,
   mergePodCollections,
   npmPackagesFromTree,
   parseGoLicensesCsv,
@@ -1360,7 +1361,7 @@ test("Gradle dependency reports flatten to resolved coordinates", () => {
   );
 });
 
-test("collectAndroid resolves coordinates through the injected resolver", async () => {
+test("collectAndroid judges unresolvable coordinates as NOASSERTION", async () => {
   const report = [
     "+--- androidx.core:core:1.13.1",
     "+--- com.example:gpl:2.0.0",
@@ -1384,20 +1385,48 @@ test("collectAndroid resolves coordinates through the injected resolver", async 
     [
       ["androidx.core:core", "1.13.1", "Apache-2.0"],
       ["com.example:gpl", "2.0.0", "GPL-3.0"],
+      // A coordinate whose license cannot be resolved judges as NOASSERTION:
+      // an unjudged dependency would read as compliant without evidence.
+      ["com.example:mystery", "3.0.0", NO_LICENSE],
     ],
   );
-  assert.deepEqual(artifact.unresolved, ["com.example:mystery@3.0.0"]);
+  assert.deepEqual(artifact.unresolved, []);
 
   const result = evaluateInventory(
     { artifacts: [artifact], project: fixtureProject() },
     fixturePolicy(),
   );
-  // The GPL coordinate violates; the coordinate whose license cannot be
-  // resolved reports as unresolved and never fails the gate.
+  // The GPL coordinate violates; the unresolvable coordinate violates as
+  // NOASSERTION, which only a reasoned policy exception can excuse.
   assert.equal(result.ok, false);
   assert.deepEqual(
     result.violations.map(({ name, license }) => `${name} ${license}`),
+    ["com.example:gpl GPL-3.0", "com.example:mystery NOASSERTION"],
+  );
+
+  // A reasoned NOASSERTION exception excuses exactly that coordinate.
+  const exceptedPolicy = {
+    ...fixturePolicy(),
+    exceptions: [
+      {
+        artifact: "android",
+        package: "com.example:mystery",
+        license: "NOASSERTION",
+        reason: "The POM names no license; upstream source is MIT-licensed.",
+      },
+    ],
+  };
+  const exceptedResult = evaluateInventory(
+    { artifacts: [artifact], project: fixtureProject() },
+    exceptedPolicy,
+  );
+  assert.deepEqual(
+    exceptedResult.violations.map(({ name, license }) => `${name} ${license}`),
     ["com.example:gpl GPL-3.0"],
+  );
+  assert.deepEqual(
+    exceptedResult.excepted.map(({ name }) => name),
+    ["com.example:mystery"],
   );
 });
 
@@ -1426,6 +1455,28 @@ test("mavenLicenseId maps the POM prose spellings the Android classpath ships", 
     "GNU Affero General Public License V3",
   );
   assert.equal(mavenLicenseId("Boost Software License"), "BSL-1.0");
+});
+
+test("parentPomPath climbs the <parent> chain a POM inherits licenses from", () => {
+  const gson = [
+    "<project>",
+    "  <modelVersion>4.0.0</modelVersion>",
+    "  <parent>",
+    "    <groupId>com.google.code.gson</groupId>",
+    "    <artifactId>gson-parent</artifactId>",
+    "    <version>2.8.6</version>",
+    "  </parent>",
+    "  <artifactId>gson</artifactId>",
+    "</project>",
+  ].join("\n");
+  assert.equal(
+    parentPomPath(gson),
+    "com/google/code/gson/gson-parent/2.8.6/gson-parent-2.8.6.pom",
+  );
+  assert.equal(
+    parentPomPath("<project><artifactId>plain</artifactId></project>"),
+    null,
+  );
 });
 
 test("podspecLicense understands the spec. attribute stem and prose hash types", () => {

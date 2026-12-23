@@ -634,11 +634,24 @@ func smokeLoan(t *testing.T, client smokeClient, admin string, dialectName strin
 	assertLoanListed(fmt.Sprintf("/api/contacts/%d/loans", contact))
 
 	returned := client.do(http.MethodPost, fmt.Sprintf("/api/loans/%d/return", loanID), admin, nil, http.StatusOK)
-	if returned["actualReturnDate"] == nil {
+	returnDate, ok := returned["actualReturnDate"].(string)
+	if !ok || returnDate == "" {
 		t.Errorf("POST /api/loans/%d/return returned actualReturnDate %v, want a timestamp", loanID, returned["actualReturnDate"])
 	}
 	// The returned loan stays listed under its book.
 	assertLoanListed(fmt.Sprintf("/api/books/%d/loans", book))
+	// The listed loan must carry the return timestamp persisted on the
+	// stored row, not just one the return response echoed back.
+	for _, entry := range client.list(fmt.Sprintf("/api/books/%d/loans", book), admin) {
+		if smokeInt(t, entry, "id") != loanID {
+			continue
+		}
+		if entry["actualReturnDate"] != returnDate {
+			t.Errorf("GET /api/books/%d/loans lists loan %d with actualReturnDate %v, want the returned %q", book, loanID, entry["actualReturnDate"], returnDate)
+		}
+		return
+	}
+	t.Errorf("GET /api/books/%d/loans does not list the returned loan %d", book, loanID)
 }
 
 // smokeEnvValue reads one entry out of the smoke's env slice, which is the

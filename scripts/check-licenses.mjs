@@ -1508,35 +1508,66 @@ const mavenPomPath = (name, version) => {
   return `${group.replaceAll(".", "/")}/${artifact}/${version}/${artifact}-${version}.pom`;
 };
 
+// The <parent> block of a POM that names no license itself. Maven inherits
+// licenses down the parent chain (gson declares none and its parent holds
+// Apache-2.0), so the resolver climbs before giving up. null when the POM
+// declares no parent.
+export const parentPomPath = (pom) => {
+  const parent = pom.match(
+    /<parent>\s*<groupId>([\s\S]*?)<\/groupId>\s*<artifactId>([\s\S]*?)<\/artifactId>\s*<version>([\s\S]*?)<\/version>/,
+  );
+  if (!parent) {
+    return null;
+  }
+  const [group, artifact, version] = parent.slice(1).map((part) => part.trim());
+  return mavenPomPath(`${group}:${artifact}`, version);
+};
+
+const MAVEN_MIRRORS = [
+  "https://dl.google.com/dl/android/maven2/",
+  "https://repo1.maven.org/maven2/",
+];
+
+const fetchPom = async (path) => {
+  for (const mirror of MAVEN_MIRRORS) {
+    try {
+      const response = await fetch(mirror + path, {
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (response.ok) {
+        return await response.text();
+      }
+    } catch {
+      // A mirror that is unreachable or times out falls through to the next.
+    }
+  }
+  return null;
+};
+
 // The license of a Maven coordinate, from the POM Google Maven publishes
-// for AndroidX, falling back to Maven Central. Returns null when both
-// mirrors miss or the POM names no license, which collectAndroid reports
-// as unresolved.
+// for AndroidX, falling back to Maven Central, climbing <parent> POMs when
+// the artifact POM names no license itself. Returns null when the POM
+// cannot be fetched from either mirror or names no license in its whole
+// parent chain, which collectAndroid judges as NOASSERTION — a missing
+// declaration fails the gate unless the policy excepts it with a reason.
 export const resolveMavenLicense = async (name, version) => {
   const cacheKey = `${name}@${version}`;
   if (mavenLicenseCache.has(cacheKey)) {
     return mavenLicenseCache.get(cacheKey);
   }
-  const path = mavenPomPath(name, version);
   let license = null;
-  for (const mirror of [
-    "https://dl.google.com/dl/android/maven2/",
-    "https://repo1.maven.org/maven2/",
-  ]) {
-    try {
-      const response = await fetch(mirror + path, {
-        signal: AbortSignal.timeout(15_000),
-      });
-      const licenseName = response.ok
-        ? pomLicenseName(await response.text())
-        : null;
-      if (licenseName) {
-        license = mavenLicenseId(licenseName);
-        break;
-      }
-    } catch {
-      // A mirror that is unreachable or times out falls through to the next.
+  let path = mavenPomPath(name, version);
+  for (let depth = 0; license === null && path !== null && depth < 3; depth++) {
+    const pom = await fetchPom(path);
+    if (pom === null) {
+      break;
     }
+    const licenseName = pomLicenseName(pom);
+    if (licenseName) {
+      license = mavenLicenseId(licenseName);
+      break;
+    }
+    path = parentPomPath(pom);
   }
   mavenLicenseCache.set(cacheKey, license);
   return license;
@@ -1557,27 +1588,24 @@ const withConcurrency = async (items, limit, worker) => {
 
 // The official mobile app's Android artifact from a `gradlew
 // :app:dependencies` report: every runtime classpath coordinate, with its
-// license resolved from the POM. resolveLicense returning null means the
-// coordinate reports as unresolved instead of failing the gate, so a
-// missing POM is visibility, not a violation.
+// license resolved from the POM (climbing <parent> POMs). A coordinate
+// whose POM cannot resolve a license — missing on both mirrors, or no
+// license named anywhere in its parent chain — judges as NOASSERTION and
+// fails the gate unless the policy excepts it with a reason, because an
+// unjudged dependency would read as compliant without evidence.
 export const collectAndroid = async (reportText, resolveLicense) => {
   const coordinates = gradleDependencyReportPackages(reportText);
   const packages = new Map();
-  const unresolved = new Set();
   await withConcurrency(coordinates, 8, async ({ name, version }) => {
-    const license = await resolveLicense(name, version);
-    if (license) {
-      packages.set(`${name}:${version}`, { name, version, license });
-    } else {
-      unresolved.add(`${name}@${version}`);
-    }
+    const license = (await resolveLicense(name, version)) ?? NO_LICENSE;
+    packages.set(`${name}:${version}`, { name, version, license });
   });
   return {
     id: "android",
     ecosystem: "android",
     title: "Android (Gradle) — official app",
     packages: [...packages.values()].sort(comparePackages),
-    unresolved: [...unresolved].sort(compareText),
+    unresolved: [],
     firstParty: [],
   };
 };
