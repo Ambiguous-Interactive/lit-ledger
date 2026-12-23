@@ -29,6 +29,18 @@ import (
 
 const uploadScanTestTimeout = 5 * time.Second
 
+// pollWait scales poll deadlines that wait on the asynchronous scan worker.
+// Coverage-mode instrumentation slows the whole-package run far past the
+// default, so the deadline widens there; the poll still returns as soon as
+// the work lands, so the healthy path gains no wall time. Real I/O bounds
+// (ClamAV socket deadlines, worker stop) keep uploadScanTestTimeout.
+func pollWait() time.Time {
+	if testing.CoverMode() != "" {
+		return time.Now().Add(90 * time.Second)
+	}
+	return time.Now().Add(uploadScanTestTimeout)
+}
+
 func TestLocalUploadSessionScansWithClamAV(t *testing.T) {
 	socket := testutil.TempUnixSocketPath(t, "clamd.sock")
 	listener := testutil.MustListenUnixSocket(t, socket).(*net.UnixListener)
@@ -76,7 +88,7 @@ func TestLocalUploadSessionScansWithClamAV(t *testing.T) {
 
 	expect := func(url, status, scanStatus string) {
 		t.Helper()
-		deadline := time.Now().Add(uploadScanTestTimeout)
+		deadline := pollWait()
 		for {
 			rec := doRequestWithHeaders(t, e, http.MethodGet, url, "", bearer(uploader.Token))
 			body := rec.Body.String()
@@ -169,7 +181,7 @@ func TestLocalUploadSessionScansWithClamAV(t *testing.T) {
 }
 
 func retryBusyUpload(request func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
-	deadline := time.Now().Add(uploadScanTestTimeout)
+	deadline := pollWait()
 	for {
 		rec := request()
 		if !isBusyUploadResponse(rec) || !time.Now().Before(deadline) {

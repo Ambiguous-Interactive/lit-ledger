@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync"
 	"testing"
 	"time"
 
@@ -145,9 +146,13 @@ func TestS3GeneratedCoverStoreLockSerializesOperations(t *testing.T) {
 }
 
 // TestS3GeneratedCoverStoreStaleTakeoverAdmitsExactlyOneContender pins the
-// takeover race: two contenders that observe the same stale holder race
-// version-checked overwrites against each other, and the backend admits
-// exactly one of them.
+// takeover race: two contenders that observe the same stale holder each race
+// one observe-and-take-over pass — an If-Match overwrite of exactly that
+// observed version — and the backend's conditional-write serialization
+// admits exactly one successor. The loser reports ErrUploadStageBusy without
+// re-observing: a retry could land past the contenders' compressed TTL and
+// judge the winner's fresh hold stale, stealing a second hold the invariant
+// never allowed.
 func TestS3GeneratedCoverStoreStaleTakeoverAdmitsExactlyOneContender(t *testing.T) {
 	config := s3TestConfigFromEnv(t)
 	ensureS3ContractBucket(t, config)
@@ -160,8 +165,9 @@ func TestS3GeneratedCoverStoreStaleTakeoverAdmitsExactlyOneContender(t *testing.
 	id := uuid.New()
 
 	// The contender TTL leaves the seeded holder stale while keeping a
-	// just-written takeover fresh, so the loser of the race observes a live
-	// holder instead of stealing the winner's hold.
+	// just-written takeover fresh for the contenders' single pass, so the
+	// loser of the race reports busy instead of re-observing and stealing
+	// the winner's hold.
 	stale := NewS3GeneratedCoverStore(provider)
 	stale.lockTTL = 2 * time.Second
 	// The seeded holder never releases: its lock crosses the contenders' TTL
@@ -176,11 +182,35 @@ func TestS3GeneratedCoverStoreStaleTakeoverAdmitsExactlyOneContender(t *testing.
 		busy    bool
 		err     error
 	}
+	// Both contenders must complete their read of the seeded stale version
+	// before either writes: a contender whose read lands after its rival's
+	// takeover observes a fresh hold and reports busy without ever racing
+	// the competing If-Match writes this contract exists to pin. A
+	// contender that fails before its read never arrives, so the wait is
+	// bounded: a timed-out barrier proceeds against a single observation
+	// and the collected results fail the test on the contender's error.
+	observed := make(chan struct{})
+	const observationWindow = 30 * time.Second
+	var arrivals sync.WaitGroup
+	arrivals.Add(2)
+	barrier := func() {
+		arrivals.Done()
+		select {
+		case <-observed:
+		case <-time.After(observationWindow):
+		}
+	}
 	results := make(chan contenderResult, 2)
 	for range 2 {
 		go func() {
 			contender := NewS3GeneratedCoverStore(provider)
 			contender.lockTTL = 2 * time.Second
+			// One observe-and-take-over pass per contender: the invariant
+			// is about successors of one observed stale version, and a
+			// re-observation would widen the window to the winner's fresh
+			// hold aging past the compressed TTL.
+			contender.lockAttempts = 1
+			contender.observationProbe = barrier
 			takeover, err := contender.TryLockGeneratedEPUBCover(ctx, id)
 			switch {
 			case err == nil:
@@ -192,6 +222,10 @@ func TestS3GeneratedCoverStoreStaleTakeoverAdmitsExactlyOneContender(t *testing.
 			}
 		}()
 	}
+	go func() {
+		arrivals.Wait()
+		close(observed)
+	}()
 	held := 0
 	var winnerRelease func() error
 	for range 2 {

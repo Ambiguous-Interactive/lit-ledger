@@ -30,6 +30,17 @@ import (
 	"github.com/google/uuid"
 )
 
+// asyncWorkerWait scales the poll window for asynchronously completed work.
+// Coverage-mode instrumentation slows the whole-package run far past the
+// default, so the deadline widens there; the poll still returns as soon as
+// the work lands, so the healthy path gains no wall time.
+func asyncWorkerWait() time.Time {
+	if testing.CoverMode() != "" {
+		return time.Now().Add(90 * time.Second)
+	}
+	return time.Now().Add(5 * time.Second)
+}
+
 func TestOPDSCoverFollowsPublishedCopyAccess(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -243,7 +254,7 @@ func TestOPDSCoverFollowsPublishedCopyAccess(t *testing.T) {
 		url := "/opds/epubs/" + asset + "/cover"
 		waitForCover := func() []byte {
 			t.Helper()
-			for deadline := time.Now().Add(5 * time.Second); ; {
+			for deadline := asyncWorkerWait(); ; {
 				generated := doRequestRaw(t, e, http.MethodGet, url, "", "", read)
 				if generated.Code != http.StatusNotFound || time.Now().After(deadline) {
 					if _, err := jpeg.Decode(bytes.NewReader(generated.Body.Bytes())); generated.Code != http.StatusOK || err != nil {
@@ -339,7 +350,7 @@ func TestOPDSCoverFollowsPublishedCopyAccess(t *testing.T) {
 	if hidden := doRequestRaw(t, e, http.MethodGet, "/opds/epubs/"+without+"/cover", "", "", adminRead); hidden.Code != http.StatusNotFound {
 		t.Fatalf("detached copy returned generated cover status %d", hidden.Code)
 	}
-	for deadline := time.Now().Add(5 * time.Second); ; {
+	for deadline := asyncWorkerWait(); ; {
 		file, _, err := generatedStore.OpenGeneratedEPUBCover(t.Context(), uuid.MustParse(without))
 		if errors.Is(err, storage.ErrNotFound) {
 			break

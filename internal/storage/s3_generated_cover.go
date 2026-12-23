@@ -66,6 +66,19 @@ type S3GeneratedCoverStore struct {
 	// lockTTL bounds how long one holder may keep a cover lock before the
 	// next contender takes it over.
 	lockTTL time.Duration
+
+	// lockAttempts bounds the observe-and-take-over round trips one
+	// acquisition makes before reporting the lock busy. A single pass
+	// races one observed version; re-observing after a lost race must
+	// happen within lockTTL of the winner's write or the retry judges the
+	// winner's live hold stale and steals it, admitting two holders.
+	lockAttempts int
+
+	// observationProbe runs after an acquisition reads the lock object and
+	// before the takeover decision. Tests use it to hold every contender
+	// at the same observed version until all of them have read; it is nil
+	// in production.
+	observationProbe func()
 }
 
 var _ GeneratedCoverStore = (*S3GeneratedCoverStore)(nil)
@@ -73,7 +86,7 @@ var _ GeneratedCoverStore = (*S3GeneratedCoverStore)(nil)
 // NewS3GeneratedCoverStore adapts the given S3 provider to
 // [GeneratedCoverStore].
 func NewS3GeneratedCoverStore(provider *S3Provider) *S3GeneratedCoverStore {
-	return &S3GeneratedCoverStore{S3Provider: provider, lockTTL: generatedCoverLockTTL}
+	return &S3GeneratedCoverStore{S3Provider: provider, lockTTL: generatedCoverLockTTL, lockAttempts: generatedCoverLockAttempts}
 }
 
 // WriteGeneratedEPUBCover commits a JPEG atomically before the catalog may
@@ -149,7 +162,7 @@ func (s *S3GeneratedCoverStore) TryLockGeneratedEPUBCover(ctx context.Context, i
 	// content, so identical bodies would give two holders the same version
 	// marker.
 	token := uuid.NewString()
-	for attempt := 0; attempt < generatedCoverLockAttempts; attempt++ {
+	for attempt := 0; attempt < s.lockAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -167,6 +180,9 @@ func (s *S3GeneratedCoverStore) TryLockGeneratedEPUBCover(ctx context.Context, i
 		}
 		if err != nil {
 			return nil, err
+		}
+		if s.observationProbe != nil {
+			s.observationProbe()
 		}
 		if observed.body != generatedCoverReleasedMarker && time.Since(observed.lastModified) <= s.lockTTL {
 			return nil, ErrUploadStageBusy
