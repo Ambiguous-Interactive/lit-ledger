@@ -109,9 +109,11 @@ run_staged_skill_size_check() {
         fi
 
         # Issue #26: SKILL.md files carry a hard line count of 150.
-        # context.md and the generated skills-index.md keep 300.
+        # context.md keeps 300; the generated skills-index.md keeps the
+        # 500 band lint-skill-sizes.ps1 enforces.
         case "$f" in
             .llm/skills/*/SKILL.md) max_lines=150 ;;
+            .llm/skills-index.md) max_lines=500 ;;
             *) max_lines=300 ;;
         esac
 

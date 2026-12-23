@@ -234,7 +234,7 @@ try {
             continue
         }
 
-        if ($frontmatter.Name -ne $skillDirectory) {
+        if ($frontmatter.Name -cne $skillDirectory) {
             $errors += "Frontmatter name '$($frontmatter.Name)' does not match directory '$skillDirectory' ($relativePath)"
             Write-ErrorMsg "Frontmatter name '$($frontmatter.Name)' does not match directory '$skillDirectory' ($relativePath)"
             continue
