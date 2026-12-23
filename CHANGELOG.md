@@ -380,6 +380,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Changed
 
+- The mobile app is named "Lit Ledger" on the device: `expo.name` in `apps/mobile/app.json` — the source `expo prebuild` uses for the Android `app_name` string resource and the iOS `CFBundleDisplayName` — now matches the store listings and the product name everywhere else, instead of the kebab-case `lit-ledger` that previously showed under the launcher icon. The slug, the `litledger` URL scheme, the `io.litledger.app` bundle id and package, and the `lit-ledger-export.json` export filename are unchanged, as are the server's identity name that `GET /api/server-info` reports and the app's compatibility check against it.
+
 - The EPUB intake service is named on the storage provider boundary: `UploadService` now holds its ephemeral host-local staging behind the `storage.UploadStager` interface, its durable published EPUBs behind `storage.LibraryAssetStore`, and its generated covers on the local provider, instead of one concrete `*storage.LocalProvider` typed field for all three roles. Behavior is unchanged — the local provider still serves every role — and the intake stays local-only until publication, download and the follow paths move onto the provider boundary.
 
 - The Go module is `github.com/Ambiguous-Interactive/lit-ledger`, and the mobile app's bundle id and Android package are `io.litledger.app`. Importers of the module and builds of the app use the permanent identifiers from now on; the URL scheme stays `litledger`. A contract test fails the build if the retired identifiers reappear in any tracked file outside the changelog.
