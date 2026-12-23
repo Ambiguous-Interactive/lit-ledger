@@ -20,6 +20,15 @@ const (
 	uploadLockReleaseMax = 5 * time.Second
 )
 
+// uploadLockAcquireAttempts bounds how many times acquiring one stage lock
+// re-establishes the staging lock directory. The directory can transiently
+// vanish between its creation and the registry open — an external remover or
+// a stale os.Root view once surfaced as a spurious ENOENT and an HTTP 500 on
+// staging — and each attempt re-creates it before locking again, so a
+// transient removal heals itself while a genuinely missing directory
+// exhausts the attempts and reports the last error.
+const uploadLockAcquireAttempts = 3
+
 // ErrUploadStageBusy means another operation holds the stage's lock.
 var ErrUploadStageBusy = errors.New("storage: upload stage is busy")
 
@@ -34,41 +43,60 @@ func (p *LocalProvider) TryLockUploadStage(ctx context.Context, key string) (fun
 	return p.tryLockUploadObject(ctx, key)
 }
 
+// uploadLockAcquireProbe runs between the lock directory's creation and the
+// registry acquisition. Tests use it to remove the directory in that window,
+// reproducing the transient ENOENT an external remover produces; it is nil
+// in production.
+var uploadLockAcquireProbe func(*LocalProvider)
+
 func (p *LocalProvider) tryLockUploadObject(ctx context.Context, key string) (func() error, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if err := p.root.MkdirAll(uploadLocksDirectory, localDirMode); err != nil {
-		return nil, fmt.Errorf("storage: creating staging lock directory: %w", err)
-	}
 	digest := sha256.Sum256([]byte(key))
 	name := hex.EncodeToString(digest[:])
 	var release func() error
-	err := p.withUploadLockRegistry(ctx, func() error {
-		var err error
-		release, err = p.tryUploadLock(name, os.O_CREATE|os.O_RDWR)
-		return err
-	})
-	if err != nil {
-		if release != nil {
-			err = errors.Join(err, release())
+	var err error
+	for attempt := 0; attempt < uploadLockAcquireAttempts; attempt++ {
+		if err = ctx.Err(); err != nil {
+			return nil, err
 		}
-		return nil, err
-	}
-	return sync.OnceValue(func() error {
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), uploadLockReleaseMax)
-		defer cancel()
-
-		closed := false
-		registryErr := p.withUploadLockRegistry(cleanupCtx, func() error {
-			closed = true
-			return p.removeUploadLock(name, release)
+		if err = p.root.MkdirAll(uploadLocksDirectory, localDirMode); err != nil {
+			return nil, fmt.Errorf("storage: creating staging lock directory: %w", err)
+		}
+		if uploadLockAcquireProbe != nil {
+			uploadLockAcquireProbe(p)
+		}
+		err = p.withUploadLockRegistry(ctx, func() error {
+			var lockErr error
+			release, lockErr = p.tryUploadLock(name, os.O_CREATE|os.O_RDWR)
+			return lockErr
 		})
-		if !closed {
-			registryErr = errors.Join(registryErr, release())
+		if err != nil && errors.Is(err, os.ErrNotExist) {
+			continue // the directory vanished again; the next attempt re-establishes it
 		}
-		return registryErr
-	}), nil
+		break
+	}
+	if err == nil {
+		return sync.OnceValue(func() error {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), uploadLockReleaseMax)
+			defer cancel()
+
+			closed := false
+			registryErr := p.withUploadLockRegistry(cleanupCtx, func() error {
+				closed = true
+				return p.removeUploadLock(name, release)
+			})
+			if !closed {
+				registryErr = errors.Join(registryErr, release())
+			}
+			return registryErr
+		}), nil
+	}
+	if release != nil {
+		err = errors.Join(err, release())
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		err = errors.Join(err, fmt.Errorf("storage: re-established the staging lock directory %d times", uploadLockAcquireAttempts))
+	}
+	return nil, err
 }
 
 // CleanupUploadLocks removes unused lock files left by interrupted processes.

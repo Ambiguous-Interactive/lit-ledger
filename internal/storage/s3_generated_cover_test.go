@@ -145,9 +145,13 @@ func TestS3GeneratedCoverStoreLockSerializesOperations(t *testing.T) {
 }
 
 // TestS3GeneratedCoverStoreStaleTakeoverAdmitsExactlyOneContender pins the
-// takeover race: two contenders that observe the same stale holder race
-// version-checked overwrites against each other, and the backend admits
-// exactly one of them.
+// takeover race: two contenders that observe the same stale holder each race
+// one observe-and-take-over pass — an If-Match overwrite of exactly that
+// observed version — and the backend's conditional-write serialization
+// admits exactly one successor. The loser reports ErrUploadStageBusy without
+// re-observing: a retry could land past the contenders' compressed TTL and
+// judge the winner's fresh hold stale, stealing a second hold the invariant
+// never allowed.
 func TestS3GeneratedCoverStoreStaleTakeoverAdmitsExactlyOneContender(t *testing.T) {
 	config := s3TestConfigFromEnv(t)
 	ensureS3ContractBucket(t, config)
@@ -160,8 +164,9 @@ func TestS3GeneratedCoverStoreStaleTakeoverAdmitsExactlyOneContender(t *testing.
 	id := uuid.New()
 
 	// The contender TTL leaves the seeded holder stale while keeping a
-	// just-written takeover fresh, so the loser of the race observes a live
-	// holder instead of stealing the winner's hold.
+	// just-written takeover fresh for the contenders' single pass, so the
+	// loser of the race reports busy instead of re-observing and stealing
+	// the winner's hold.
 	stale := NewS3GeneratedCoverStore(provider)
 	stale.lockTTL = 2 * time.Second
 	// The seeded holder never releases: its lock crosses the contenders' TTL
@@ -181,6 +186,11 @@ func TestS3GeneratedCoverStoreStaleTakeoverAdmitsExactlyOneContender(t *testing.
 		go func() {
 			contender := NewS3GeneratedCoverStore(provider)
 			contender.lockTTL = 2 * time.Second
+			// One observe-and-take-over pass per contender: the invariant
+			// is about successors of one observed stale version, and a
+			// re-observation would widen the window to the winner's fresh
+			// hold aging past the compressed TTL.
+			contender.lockAttempts = 1
 			takeover, err := contender.TryLockGeneratedEPUBCover(ctx, id)
 			switch {
 			case err == nil:
