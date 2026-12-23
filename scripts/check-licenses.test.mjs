@@ -17,14 +17,19 @@ import {
   collectProject,
   evaluateInventory,
   evaluateProject,
+  filterPodsByLock,
   goPackagesFromReports,
   gradleDependencyReportPackages,
   isLicenseAllowed,
   mavenLicenseId,
+  mergePodCollections,
   npmPackagesFromTree,
   parseGoLicensesCsv,
   podfileLockPackages,
   podspecLicense,
+  podspecPathsFromReactNativeConfig,
+  reactNativeConfigPodspecs,
+  renderReport,
   validatePolicy,
 } from "./check-licenses.mjs";
 
@@ -337,6 +342,85 @@ test("an exception that matches nothing fails as stale", () => {
     result.staleExceptions.map(({ package: name }) => name),
     ["example.com/removed"],
   );
+});
+
+test("an android exception on a run without the android artifact is dormant, not stale", () => {
+  const policy = fixturePolicy();
+  policy.exceptions.push({
+    artifact: "android",
+    package: "com.example:gpl-widget",
+    license: "GPL-3.0",
+    reason: "Fixture: an Android coordinate the gradle-report lane judges.",
+  });
+
+  // The License Check job collects no android artifact, so the exception
+  // cannot match: it reports dormant and the gate stays green.
+  const inventory = gplFixture();
+  inventory.artifacts[0].packages.pop();
+  const dormant = evaluateInventory(inventory, policy, {
+    skippedArtifactIds: ["android"],
+  });
+  assert.equal(dormant.ok, true);
+  assert.deepEqual(
+    dormant.dormantExceptions.map(({ artifact, package: name }) => [
+      artifact,
+      name,
+    ]),
+    [["android", "com.example:gpl-widget"]],
+  );
+  assert.deepEqual(dormant.staleExceptions, []);
+  assert.deepEqual(dormant.excepted, []);
+  const report = renderReport(dormant);
+  assert.match(
+    report,
+    /## Dormant exceptions \(artifact not collected this run\)/,
+  );
+  assert.match(report, /\| android \| com\.example:gpl-widget \| GPL-3\.0 \|/);
+
+  // Without the skip option the same exception still fails the gate as
+  // stale: only the knowingly-skipped artifact's exceptions go dormant.
+  const strict = evaluateInventory(inventory, policy);
+  assert.equal(strict.ok, false);
+  assert.deepEqual(
+    strict.staleExceptions.map(
+      ({ artifact, package: name }) => `${artifact} ${name}`,
+    ),
+    ["android com.example:gpl-widget"],
+  );
+  assert.deepEqual(strict.dormantExceptions, []);
+});
+test("an android exception is still stale when the android artifact is collected without a match", () => {
+  const policy = fixturePolicy();
+  policy.exceptions.push({
+    artifact: "android",
+    package: "com.example:gpl-widget",
+    license: "GPL-3.0",
+    reason: "Fixture: an Android coordinate the gradle-report lane judges.",
+  });
+  const inventory = {
+    artifacts: [
+      androidArtifact([
+        {
+          name: "androidx.core:core",
+          version: "1.13.1",
+          license: "Apache-2.0",
+        },
+      ]),
+    ],
+    project: fixtureProject(),
+  };
+
+  const result = evaluateInventory(inventory, policy, {
+    skippedArtifactIds: ["android"],
+  });
+  assert.equal(result.ok, false);
+  assert.deepEqual(
+    result.staleExceptions.map(
+      ({ artifact, package: name }) => `${artifact} ${name}`,
+    ),
+    ["android com.example:gpl-widget"],
+  );
+  assert.deepEqual(result.dormantExceptions, []);
 });
 
 test("policy validation rejects copyleft allowlists and unexplained exceptions", () => {
@@ -1045,6 +1129,63 @@ test("Podfile.lock PODS entries become the pods the lock pins", () => {
   );
 });
 
+test("a Podfile.lock subspec keeps its root pod's collected license", () => {
+  const locked = filterPodsByLock(
+    [{ name: "GPLWidget", version: "2.0.0", license: "GPL-3.0" }],
+    [],
+    podfileLockPackages("PODS:\n  - GPLWidget/Core (1.0)\n"),
+  );
+  assert.deepEqual(locked.packages, [
+    { name: "GPLWidget", version: "2.0.0", license: "GPL-3.0" },
+  ]);
+  assert.deepEqual(locked.unresolved, []);
+
+  // The kept pod is judged, not reported unresolved: a disallowed license
+  // cannot escape judgment behind a subspec lock entry.
+  const result = evaluateInventory(
+    {
+      artifacts: [iosArtifact(locked.packages)],
+      project: fixtureProject(),
+    },
+    fixturePolicy(),
+  );
+  assert.equal(result.ok, false);
+  assert.deepEqual(
+    result.violations.map(({ name, license }) => `${name} ${license}`),
+    ["GPLWidget GPL-3.0"],
+  );
+  assert.deepEqual(result.artifacts[0].unresolved, []);
+});
+
+test("a locked pod without a collected podspec reports its root as unresolved", () => {
+  const locked = filterPodsByLock(
+    [{ name: "Expo", version: "58.1.5", license: "MIT" }],
+    [],
+    podfileLockPackages("PODS:\n  - Vanishing (2.0)\n"),
+  );
+  assert.deepEqual(locked.packages, []);
+  assert.deepEqual(locked.unresolved, ["Vanishing"]);
+});
+
+test("plain root-name lock entries keep narrowing as before", () => {
+  const locked = filterPodsByLock(
+    [
+      { name: "Expo", version: "58.1.5", license: "MIT" },
+      { name: "NotPinned", license: "MIT" },
+    ],
+    ["NoLicensePod"],
+    podfileLockPackages(
+      "PODS:\n  - Expo (58.1.5)\n  - Vanishing (2.0)\n  - NoLicensePod/UI (1.0)\n",
+    ),
+  );
+  assert.deepEqual(locked.packages, [
+    { name: "Expo", version: "58.1.5", license: "MIT" },
+  ]);
+  // The unresolved pod survives through its subspec lock entry, and the
+  // lock pin nobody collected reports its root name.
+  assert.deepEqual(locked.unresolved, ["NoLicensePod", "Vanishing"]);
+});
+
 test("podspec licenses resolve from the podspec or the package.json fallback", () => {
   assert.equal(podspecLicense(`s.license = "MIT"`, "Apache-2.0"), "MIT");
   assert.equal(podspecLicense(`  s.license      = 'MIT'`), "MIT");
@@ -1098,6 +1239,89 @@ test("podspec licenses resolve from the podspec or the package.json fallback", (
   assert.equal(podspecLicense("s.license = { :file => 'LICENSE' }"), null);
   assert.equal(podspecLicense("# s.license = 'MIT'\ns.name = 'Expo'"), null);
   assert.equal(podspecLicense("s.name = 'Expo'"), null);
+});
+
+test("the React Native config maps its iOS dependencies to podspec files", () => {
+  const config = {
+    root: "/apps/mobile",
+    dependencies: {
+      "react-native-screens": {
+        root: "/node_modules/react-native-screens",
+        platforms: {
+          ios: {
+            podspecPath: "/node_modules/react-native-screens/RNScreens.podspec",
+          },
+        },
+      },
+      "android-only": { platforms: { android: { packageImportPath: "x" } } },
+      "empty-podspec": { platforms: { ios: { podspecPath: "" } } },
+      expo: {
+        platforms: { ios: { podspecPath: "/node_modules/expo/Expo.podspec" } },
+      },
+    },
+  };
+
+  assert.deepEqual(podspecPathsFromReactNativeConfig(config), [
+    "/node_modules/react-native-screens/RNScreens.podspec",
+    "/node_modules/expo/Expo.podspec",
+  ]);
+  // The dependency key rides along as the pod name fallback for a podspec
+  // that declares no s.name.
+  assert.deepEqual(reactNativeConfigPodspecs(config), [
+    {
+      name: "react-native-screens",
+      podspecPath: "/node_modules/react-native-screens/RNScreens.podspec",
+    },
+    { name: "expo", podspecPath: "/node_modules/expo/Expo.podspec" },
+  ]);
+  for (const broken of [
+    undefined,
+    {},
+    { dependencies: {} },
+    { dependencies: [] },
+  ]) {
+    assert.throws(
+      () => podspecPathsFromReactNativeConfig(broken),
+      /names no dependencies/,
+      JSON.stringify(broken),
+    );
+  }
+});
+
+test("pod collections merge with the earlier entry winning per pod name", () => {
+  const merged = mergePodCollections(
+    {
+      packages: [{ name: "Expo", license: "MIT" }],
+      unresolved: ["ExpoFileSystem"],
+    },
+    {
+      packages: [
+        { name: "Expo", license: "GPL-3.0" },
+        { name: "RNScreens", license: "MIT" },
+      ],
+      unresolved: ["ExpoFileSystem", "Yoga"],
+    },
+    { packages: [{ name: "React", license: "MIT" }], unresolved: ["Expo"] },
+  );
+  assert.deepEqual(
+    merged.packages.map(({ name, license }) => [name, license]),
+    [
+      ["Expo", "MIT"],
+      ["RNScreens", "MIT"],
+      ["React", "MIT"],
+    ],
+  );
+  assert.deepEqual(merged.unresolved, ["ExpoFileSystem", "Yoga"]);
+
+  // A name an earlier collection reported unresolved stays unresolved even
+  // when a later collection resolves it, so merging never loosens a
+  // judgment.
+  const keptUnresolved = mergePodCollections(
+    { packages: [], unresolved: ["Mystery"] },
+    { packages: [{ name: "Mystery", license: "MIT" }], unresolved: [] },
+  );
+  assert.deepEqual(keptUnresolved.packages, []);
+  assert.deepEqual(keptUnresolved.unresolved, ["Mystery"]);
 });
 
 test("Gradle dependency reports flatten to resolved coordinates", () => {
@@ -1201,6 +1425,56 @@ test("mavenLicenseId maps the POM prose spellings the Android classpath ships", 
     mavenLicenseId("GNU Affero General Public License V3"),
     "GNU Affero General Public License V3",
   );
+  assert.equal(mavenLicenseId("Boost Software License"), "BSL-1.0");
+});
+
+test("podspecLicense understands the spec. attribute stem and prose hash types", () => {
+  // The spellings react-native's third-party and support podspecs use.
+  assert.equal(
+    podspecLicense(
+      "  spec.name = 'Yoga'\n  spec.license =  { :type => 'MIT' }",
+      null,
+    ),
+    "MIT",
+  );
+  assert.equal(
+    podspecLicense(
+      'spec.license = { :type => "Apache License, Version 2.0" }',
+      null,
+    ),
+    "Apache-2.0",
+  );
+  assert.equal(
+    podspecLicense(
+      "spec.license = { :type => 'Boost Software License', :file => 'LICENSE_1_0.txt' }",
+      null,
+    ),
+    "BSL-1.0",
+  );
+  assert.equal(
+    podspecLicense("spec.license = package['license']", "MIT"),
+    "MIT",
+  );
+  assert.equal(
+    podspecLicense('s.license                = package["license"]', "MIT"),
+    "MIT",
+  );
+  // A copyleft declaration the prose table does not map still judges raw.
+  assert.equal(
+    podspecLicense("spec.license = { :type => 'GPL-3.0' }", null),
+    "GPL-3.0",
+  );
+  // Pure prose that names no license family reports unresolved, never judged.
+  assert.equal(
+    podspecLicense(
+      "spec.license = { :type => 'Google', :file => 'COPYING' }",
+      null,
+    ),
+    null,
+  );
+  // The s. stem keeps working, and a spec.-stem line does not read as s.
+  assert.equal(podspecLicense('s.license = "MIT"', null), "MIT");
+  assert.equal(podspecLicense("x.s.license = 'MIT'", null), null);
 });
 
 const yamlListUnderKey = (text, key) => {
