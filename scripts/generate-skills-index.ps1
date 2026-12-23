@@ -240,7 +240,7 @@ try {
             continue
         }
 
-        if ($frontmatter.Name.Length -gt 64 -or $frontmatter.Name -notmatch $nameRegex) {
+        if ($frontmatter.Name.Length -gt 64 -or $frontmatter.Name -cnotmatch $nameRegex) {
             $errors += "Invalid skill name '$($frontmatter.Name)' in: $relativePath (must be 1-64 chars matching ^[a-z0-9]+(-[a-z0-9]+)*$)"
             Write-ErrorMsg "Invalid skill name '$($frontmatter.Name)' in: $relativePath (must be 1-64 chars matching ^[a-z0-9]+(-[a-z0-9]+)*$)"
             continue
