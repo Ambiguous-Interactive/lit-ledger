@@ -59,7 +59,10 @@ func (p *LocalProvider) traceUploadLock(op string, detail string) {
 	if writer == nil {
 		writer = os.Stderr
 	}
-	fmt.Fprintf(writer, "storage: upload-lock %s root=%q %s\n", op, p.Root(), detail)
+	// A failing trace write must never break the lock path, so the error
+	// is discarded explicitly: stderr/buffer writes report failure through
+	// the process's own diagnostics, not the caller's.
+	_, _ = fmt.Fprintf(writer, "storage: upload-lock %s root=%q %s\n", op, p.Root(), detail)
 }
 
 // TryLockUploadStage coordinates operations for one stage across servers
