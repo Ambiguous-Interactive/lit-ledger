@@ -22,7 +22,7 @@ import (
 // decorated-title cascade (e.g. "The Horse and His Boy (The Chronicles
 // of Narnia, No. 5)") and silently regresses recall. The contract pins
 // the integration into source so a future provider can't ship without
-// it. See [.llm/skills/source-query-resilience.md].
+// it. See [.llm/skills/source-query-resilience/SKILL.md].
 //
 // Scope: every .go file under internal/metadata/ (excluding tests and
 // the querynorm sub-package itself). The cache provider is exempt by

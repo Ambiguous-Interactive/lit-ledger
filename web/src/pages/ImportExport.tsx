@@ -219,7 +219,7 @@ function LibraryThingImportCard() {
           payloads to the real <input type="file"> below. The input IS the
           interactive element for keyboard users (it receives focus and
           opens the OS file picker on Enter/Space); the outer div is a
-          visual affordance for mouse drag-drop. See .llm/skills/web-accessibility.md.
+          visual affordance for mouse drag-drop. See .llm/skills/web-accessibility/SKILL.md.
         */}
         {/* oxlint-disable-next-line jsx-a11y/no-static-element-interactions */}
         <div

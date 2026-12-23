@@ -686,9 +686,9 @@ exit 0'
 
         : >"$make_log"
         : >"$npx_log"
-        mkdir -p .llm/skills
-        printf '# Test Skill\n' >.llm/skills/test-skill.md
-        git add .llm/skills/test-skill.md
+        mkdir -p .llm/skills/test-skill
+        printf '# Test Skill\n' >.llm/skills/test-skill/SKILL.md
+        git add .llm/skills/test-skill/SKILL.md
         local pre_commit_llm_output="$tmpdir/hook-pre-commit-llm.out"
         if ! PATH="$fixture/bin:$PATH" HOOK_MAKE_LOG="$make_log" HOOK_NPX_LOG="$npx_log" .githooks/pre-commit >"$pre_commit_llm_output" 2>&1; then
             sed 's/^/    /' "$pre_commit_llm_output" >&2
@@ -696,7 +696,7 @@ exit 0'
         fi
         assert_file_absent_or_empty "$make_log" "pre-commit .llm skill make dispatch"
         assert_file_absent_or_empty "$npx_log" "pre-commit .llm skill npx dispatch"
-        fixture_output_must_contain "[skill-size] .llm/skills/test-skill.md: 1 lines" "pre-commit .llm skill fast size check output" "$pre_commit_llm_output"
+        fixture_output_must_contain "[skill-size] .llm/skills/test-skill/SKILL.md: 1 lines" "pre-commit .llm skill fast size check output" "$pre_commit_llm_output"
         commit_all_in_fixture "$fixture" "llm"
 
         : >"$make_log"

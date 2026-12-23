@@ -326,7 +326,7 @@ func run() error {
 	// Defer order matters (LIFO): the reconciler's Stop runs first so the
 	// supervising goroutine exits before the registry's Stop begins
 	// running each Manager.Stop. See
-	// .llm/skills/dependency-autohost.md "Lifecycle invariant" for the
+	// .llm/skills/dependency-autohost/SKILL.md "Lifecycle invariant" for the
 	// regression context and load-bearing test.
 	if depsReg := routerSvcs.DepsRegistry; depsReg != nil {
 		defer func() {

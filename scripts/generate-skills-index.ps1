@@ -3,8 +3,17 @@
     Generates the skills index for .llm/skills-index.md.
 
 .DESCRIPTION
-    Scans all .llm/skills/*.md files, parses trigger comments, and generates
-    a categorized Markdown table in a dedicated skills-index.md file.
+    Scans all .llm/skills/*/SKILL.md files (agentskills.io directory layout),
+    parses the frontmatter (name, description, metadata.trigger,
+    metadata.category), and generates a categorized Markdown table in a
+    dedicated skills-index.md file.
+
+    Validation rules:
+    - name must equal the skill's parent directory name
+    - name must be 1-64 chars matching ^[a-z0-9]+(-[a-z0-9]+)*$
+    - description must be 1-1024 characters
+    Violations are reported as errors naming the offending directory and make
+    the script exit 1 without writing the index.
 
     Writes to .llm/skills-index.md by default. Use -Check to validate that the
     existing file is up to date.
@@ -82,12 +91,88 @@ function Add-SkillsSection {
     $Output.Value += "| Skill | When to Use |"
     $Output.Value += "| ----- | ----------- |"
 
-    foreach ($skill in $SectionSkills | Sort-Object { $_.Filename }) {
-        $link = "[$($skill.Filename)]($($skill.FilePath))"
+    foreach ($skill in $SectionSkills | Sort-Object { $_.Name }) {
+        $link = "[$($skill.Name)]($($skill.FilePath))"
         $Output.Value += "| $link | $($skill.Description) |"
     }
 
     $Output.Value += ""
+}
+
+function ConvertTo-FrontmatterValue {
+    Param(
+        [AllowNull()][string]$Raw
+    )
+
+    $value = $Raw.Trim()
+    if ($value.Length -ge 2 -and $value.StartsWith('"') -and $value.EndsWith('"')) {
+        $value = $value.Substring(1, $value.Length - 2)
+        # Strings are JSON-style double quoted; undo the common escapes.
+        $value = $value -replace '\\(["\\])', '$1'
+    }
+    elseif ($value.Length -ge 2 -and $value.StartsWith("'") -and $value.EndsWith("'")) {
+        $value = $value.Substring(1, $value.Length - 2)
+        $value = $value -replace "''", "'"
+    }
+
+    return $value
+}
+
+function Read-SkillFrontmatter {
+    Param(
+        [string]$Content
+    )
+
+    # Parses the agentskills.io frontmatter block of a SKILL.md file and
+    # returns name, description, metadata.trigger and metadata.category.
+    $result = @{
+        Name        = $null
+        Description = $null
+        Trigger     = $null
+        Category    = $null
+        Error       = $null
+    }
+
+    $lines = $Content -split "`r?`n"
+    if ($lines.Count -eq 0 -or $lines[0].Trim() -ne '---') {
+        $result.Error = 'frontmatter block missing (file must start with ---)'
+        return $result
+    }
+
+    $closingIndex = -1
+    for ($i = 1; $i -lt $lines.Count; $i++) {
+        if ($lines[$i].Trim() -eq '---') {
+            $closingIndex = $i
+            break
+        }
+    }
+
+    if ($closingIndex -eq -1) {
+        $result.Error = 'frontmatter block not closed (missing second ---)'
+        return $result
+    }
+
+    $inMetadata = $false
+    for ($i = 1; $i -lt $closingIndex; $i++) {
+        $line = $lines[$i]
+        if ($line -match '^name:\s*(.*)$') {
+            $result.Name = ConvertTo-FrontmatterValue $Matches[1]
+        }
+        elseif ($line -match '^description:\s*(.*)$') {
+            $result.Description = ConvertTo-FrontmatterValue $Matches[1]
+        }
+        elseif ($line -match '^metadata:\s*$') {
+            $inMetadata = $true
+        }
+        elseif ($inMetadata -and $line -match '^\s+trigger:\s*(.*)$') {
+            $result.Trigger = ConvertTo-FrontmatterValue $Matches[1]
+        }
+        elseif ($inMetadata -and $line -match '^\s+category:\s*(.*)$') {
+            $result.Category = ConvertTo-FrontmatterValue $Matches[1]
+        }
+    }
+
+    return $result
 }
 
 function Normalize-FileText {
@@ -120,71 +205,93 @@ try {
 
     Write-Info "Found skills directory at: $skillsDir"
 
-    $skillFiles = Get-ChildItem -Path $skillsDir -Filter '*.md' | Sort-Object Name
+    $skillFiles = Get-ChildItem -Path $skillsDir -Recurse -Filter 'SKILL.md' | Sort-Object FullName
     Write-Info "Found $($skillFiles.Count) skill files"
 
     $skills = @()
     $warnings = @()
+    $errors = @()
+    $nameRegex = '^[a-z0-9]+(-[a-z0-9]+)*$'
 
     foreach ($file in $skillFiles) {
-        $filename = $file.BaseName
+        # The skill name MUST equal the parent directory name.
+        $skillDirectory = $file.Directory.Name
+        $relativePath = $file.FullName.Substring($skillsDir.Length + 1).Replace('\', '/')
         $content = Get-Content -Path $file.FullName -Raw
-        $lines = Get-Content -Path $file.FullName
 
-        Write-Info "Processing: $filename"
+        Write-Info "Processing: $relativePath"
 
-        $description = $null
-        $category = 'Feature'
+        $frontmatter = Read-SkillFrontmatter $content
+        if ($frontmatter.Error) {
+            $errors += "Invalid frontmatter in: $relativePath ($($frontmatter.Error))"
+            Write-ErrorMsg "Invalid frontmatter in: $relativePath ($($frontmatter.Error))"
+            continue
+        }
 
-        $triggerMatch = [regex]::Match($content, '<!--\s*trigger:\s*([^|]+)\|\s*([^|>]+?)(?:\|\s*([^|>]+?))?\s*-->')
-        if ($triggerMatch.Success) {
-            $description = $triggerMatch.Groups[2].Value.Trim()
+        if (-not $frontmatter.Name) {
+            $errors += "Missing name in frontmatter: $relativePath"
+            Write-ErrorMsg "Missing name in frontmatter: $relativePath"
+            continue
+        }
 
-            if ($triggerMatch.Groups.Count -gt 3 -and $triggerMatch.Groups[3].Success) {
-                $categoryCandidate = $triggerMatch.Groups[3].Value.Trim()
-                if ($categoryCandidate -in @('Core', 'Performance', 'Feature')) {
-                    $category = $categoryCandidate
-                }
-                else {
-                    $warnings += "Unknown category '$categoryCandidate' in: $filename.md (defaulting to Feature)"
-                    Write-WarningMsg "Unknown category '$categoryCandidate' in: $filename.md (defaulting to Feature)"
-                }
+        if ($frontmatter.Name -ne $skillDirectory) {
+            $errors += "Frontmatter name '$($frontmatter.Name)' does not match directory '$skillDirectory' ($relativePath)"
+            Write-ErrorMsg "Frontmatter name '$($frontmatter.Name)' does not match directory '$skillDirectory' ($relativePath)"
+            continue
+        }
+
+        if ($frontmatter.Name.Length -gt 64 -or $frontmatter.Name -notmatch $nameRegex) {
+            $errors += "Invalid skill name '$($frontmatter.Name)' in: $relativePath (must be 1-64 chars matching ^[a-z0-9]+(-[a-z0-9]+)*$)"
+            Write-ErrorMsg "Invalid skill name '$($frontmatter.Name)' in: $relativePath (must be 1-64 chars matching ^[a-z0-9]+(-[a-z0-9]+)*$)"
+            continue
+        }
+
+        if (-not $frontmatter.Description) {
+            $errors += "Missing description in frontmatter: $relativePath"
+            Write-ErrorMsg "Missing description in frontmatter: $relativePath"
+            continue
+        }
+
+        if ($frontmatter.Description.Length -gt 1024) {
+            $errors += "Description exceeds 1024 characters in: $relativePath"
+            Write-ErrorMsg "Description exceeds 1024 characters in: $relativePath"
+            continue
+        }
+
+        $category = 'feature'
+        if ($frontmatter.Category) {
+            $categoryCandidate = $frontmatter.Category
+            if ($categoryCandidate -in @('core', 'performance', 'feature')) {
+                $category = $categoryCandidate
             }
-
-            Write-Info "  Found trigger comment: desc=[$description], cat=[$category]"
+            else {
+                $warnings += "Unknown category '$categoryCandidate' in: $relativePath (defaulting to feature)"
+                Write-WarningMsg "Unknown category '$categoryCandidate' in: $relativePath (defaulting to feature)"
+            }
         }
         else {
-            $warnings += "No trigger comment in: $filename.md"
-            Write-WarningMsg "No trigger comment in: $filename.md"
-
-            foreach ($line in $lines) {
-                if ($line -match '^\*\*Trigger\*\*:\s*(.+)$') {
-                    $description = $Matches[1].Trim()
-                    $description = $description -replace '\*\*', ''
-                    if ($description.Length -gt 80) {
-                        $description = $description.Substring(0, 77) + '...'
-                    }
-                    Write-Info "  Fallback: extracted description from **Trigger** line"
-                    break
-                }
-            }
-
-            if (-not $description) {
-                $description = '(No description)'
-            }
+            $warnings += "Missing metadata.category in: $relativePath (defaulting to feature)"
+            Write-WarningMsg "Missing metadata.category in: $relativePath (defaulting to feature)"
         }
 
+        if (-not $frontmatter.Trigger) {
+            $warnings += "Missing metadata.trigger in: $relativePath"
+            Write-WarningMsg "Missing metadata.trigger in: $relativePath"
+        }
+
+        Write-Info "  Found frontmatter: name=[$($frontmatter.Name)], cat=[$category]"
+
         $skills += @{
-            Filename    = $filename
-            Description = $description
+            Name        = $frontmatter.Name
+            Description = $frontmatter.Description
             Category    = $category
-            FilePath    = "./skills/$filename.md"
+            FilePath    = "./skills/$($frontmatter.Name)/SKILL.md"
         }
     }
 
-    $coreSkills = @($skills | Where-Object { $_.Category -eq 'Core' })
-    $perfSkills = @($skills | Where-Object { $_.Category -eq 'Performance' })
-    $featureSkills = @($skills | Where-Object { $_.Category -eq 'Feature' })
+    $coreSkills = @($skills | Where-Object { $_.Category -eq 'core' })
+    $perfSkills = @($skills | Where-Object { $_.Category -eq 'performance' })
+    $featureSkills = @($skills | Where-Object { $_.Category -eq 'feature' })
 
     $output = @()
     $output += "# Skills Index"
@@ -197,6 +304,11 @@ try {
     Add-SkillsSection -Output ([ref]$output) -Heading 'Feature Skills' -SectionSkills $featureSkills
 
     $generatedText = ((Normalize-FileText ($output -join "`n")) + "`n")
+
+    if ($errors.Count -gt 0) {
+        Write-ErrorMsg "Not writing skills index because $($errors.Count) skill file(s) failed validation"
+        exit 1
+    }
 
     if ($Check) {
         if (-not (Test-Path $resolvedOutputPath)) {
@@ -223,8 +335,8 @@ try {
     }
 
     [Console]::Error.WriteLine("=" * 60)
+    [Console]::Error.WriteLine("")
     if ($warnings.Count -gt 0) {
-        [Console]::Error.WriteLine("")
         [Console]::Error.WriteLine("[skills-index] WARNING: Found $($warnings.Count) issue(s):")
         foreach ($w in $warnings) {
             [Console]::Error.WriteLine("  - $w")

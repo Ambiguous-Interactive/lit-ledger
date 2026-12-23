@@ -33,7 +33,7 @@ function clampRatio(n: number): number {
 //   string     → <Input>; password type when sensitivity > "public"
 //   int        → <Input type="number">
 //   url        → <Input type="url">
-//   path       → <PathInputWithBrowser> (per .llm/skills/ui-path-inputs.md)
+//   path       → <PathInputWithBrowser> (per .llm/skills/ui-path-inputs/SKILL.md)
 //   enum       → <Select> with `setting.options` mapped to <option>
 //   json       → <Textarea> as a fallback for complex shapes
 //   dependency → read-only stub; the inline mode toggle is rendered by

@@ -14,7 +14,7 @@ import Dashboard from "@/pages/Dashboard";
 // -----------------------------------------------------------------------------
 // "Failed to load" must NEVER appear in rendered DOM, regardless of state.
 //
-// The new severity ladder (`.llm/skills/ui-empty-error-states.md`) routes
+// The new severity ladder (`.llm/skills/ui-empty-error-states/SKILL.md`) routes
 // every fetch-error surface through `<DataErrorState>`, whose copy is
 // "Couldn't load this. Try again." The literal "Failed to load" is forbidden
 // in production source by the `lit-ledger/no-raw-data-error-text` ESLint

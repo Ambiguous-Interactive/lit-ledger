@@ -345,7 +345,7 @@ function Settings() {
   // Phase 7: settings search, reset-to-defaults, dependency status.
   //
   // The Settings page migration to <SettingField> is gradual — see
-  // .llm/skills/settings-registry.md (Phase 7 §9). Today, the migrated
+  // .llm/skills/settings-registry/SKILL.md (Phase 7 §9). Today, the migrated
   // section is the new "Dependencies & Integrations" panel below; the
   // existing Theme / Calibre / Mega-Backup sections still render manually
   // and reference their setting keys via the listConfig() snapshot until
@@ -1204,7 +1204,7 @@ function Settings() {
       </Card>
 
       {/* Reset-to-defaults confirmation. Default focus on Cancel per
-          .llm/skills/web-accessibility.md. The `includeSecrets` flag
+          .llm/skills/web-accessibility/SKILL.md. The `includeSecrets` flag
           is parent-owned (Fix 4) so `keysToReset` can apply the same
           credential filter the dialog's checkbox controls.
           `hasHiddenCredentials` makes the empty-state copy
@@ -2327,7 +2327,7 @@ function Settings() {
                               event from bubbling when the user presses one
                               of the inner action buttons — it is not itself
                               interactive, the real buttons are children. See
-                              .llm/skills/ui-cursor-affordance.md.
+                              .llm/skills/ui-cursor-affordance/SKILL.md.
                             */}
                               {/* oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions */}
                               <div

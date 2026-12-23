@@ -32,7 +32,7 @@
  *        StatCard wrapper to match the "top-level Card" semantic above).
  *
  * Raising a cap: document the rationale in a comment next to the bump.
- * See .llm/skills/ui-ux-patterns.md#clickability-contract.
+ * See .llm/skills/ui-ux-patterns-navigation/SKILL.md#clickability-contract.
  */
 
 export const DASHBOARD_DENSITY_CAPS = Object.freeze({

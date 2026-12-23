@@ -64,7 +64,7 @@ type RouterServices struct {
 	// Reconciler is the dep lifecycle reconciler. main.go calls
 	// Start(ctx) in a goroutine and defers Stop. The reconciler is the
 	// SOLE production caller of Manager.EnsureRunning — see
-	// .llm/skills/dependency-autohost.md "Lifecycle invariant" and the
+	// .llm/skills/dependency-autohost/SKILL.md "Lifecycle invariant" and the
 	// load-bearing test
 	// internal/api/router_deps_lifecycle_test.go::TestRouterServices_DepsReconcilerInvokesEnsure.
 	// May be nil when DepsRegistry is nil (router constructed without
@@ -874,7 +874,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	// Stop are owned by main.go so the lifecycle nests correctly with
 	// the registry's Stop fan-out (LIFO: reconciler stops first, then
 	// registry's Stop runs the per-dep Stop). See
-	// .llm/skills/dependency-autohost.md "Lifecycle invariant".
+	// .llm/skills/dependency-autohost/SKILL.md "Lifecycle invariant".
 	reconcilerLogger := slog.New(slog.DiscardHandler)
 	if providers != nil && providers.Slog != nil {
 		reconcilerLogger = providers.Slog

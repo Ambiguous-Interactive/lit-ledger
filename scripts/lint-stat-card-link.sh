@@ -11,7 +11,7 @@
 # that walks the JSX AST, handles aliases, and respects the full exemption
 # set. The grep script is a narrow, fast last-mile check scoped to the
 # common string-literal shape (`<StatCard ...`). See
-# `.llm/skills/ui-ux-patterns.md#clickability-contract`.
+# `.llm/skills/ui-ux-patterns/SKILL.md#clickability-contract`.
 #
 # For every `<StatCard` occurrence under web/src/ we inspect the line plus
 # the preceding 10 lines. If NONE of these markers appear in that window,
@@ -155,7 +155,7 @@ if [[ $violations -gt 0 ]]; then
 
 Every <StatCard> must be wrapped in a <Link to=...> or set a `to`/`href` prop
 (or `as="static"` for deliberately non-navigable stats).
-See .llm/skills/ui-ux-patterns.md#clickability-contract.
+See .llm/skills/ui-ux-patterns/SKILL.md#clickability-contract.
 
 If this is genuinely a non-navigable stat surface, either:
     - set `as="static"` on the <StatCard> (typed opt-out).

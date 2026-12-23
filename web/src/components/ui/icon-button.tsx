@@ -38,7 +38,7 @@ interface IconButtonProps
  * `Button` visual contract (variant, hover, focus ring, disabled state) at a
  * square size and forces an accessible name through the required `label` prop.
  * Defaults to the quiet `ghost` variant since icon buttons are typically
- * secondary affordances. See .llm/skills/ui-button-primitives.md.
+ * secondary affordances. See .llm/skills/ui-button-primitives/SKILL.md.
  */
 const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
   (

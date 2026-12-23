@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 // SettingsSearch — sticky filter input for the Settings page (Phase 7 §5).
 //
 // Honors the empty-vs-error distinction from
-// `.llm/skills/ui-empty-error-states.md`: this component is purely the
+// `.llm/skills/ui-empty-error-states/SKILL.md`: this component is purely the
 // controlled search input. The "no results" state — when matchCount === 0
 // while query !== "" — is rendered by the parent (Settings.tsx) so it can
 // own the "Reset filter" affordance and keep keyboard focus correct.

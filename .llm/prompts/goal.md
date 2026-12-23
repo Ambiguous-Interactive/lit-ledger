@@ -31,7 +31,7 @@ messages. The short condition is enough. The pattern is adapted from
   issue block current. That state is what the next session reads.
 - **GitHub, git and npm in the devcontainer:** see
   [Devcontainer setup](../../GOAL.md#devcontainer-setup) and
-  [github-access-order](../skills/github-access-order.md).
+  [github-access-order](../skills/github-access-order/SKILL.md).
 - **After the cutover (Ambiguous-Interactive/lit-ledger-archive#376):** the prompt moves with the public repo, and
   the tracker number changes after `gh issue transfer`. Update the
   references in GOAL.md and here in the same PR.

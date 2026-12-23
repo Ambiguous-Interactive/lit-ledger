@@ -43,7 +43,7 @@ authored by GitHub bots are exempt, since a bot cannot sign).
 2. Keep a pull request to one change, and add a test for every behavior it
    changes.
 3. Run the checks for the files you changed. The
-   [mandatory gates](./.llm/skills/mandatory-gates.md) list them. `make test`
+   [mandatory gates](./.llm/skills/mandatory-gates/SKILL.md) list them. `make test`
    and `make lint` cover the backend, frontend and scripts. Format changed
    files with `npx prettier --write -- <files>`.
 4. Record user-visible changes under `## [Unreleased]` in

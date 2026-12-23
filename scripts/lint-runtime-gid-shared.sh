@@ -328,8 +328,8 @@ Remediation:
      once to drop the stale chown from any previous build, then
      `docker compose up --build`.
 
-See: .llm/skills/dependency-autohost.md (invariant #9),
-     .llm/skills/supervisor-rpc-contract.md (section 9 Socket permissions).
+See: .llm/skills/dependency-autohost/SKILL.md (invariant #9),
+     .llm/skills/supervisor-rpc-contract/SKILL.md (section 9 Socket permissions).
 EOF
     exit 1
 fi

@@ -4,7 +4,7 @@
  * callers to use `<DataErrorState>` from `@/components/DataErrorState` so
  * the severity ladder stays consistent (degraded fetch errors render in
  * `text-muted-foreground` with a subtle warning icon, NOT in red — see
- * `.llm/skills/ui-empty-error-states.md`).
+ * `.llm/skills/ui-empty-error-states/SKILL.md`).
  *
  * Detection model: the rule fires on TWO orthogonal signals:
  *   1. Load-failure copy in JSX text (or string-literal JSX expression).
@@ -175,9 +175,9 @@ const rule = {
         schema: [],
         messages: {
             loadFailureText:
-                "Use <DataErrorState> instead of hardcoded 'Failed to load' text. See .llm/skills/ui-empty-error-states.md",
+                "Use <DataErrorState> instead of hardcoded 'Failed to load' text. See .llm/skills/ui-empty-error-states/SKILL.md",
             loadFailureWithDestructive:
-                "Use <DataErrorState> instead of `text-destructive` paired with 'Failed to load' copy. See .llm/skills/ui-empty-error-states.md",
+                "Use <DataErrorState> instead of `text-destructive` paired with 'Failed to load' copy. See .llm/skills/ui-empty-error-states/SKILL.md",
         },
     },
     create(context) {

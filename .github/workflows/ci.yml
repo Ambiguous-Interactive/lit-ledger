@@ -302,7 +302,7 @@ jobs:
     # gate is preserved on the PR path. The Ubuntu leg runs on every event.
     # platform-scope adds the macOS and Windows legs, which catch path, CRLF
     # and locale regressions, when a change touches a backend platform input.
-    # See `.llm/context.md` rule 53 and `.llm/skills/ci-single-gate.md`.
+    # See `.llm/context.md` rule 53 and `.llm/skills/ci-single-gate/SKILL.md`.
     # 20m bounds a runaway hang; without -race the heavy packages
     # legitimately finish well under this on every supported OS.
     timeout-minutes: 20

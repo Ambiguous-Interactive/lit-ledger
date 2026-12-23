@@ -21,7 +21,7 @@
 #   hardcoded list catches both cases at this maturity tier.
 #
 #   A Phase 11 ergonomics improvement is captured in
-#   .llm/skills/supervisor-rpc-contract.md (TODO marker): swap the
+#   .llm/skills/supervisor-rpc-contract/SKILL.md (TODO marker): swap the
 #   hardcoded list for an AST walk of internal/deps/contract_test.go's
 #   `expectedManagers` table, mirroring lint-settings-registry-mirror.sh's
 #   approach. Until then this script's signal is good enough.

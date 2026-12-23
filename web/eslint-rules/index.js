@@ -4,11 +4,11 @@
  * Exports:
  *   - no-bare-path-input: forbid <Input>/<Textarea> placeholders that look
  *     like server-side filesystem paths. See ./no-bare-path-input.js for the
- *     rule implementation and .llm/skills/ui-path-inputs.md for the
+ *     rule implementation and .llm/skills/ui-path-inputs/SKILL.md for the
  *     rationale and escape-hatch policy.
  *   - require-source-badge: components that render `book.title` AND
  *     `book.source` must also render <SourceBadge>. See
- *     ./require-source-badge.js and .llm/skills/media-source-coverage.md.
+ *     ./require-source-badge.js and .llm/skills/media-source-coverage/SKILL.md.
  *   - no-raw-dangerous-html: forbid raw dangerouslySetInnerHTML outside
  *     the canonical SafeHtml wrapper.
  *   - no-ad-hoc-button: forbid spans/divs styled to look like a button.

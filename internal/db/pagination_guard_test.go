@@ -79,8 +79,8 @@ func TestLLMPaginationGuidanceAvoidsWindowTotalCount(t *testing.T) {
 	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", ".."))
 	paths := []string{
 		filepath.Join(repoRoot, ".llm", "context.md"),
-		filepath.Join(repoRoot, ".llm", "skills", "library-data-model.md"),
-		filepath.Join(repoRoot, ".llm", "skills", "go-sqlite-operations.md"),
+		filepath.Join(repoRoot, ".llm", "skills", "library-data-model", "SKILL.md"),
+		filepath.Join(repoRoot, ".llm", "skills", "go-sqlite-operations", "SKILL.md"),
 	}
 
 	var violations []string

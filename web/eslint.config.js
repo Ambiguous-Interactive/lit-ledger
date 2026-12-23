@@ -43,7 +43,7 @@ import litLedgerPlugin from "./eslint-rules/index.js";
 // Escape hatch: add `data-pathinput-override="allowed"` on the opener
 // (both linters honor this attribute). For narrowly-scoped per-line
 // overrides, also add `// eslint-disable-next-line lit-ledger/no-bare-path-input`.
-// See .llm/skills/ui-path-inputs.md.
+// See .llm/skills/ui-path-inputs/SKILL.md.
 // -----------------------------------------------------------------------------
 
 export default defineConfig([
@@ -177,7 +177,7 @@ export default defineConfig([
   //
   // Scoped to `src/**/*.tsx` (not .ts — the rule only runs on JSX) so test
   // utilities and config files are not affected. See
-  // `.llm/skills/ui-cursor-affordance.md` for the full rule and escape
+  // `.llm/skills/ui-cursor-affordance/SKILL.md` for the full rule and escape
   // hatches.
   // ---------------------------------------------------------------------------
   {

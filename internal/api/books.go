@@ -208,7 +208,7 @@ func toListDTO(b models.Book) bookListDTO {
 // the API accepts on the `?mediaType=` filter. Adding a value here is a
 // three-touchpoint change: models.MediaType* constants, migration 020
 // CHECK list, and the frontend `MediaType` union (see
-// `.llm/skills/media-type-coverage.md`).
+// `.llm/skills/media-type-coverage/SKILL.md`).
 var validMediaTypes = map[string]struct{}{
 	models.MediaTypeUnknown:  {},
 	models.MediaTypeDigital:  {},

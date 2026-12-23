@@ -2,7 +2,7 @@
  * SafeHtml renders externally-supplied prose (book descriptions, blurbs)
  * that may contain HTML through a strict DOMPurify allowlist. This is the
  * single sanctioned wrapper around `dangerouslySetInnerHTML` in the app;
- * see .llm/skills/ui-safe-html.md and the custom ESLint rule
+ * see .llm/skills/ui-safe-html/SKILL.md and the custom ESLint rule
  * `lit-ledger/no-raw-dangerous-html`.
  *
  * Rendering rules:

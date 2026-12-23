@@ -119,7 +119,7 @@ if [[ -n "$violation_line" ]]; then
 The lit-ledger main image MUST NOT mount /var/run/docker.sock.
 Docker daemon access lives ONLY in the lit-ledger-supervisor sidecar,
 which exposes a narrow allow-listed RPC over a unix socket. See:
-  - .llm/skills/supervisor-rpc-contract.md
+  - .llm/skills/supervisor-rpc-contract/SKILL.md
   - docker/Dockerfile.supervisor
 
 Remediation:

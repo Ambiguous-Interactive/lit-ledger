@@ -18,7 +18,7 @@
 //  2. AllActions enumerates every Action constant declared in this file.
 //  3. The server.go handler dispatches ONLY the four canonical Actions.
 //
-// See .llm/skills/supervisor-rpc-contract.md for the operator-facing
+// See .llm/skills/supervisor-rpc-contract/SKILL.md for the operator-facing
 // description of these invariants.
 package proto
 

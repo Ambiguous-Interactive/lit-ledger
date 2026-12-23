@@ -95,7 +95,7 @@ export interface Book {
  * `models.MediaType*` constants in `internal/models/book.go` and the
  * CHECK list in `internal/db/migrations/020_book_media_type.sql`.
  * Adding a value here is a four-touchpoint change — see
- * `.llm/skills/media-type-coverage.md`.
+ * `.llm/skills/media-type-coverage/SKILL.md`.
  */
 export type MediaType = "digital" | "physical" | "both" | "unknown";
 
@@ -110,7 +110,7 @@ export type MediaType = "digital" | "physical" | "both" | "unknown";
  * types, so consumers iterating the array get `MediaType` (not
  * `string`) and TypeScript refuses to allow in-place mutation at the
  * call site. Must stay byte-for-byte mirrored against the Go
- * `models.MediaType*` constants — see `.llm/skills/media-type-coverage.md`
+ * `models.MediaType*` constants — see `.llm/skills/media-type-coverage/SKILL.md`
  * and the cross-file lint in `scripts/lint-media-type-coverage.sh`.
  */
 export const CANONICAL_MEDIA_TYPES = [

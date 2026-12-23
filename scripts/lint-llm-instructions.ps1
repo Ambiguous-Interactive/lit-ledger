@@ -6,7 +6,9 @@
     This script validates:
     1. Skills directory exists
     2. context.md exists
-    3. All skill files have proper trigger comments
+    3. All SKILL.md files have valid agentskills.io frontmatter
+       (name == directory, name regex, description 1-1024,
+       metadata.trigger, metadata.category)
     4. .llm/skills-index.md exists and is up-to-date
     5. All referenced skill files exist (no orphans or dangling refs)
 
@@ -52,9 +54,9 @@ $skillsIndexFile = Join-Path -Path $repoRoot -ChildPath '.llm/skills-index.md'
 $changelogPolicyFile = Join-Path -Path $repoRoot -ChildPath '.llm/changelog-policy.md'
 $agentsFile = Join-Path -Path $repoRoot -ChildPath 'AGENTS.md'
 $copilotInstructionsFile = Join-Path -Path $repoRoot -ChildPath '.github/copilot-instructions.md'
-$mandatoryGatesFile = Join-Path -Path $repoRoot -ChildPath '.llm/skills/mandatory-gates.md'
-$reviewSkillFile = Join-Path -Path $repoRoot -ChildPath '.llm/skills/review-code-changes.md'
-$validateSkillFile = Join-Path -Path $repoRoot -ChildPath '.llm/skills/validate-before-commit.md'
+$mandatoryGatesFile = Join-Path -Path $repoRoot -ChildPath '.llm/skills/mandatory-gates/SKILL.md'
+$reviewSkillFile = Join-Path -Path $repoRoot -ChildPath '.llm/skills/review-code-changes/SKILL.md'
+$validateSkillFile = Join-Path -Path $repoRoot -ChildPath '.llm/skills/validate-before-commit/SKILL.md'
 $normalizationScript = Join-Path -Path $repoRoot -ChildPath 'scripts/llm-index-normalization.ps1'
 
 if (-not (Test-Path $normalizationScript)) {
@@ -119,7 +121,6 @@ if (-not (Test-Path $validateSkillFile)) {
     Write-ErrorMsg "validate-before-commit skill not found at: $validateSkillFile"
     $exitCode = 1
 }
-
 $contextContent = Get-Content -Path $contextFile -Raw
 if (
     $contextContent -notmatch 'Changelog Rules' -or
@@ -142,12 +143,12 @@ if (Test-Path $mandatoryGatesFile) {
         $mandatoryContent -notmatch 'make changelog-check' -or
         $mandatoryContent -notmatch 'Required first staging action for agents'
     ) {
-        Write-ErrorMsg "mandatory-gates.md must keep required changelog and stage-safe gate references"
+        Write-ErrorMsg "mandatory-gates/SKILL.md must keep required changelog and stage-safe gate references"
         $exitCode = 1
     }
 
     if ($mandatoryContent -match 'Prefer `npm run stage:safe -- <paths>` for first staging action') {
-        Write-ErrorMsg "mandatory-gates.md must not frame stage-safe as optional before first staging action"
+        Write-ErrorMsg "mandatory-gates/SKILL.md must not frame stage-safe as optional before first staging action"
         $exitCode = 1
     }
 }
@@ -158,7 +159,7 @@ if (Test-Path $reviewSkillFile) {
         $reviewContent -notmatch 'CHANGELOG / README updated if user-facing behavior changed' -or
         $reviewContent -notmatch 'make changelog-check'
     ) {
-        Write-ErrorMsg "review-code-changes.md must keep changelog completion checklist guidance"
+        Write-ErrorMsg "review-code-changes/SKILL.md must keep changelog completion checklist guidance"
         $exitCode = 1
     }
 }
@@ -172,7 +173,7 @@ if (Test-Path $validateSkillFile) {
         $validateContent -notmatch 'npm run preflight:changelog' -or
         $validateContent -notmatch 'make changelog-check'
     ) {
-        Write-ErrorMsg "validate-before-commit.md must keep required changelog and stage-safe gate references"
+        Write-ErrorMsg "validate-before-commit/SKILL.md must keep required changelog and stage-safe gate references"
         $exitCode = 1
     }
 }
@@ -202,8 +203,8 @@ function Test-NormalizationContract {
     $testCases = @(
         @{
             Name     = 'Aligned table markdown collapses to canonical spacing'
-            Input    = "| Skill                                                                | When to Use                                                                                     |`n| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |`n| [apply-completeness](./skills/apply-completeness.md)                 | Always do the complete thing when cost is near-zero                                             |"
-            Expected = "| Skill | When to Use |`n| --- | --- |`n| [apply-completeness](./skills/apply-completeness.md) | Always do the complete thing when cost is near-zero |"
+            Input    = "| Skill                                                                | When to Use                                                                                     |`n| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |`n| [apply-completeness](./skills/apply-completeness/SKILL.md)           | Always do the complete thing when cost is near-zero                                             |"
+            Expected = "| Skill | When to Use |`n| --- | --- |`n| [apply-completeness](./skills/apply-completeness/SKILL.md) | Always do the complete thing when cost is near-zero |"
         }
         @{
             Name     = 'CRLF and trailing newlines normalize deterministically'
@@ -248,34 +249,157 @@ if (-not (Test-NormalizationContract)) {
 }
 
 # =============================================================================
-# 3. Validate all skill files have trigger comments
+# 3. Validate all SKILL.md files have valid agentskills.io frontmatter
 # =============================================================================
 Write-Host ""
-Write-Host "Validating skill trigger comments..." -ForegroundColor Blue
+Write-Host "Validating SKILL.md frontmatter..." -ForegroundColor Blue
 
-$skillFiles = Get-ChildItem -Path $skillsDir -Filter '*.md' | Sort-Object Name
-$missingTriggers = @()
+# Parses the frontmatter block of a SKILL.md file. Mirrors the parser in
+# scripts/generate-skills-index.ps1 (kept standalone because dot-sourcing the
+# generator would execute it).
+function ConvertTo-FrontmatterValue {
+    Param(
+        [AllowNull()][string]$Raw
+    )
+
+    $value = $Raw.Trim()
+    if ($value.Length -ge 2 -and $value.StartsWith('"') -and $value.EndsWith('"')) {
+        $value = $value.Substring(1, $value.Length - 2)
+        # Strings are JSON-style double quoted; undo the common escapes.
+        $value = $value -replace '\\(["\\])', '$1'
+    }
+    elseif ($value.Length -ge 2 -and $value.StartsWith("'") -and $value.EndsWith("'")) {
+        $value = $value.Substring(1, $value.Length - 2)
+        $value = $value -replace "''", "'"
+    }
+
+    return $value
+}
+
+function Read-SkillFrontmatter {
+    Param(
+        [string]$Content
+    )
+
+    $result = @{
+        Name        = $null
+        Description = $null
+        Trigger     = $null
+        Category    = $null
+        Error       = $null
+    }
+
+    $lines = $Content -split "`r?`n"
+    if ($lines.Count -eq 0 -or $lines[0].Trim() -ne '---') {
+        $result.Error = 'frontmatter block missing (file must start with ---)'
+        return $result
+    }
+
+    $closingIndex = -1
+    for ($i = 1; $i -lt $lines.Count; $i++) {
+        if ($lines[$i].Trim() -eq '---') {
+            $closingIndex = $i
+            break
+        }
+    }
+
+    if ($closingIndex -eq -1) {
+        $result.Error = 'frontmatter block not closed (missing second ---)'
+        return $result
+    }
+
+    $inMetadata = $false
+    for ($i = 1; $i -lt $closingIndex; $i++) {
+        $line = $lines[$i]
+        if ($line -match '^name:\s*(.*)$') {
+            $result.Name = ConvertTo-FrontmatterValue $Matches[1]
+        }
+        elseif ($line -match '^description:\s*(.*)$') {
+            $result.Description = ConvertTo-FrontmatterValue $Matches[1]
+        }
+        elseif ($line -match '^metadata:\s*$') {
+            $inMetadata = $true
+        }
+        elseif ($inMetadata -and $line -match '^\s+trigger:\s*(.*)$') {
+            $result.Trigger = ConvertTo-FrontmatterValue $Matches[1]
+        }
+        elseif ($inMetadata -and $line -match '^\s+category:\s*(.*)$') {
+            $result.Category = ConvertTo-FrontmatterValue $Matches[1]
+        }
+    }
+
+    return $result
+}
+
+$skillFiles = Get-ChildItem -Path $skillsDir -Recurse -Filter 'SKILL.md' | Sort-Object FullName
+$frontmatterErrors = @()
+$skillNameRegex = '^[a-z0-9]+(-[a-z0-9]+)*$'
 
 foreach ($file in $skillFiles) {
+    # The skill name MUST equal the parent directory name.
+    $skillDirectory = $file.Directory.Name
     $content = Get-Content -Path $file.FullName -Raw
+    $frontmatter = Read-SkillFrontmatter $content
+    $fileErrors = @()
 
-    if ($content -notmatch '<!--\s*trigger:\s*[^|]+\|[^>]+-->') {
-        $missingTriggers += $file.Name
+    if ($frontmatter.Error) {
+        $fileErrors += $frontmatter.Error
+    }
+    else {
+        if (-not $frontmatter.Name) {
+            $fileErrors += 'missing name'
+        }
+        elseif ($frontmatter.Name -ne $skillDirectory) {
+            $fileErrors += "name '$($frontmatter.Name)' does not match directory '$skillDirectory'"
+        }
+        elseif ($frontmatter.Name.Length -gt 64 -or $frontmatter.Name -notmatch $skillNameRegex) {
+            $fileErrors += "name '$($frontmatter.Name)' must be 1-64 chars matching ^[a-z0-9]+(-[a-z0-9]+)*$"
+        }
+
+        if (-not $frontmatter.Description) {
+            $fileErrors += 'missing description'
+        }
+        elseif ($frontmatter.Description.Length -gt 1024) {
+            $fileErrors += 'description exceeds 1024 characters'
+        }
+
+        if (-not $frontmatter.Trigger) {
+            $fileErrors += 'missing metadata.trigger'
+        }
+
+        if (-not $frontmatter.Category) {
+            $fileErrors += 'missing metadata.category'
+        }
+        elseif ($frontmatter.Category -notin @('core', 'performance', 'feature')) {
+            $fileErrors += "metadata.category '$($frontmatter.Category)' must be core, performance, or feature"
+        }
+    }
+
+    if ($fileErrors.Count -gt 0) {
+        $relativeSkillPath = $file.FullName.Substring($skillsDir.Length + 1).Replace('\', '/')
+        $frontmatterErrors += "${relativeSkillPath}: $($fileErrors -join '; ')"
     }
 }
 
-if ($missingTriggers.Count -gt 0) {
-    Write-ErrorMsg "The following skill files are missing trigger comments:"
-    foreach ($file in $missingTriggers) {
-        Write-Host "  - $file" -ForegroundColor Red
+if ($frontmatterErrors.Count -gt 0) {
+    Write-ErrorMsg "The following SKILL.md files have invalid frontmatter:"
+    foreach ($frontmatterError in $frontmatterErrors) {
+        Write-Host "  - $frontmatterError" -ForegroundColor Red
     }
     Write-Host ""
-    Write-Host "Required format: <!-- trigger: keyword1, keyword2 | Description | Category -->" -ForegroundColor Yellow
-    Write-Host "Categories: Core, Performance, Feature (default: Feature)" -ForegroundColor Yellow
+    Write-Host "Required frontmatter format:" -ForegroundColor Yellow
+    Write-Host '---' -ForegroundColor Yellow
+    Write-Host 'name: "<skill-name>"' -ForegroundColor Yellow
+    Write-Host 'description: "<1-1024 character skill description>"' -ForegroundColor Yellow
+    Write-Host 'metadata:' -ForegroundColor Yellow
+    Write-Host '  trigger: "comma-separated trigger keywords"' -ForegroundColor Yellow
+    Write-Host '  category: "core|performance|feature"' -ForegroundColor Yellow
+    Write-Host '---' -ForegroundColor Yellow
+    Write-Host "name must equal the skill's parent directory name (1-64 chars, ^[a-z0-9]+(-[a-z0-9]+)*$)" -ForegroundColor Yellow
     $exitCode = 1
 }
 else {
-    Write-SuccessMsg "All $($skillFiles.Count) skill files have trigger comments"
+    Write-SuccessMsg "All $($skillFiles.Count) SKILL.md files have valid frontmatter"
 }
 
 # =============================================================================
@@ -368,12 +492,12 @@ finally {
 Write-Host ""
 Write-Host "Validating skill file references..." -ForegroundColor Blue
 
-$skillFileNames = $skillFiles | ForEach-Object { $_.BaseName }
+$skillFileNames = $skillFiles | ForEach-Object { $_.Directory.Name } | Sort-Object -Unique
 $missingFiles = @()
 $orphanedFiles = @()
 
 # Extract skill names from the current index
-$indexSkillPattern = '\[([a-z0-9-]+)\]\(\.\/skills\/([a-z0-9-]+)\.md\)'
+$indexSkillPattern = '\[([a-z0-9-]+)\]\(\./skills/([a-z0-9-]+)/SKILL\.md\)'
 $indexContentForValidation = if ($null -ne $currentIndex) { $currentIndex } else { $expectedIndex }
 $indexMatches = [regex]::Matches($indexContentForValidation, $indexSkillPattern)
 $indexedSkills = $indexMatches | ForEach-Object { $_.Groups[2].Value } | Sort-Object -Unique
@@ -395,15 +519,15 @@ foreach ($skillFile in $skillFileNames) {
 if ($missingFiles.Count -gt 0) {
     Write-ErrorMsg "Skills referenced in index but files don't exist:"
     foreach ($skill in $missingFiles) {
-        Write-Host "  - $skill.md" -ForegroundColor Red
+        Write-Host "  - $skill/SKILL.md" -ForegroundColor Red
     }
     $exitCode = 1
 }
 
 if ($orphanedFiles.Count -gt 0) {
-    Write-WarningMsg "Skill files exist but not in index (may need trigger comments):"
+    Write-WarningMsg "Skill files exist but not in index (may need valid frontmatter):"
     foreach ($skill in $orphanedFiles) {
-        Write-Host "  - $skill.md" -ForegroundColor Yellow
+        Write-Host "  - $skill/SKILL.md" -ForegroundColor Yellow
     }
 }
 

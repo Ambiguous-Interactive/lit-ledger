@@ -5,7 +5,7 @@
  * (variant, size, hover, focus, disabled opacity). Using this component
  * — rather than an ad-hoc `<span className="...rounded-md border...">`
  * wrapping an input — is enforced by the `lit-ledger/no-ad-hoc-button`
- * ESLint rule. See .llm/skills/ui-button-primitives.md.
+ * ESLint rule. See .llm/skills/ui-button-primitives/SKILL.md.
  *
  * Accessibility: the `<label>` announces via its visible `children` to
  * screen readers just like a sighted user sees. There is intentionally

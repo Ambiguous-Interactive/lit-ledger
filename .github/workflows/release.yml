@@ -57,10 +57,7 @@ jobs:
         id: release
         env:
           SYFT_PATH: ${{ steps.syft.outputs.cmd }}
-        run: |
-          test -x "$SYFT_PATH"
-          dirname "$SYFT_PATH" >> "$GITHUB_PATH"
-          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+        run: bash scripts/prepare-release.sh
 
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v7

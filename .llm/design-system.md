@@ -114,7 +114,7 @@ compact density only when all interactive controls remain 44px touch-friendly.
 - Tables/lists: dense rows, visible hover, whole-row links where the row implies
   navigation.
 - Empty/error states: use `EmptyState` and `DataErrorState` severity rules from
-  `.llm/skills/ui-empty-error-states.md`.
+  `.llm/skills/ui-empty-error-states/SKILL.md`.
 - Inline status callouts: use `Banner` with an explicit `tone`. Never hand-roll
   a tone-tinted surface (`bg-destructive/10 … p-3`) — `Banner` owns the tone
   surface, leading icon, and `alert`/`status` live-region mapping so the same

@@ -140,7 +140,7 @@ func TestDeriveMediaType(t *testing.T) {
 // edition of the same work). The pure format+source derivation in this
 // file MUST NEVER return it — if a future change adds "both" logic
 // here, this test fails and the reviewer is forced to reconcile it
-// against the PR-4 editions plan in `.llm/skills/media-type-coverage.md`.
+// against the PR-4 editions plan in `.llm/skills/media-type-coverage/SKILL.md`.
 //
 // The input matrix iterates every recognized digital format, every
 // canonical sources.* id, and the relevant edge strings (empty, padded,

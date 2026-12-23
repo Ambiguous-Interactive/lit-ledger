@@ -353,7 +353,7 @@ func (s *ActivityService) fetchDepEntries(ctx context.Context) []ActivityEntry {
 		// value) and the filter below would drop them all, making the
 		// Activity feed dep section dead in production.
 		// Splice rationale: see DepPhaseSource doc comment and
-		// .llm/skills/dependency-autohost.md "Lifecycle invariant".
+		// .llm/skills/dependency-autohost/SKILL.md "Lifecycle invariant".
 		if s.depsPhase != nil {
 			if snapshotSource, ok := s.depsPhase.(depPhaseSnapshotSource); ok {
 				snapshot = snapshotSource.PhaseSnapshotFor(depID)

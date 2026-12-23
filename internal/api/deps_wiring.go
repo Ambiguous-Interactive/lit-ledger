@@ -34,7 +34,7 @@ const defaultSupervisorSocketPath = supervisor.DefaultSocketPath
 // for the running process only. The override is purely runtime — no
 // settings row is written, so the operator's persistent configuration is
 // never silently mutated. See `scripts/dev.sh` and the dev fallback
-// design notes in `.llm/skills/quick-launch-dev.md`.
+// design notes in `.llm/skills/quick-launch-dev/SKILL.md`.
 const depsDevFallbackEnv = "LIT_LEDGER_DEPS_DEV_FALLBACK"
 
 // devFallbackEnabled returns true when LIT_LEDGER_DEPS_DEV_FALLBACK is set

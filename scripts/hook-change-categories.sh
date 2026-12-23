@@ -314,7 +314,7 @@ hook_should_run_source_coverage() {
     local f
     for f in "$@"; do
         case "$f" in
-            internal/sources/*|internal/db/migrations/012_book_source.sql|internal/api/books.go|internal/api/sources.go|internal/calibre/mapper.go|internal/services/calibre_sync_service.go|internal/services/import_service.go|internal/services/ingest_service.go|web/src/components/BookCard.tsx|web/src/pages/BookDetail.tsx|web/src/components/FilterPanel.tsx|web/src/pages/Dashboard.tsx|web/src/pages/Library.tsx|web/src/components/SourceBadge.tsx|scripts/lint-source-coverage.sh|scripts/lint-source-coverage.test.sh|web/eslint.config.js|web/eslint-rules/index.js|web/eslint-rules/require-source-badge.js|.llm/skills/media-source-coverage.md)
+            internal/sources/*|internal/db/migrations/012_book_source.sql|internal/api/books.go|internal/api/sources.go|internal/calibre/mapper.go|internal/services/calibre_sync_service.go|internal/services/import_service.go|internal/services/ingest_service.go|web/src/components/BookCard.tsx|web/src/pages/BookDetail.tsx|web/src/components/FilterPanel.tsx|web/src/pages/Dashboard.tsx|web/src/pages/Library.tsx|web/src/components/SourceBadge.tsx|scripts/lint-source-coverage.sh|scripts/lint-source-coverage.test.sh|web/eslint.config.js|web/eslint-rules/index.js|web/eslint-rules/require-source-badge.js|.llm/skills/media-source-coverage/SKILL.md)
                 return 0
                 ;;
         esac

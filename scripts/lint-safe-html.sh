@@ -7,7 +7,7 @@
 # web/src/components/SafeHtml.tsx. This is the belt half of a
 # belt-and-suspenders setup — the ESLint rule
 # `lit-ledger/no-raw-dangerous-html` is the authoritative suspenders at
-# authoring time. See .llm/skills/ui-safe-html.md.
+# authoring time. See .llm/skills/ui-safe-html/SKILL.md.
 #
 # Exits:
 #   0 — no violations
@@ -77,7 +77,7 @@ fi
 if [[ $violations -gt 0 ]]; then
     echo "" >&2
     echo "Use <SafeHtml> from @/components/SafeHtml instead of raw" >&2
-    echo "dangerouslySetInnerHTML. See .llm/skills/ui-safe-html.md." >&2
+    echo "dangerouslySetInnerHTML. See .llm/skills/ui-safe-html/SKILL.md." >&2
     echo "" >&2
     echo "[lint-safe-html] FAIL: $violations violation(s)" >&2
     exit 1

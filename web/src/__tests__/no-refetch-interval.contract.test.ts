@@ -39,7 +39,7 @@ import { join, relative, resolve } from "node:path";
 //     itself contains the literal forbidden token in its rule
 //     enforcement.
 //
-// Failure message points at `.llm/skills/realtime-by-default.md` so authors
+// Failure message points at `.llm/skills/realtime-by-default/SKILL.md` so authors
 // have a single place to learn the migration pattern.
 // -----------------------------------------------------------------------------
 
@@ -108,7 +108,7 @@ describe("refetchInterval is forbidden on realtime-by-default surfaces", () => {
           continue;
         }
         violations.push(
-          `${repoRel} contains refetchInterval — replace with useRealtimeInvalidate(...) per .llm/skills/realtime-by-default.md`,
+          `${repoRel} contains refetchInterval — replace with useRealtimeInvalidate(...) per .llm/skills/realtime-by-default/SKILL.md`,
         );
       }
     }

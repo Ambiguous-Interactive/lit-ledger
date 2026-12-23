@@ -6,7 +6,7 @@
  * A "stat-shaped" surface — large count + label — reads as clickable. A
  * bare `<div>` StatCard that is neither a link nor nested inside one is a
  * dead click target, which the redesign plan deliberately forbids. See
- * `.llm/skills/ui-ux-patterns.md#clickability-contract`.
+ * `.llm/skills/ui-ux-patterns-navigation/SKILL.md#clickability-contract`.
  *
  * Exemptions:
  *   - `web/src/components/StatCard.tsx` — the primitive itself.
@@ -130,7 +130,7 @@ const rule = {
     schema: [],
     messages: {
       statCardMustLink:
-        'StatCard must be wrapped in a <Link to=...> or have a `to` prop (or set `as="static"` for deliberately non-navigable stats). See .llm/skills/ui-ux-patterns.md#clickability-contract.',
+        'StatCard must be wrapped in a <Link to=...> or have a `to` prop (or set `as="static"` for deliberately non-navigable stats). See .llm/skills/ui-ux-patterns-navigation/SKILL.md#clickability-contract.',
     },
   },
   create(context) {

@@ -8,7 +8,13 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+### Changed
+
+- The LLM agent skills tree now follows the agentskills.io directory standard: every skill lives at `.llm/skills/<name>/SKILL.md` with validating frontmatter (`name` matching its directory, a keyword-rich description, and `metadata.trigger`/`metadata.category`), the 43 skills that exceeded the new 150-line hard limit are split into parent and child skills with no content lost, the generated index, size lint (150/150-hard/140-critical/120-warning for skills; the 300-line bands still govern `.llm/context.md`), instructions lint, and the pre-commit and Claude post-tool-use hooks all understand the new layout, and the repository's scripts, docs, comments, and contract tests reference the new paths.
+
 ### Added
+
+- Three more workflow steps run from tested repo scripts instead of inline CI YAML: the Android preview APK build (timing, APK placement, step-summary telemetry, disk reclaim) is `scripts/build-mobile-preview-apk.sh`, the pinned Maestro install (fail-closed SHA-256 verification) is `scripts/install-maestro.sh`, and the release image preparation (syft presence, lowercased registry image output) is `scripts/prepare-release.sh`. All three have behavioral test suites registered in `make test-scripts-shell` and run in the Dev Script Reliability CI job; the workflow steps now call them with their inputs traveling through env vars.
 
 - Upload staging-lock diagnostics can be turned on per server: setting `LIT_LEDGER_UPLOAD_LOCK_TRACE=1` makes the local upload intake trace every staging-lock lifecycle operation — the `.upload-locks` directory creation, the registry and lock-file opens, the removals, and the re-establish-and-retry repairs when the directory vanishes mid-acquire — with the storage root and lock paths on stderr. The trace exists so a vanished `.upload-locks` directory or a stale root view on a shared root (the macOS staging flake class) can be diagnosed from a running server's output instead of only from a failing test, and it stays silent by default.
 

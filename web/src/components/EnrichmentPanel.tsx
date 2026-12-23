@@ -2,7 +2,7 @@
  * EnrichmentPanel renders the Metadata Enrichment section on the Book
  * detail page. The "Apply to Book" block is a per-field source selector
  * with a current-vs-proposed diff preview; see
- * `.llm/skills/metadata-enrichment-ux.md` for the invariant.
+ * `.llm/skills/metadata-enrichment-ux/SKILL.md` for the invariant.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";

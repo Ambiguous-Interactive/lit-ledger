@@ -83,7 +83,7 @@ assert_pattern_in_file 'scripts/clean-node-modules-behavior\.test\.sh' "prefligh
 assert_pattern_in_file 'scripts/dev-launcher-workspace-resolution-contracts\.test\.sh' "preflight agent contracts must be able to run dev launcher workspace resolution contracts" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'is_dev_launcher_workspace_resolution_contract_path\(\)' "preflight agent contracts must define the dev-launcher workspace resolution dispatcher" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/dev\.sh\|scripts/dev\.ps1\|scripts/dev-launcher-workspace-resolution-contracts\.test\.sh' "preflight agent contracts must dispatch dev-launcher workspace resolution contracts for launcher/test changes" "$PREFLIGHT_SCRIPT"
-assert_pattern_in_file '\.llm/skills/dev-launcher-contracts\.md\|\.llm/skills/quick-launch-dev-troubleshooting\.md' "preflight agent contracts must dispatch dev-launcher workspace resolution contracts for skill doc changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file '\.llm/skills/dev-launcher-contracts/SKILL\.md\|\.llm/skills/quick-launch-dev-troubleshooting/SKILL\.md' "preflight agent contracts must dispatch dev-launcher workspace resolution contracts for skill doc changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/check-design-system-contracts\.mjs' "preflight agent contracts must be able to run design-system contracts" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/check-design-system-contracts\.test\.mjs' "preflight agent contracts must be able to run design-system contract unit tests" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'is_design_system_contract_path\(\)' "preflight agent contracts must define the design-system contract dispatcher" "$PREFLIGHT_SCRIPT"
@@ -130,13 +130,13 @@ assert_pattern_in_file 'docker/Dockerfile\|package\.json\|package-lock\.json\|sc
 assert_pattern_in_file 'web/package\.json\|packages/\*/package\.json\|apps/\*/package\.json' "preflight agent contracts must dispatch Docker workspace manifest contracts for workspace package manifest changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'go\.mod\|docker/Dockerfile\|docker/Dockerfile\.supervisor\|docker/Dockerfile\.oidc-test-issuer\|\.devcontainer/Dockerfile\|scripts/go-mod-version\.test\.sh' "preflight agent contracts must dispatch Go toolchain/runtime pin contracts for all runtime pin sources" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'internal/db/migrations/\*\.sql' "preflight agent contracts must dispatch DB portability policy checks for migration SQL changes" "$PREFLIGHT_SCRIPT"
-assert_pattern_in_file 'docs/adr/0003-database-portability-strategy\.md\|docs/db-portability/migration-rules\.md\|\.llm/skills/platform-invariants\.md' "preflight agent contracts must dispatch DB portability policy checks for portability docs/invariant changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'docs/adr/0003-database-portability-strategy\.md\|docs/db-portability/migration-rules\.md\|\.llm/skills/platform-invariants/SKILL\.md' "preflight agent contracts must dispatch DB portability policy checks for portability docs/invariant changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/check-db-portability-policy\.sh\|scripts/check-db-portability-policy\.test\.sh' "preflight agent contracts must dispatch DB portability policy checks for policy script changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/lib/contract-assertions\.sh' "preflight agent contracts must dispatch contract-assertions lib self-test when the shared library changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/lint-shell-files\.sh' "preflight agent contracts must dispatch shell lint contracts when shell lint helper wiring changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/preflight-shell-lint\.sh' "preflight agent contracts must dispatch shell lint contracts when preflight shell lint wiring changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/dev-deps-up\.sh\|scripts/dev-deps\.test\.sh\|scripts/dev-deps-otel-required\.test\.sh' "preflight agent contracts must dispatch focused dev-deps launcher tests for launcher/test changes" "$PREFLIGHT_SCRIPT"
-assert_pattern_in_file '\.llm/skills/dev-launcher-contracts\.md\|\.llm/skills/quick-launch-dev\.md\|\.llm/skills/quick-launch-dev-troubleshooting\.md\|\.llm/skills/dependency-autohost\.md\|\.llm/skills/otel-first-logging\.md' "preflight agent contracts must dispatch focused dev-deps launcher tests for launcher guidance changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file '\.llm/skills/dev-launcher-contracts/SKILL\.md\|\.llm/skills/quick-launch-dev/SKILL\.md\|\.llm/skills/quick-launch-dev-troubleshooting/SKILL\.md\|\.llm/skills/dependency-autohost/SKILL\.md\|\.llm/skills/otel-first-logging/SKILL\.md' "preflight agent contracts must dispatch focused dev-deps launcher tests for launcher guidance changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file '\.github/rulesets/\*\.json\|\.github/workflows/ci\.yml' "preflight agent contracts must dispatch ruleset checks for ruleset and CI gate changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/apply-rulesets\.sh\|scripts/apply-rulesets\.test\.sh' "preflight agent contracts must dispatch ruleset checks for apply-rulesets changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/lib/ruleset-status-checks\.sh' "preflight agent contracts must dispatch ruleset checks for the shared ruleset parser" "$PREFLIGHT_SCRIPT"
@@ -455,14 +455,15 @@ EOF
 cat > "$tmp_repo/PLAN.md" <<'EOF'
 # Plan
 EOF
-mkdir -p "$tmp_repo/.llm/skills"
-cat > "$tmp_repo/.llm/skills/dev-launcher-contracts.md" <<'EOF'
+mkdir -p "$tmp_repo/.llm/skills/dev-launcher-contracts" "$tmp_repo/.llm/skills/otel-first-logging"
+cat > "$tmp_repo/.llm/skills/dev-launcher-contracts/SKILL.md" <<'EOF'
 # baseline
 EOF
-cat > "$tmp_repo/.llm/skills/otel-first-logging.md" <<'EOF'
+cat > "$tmp_repo/.llm/skills/otel-first-logging/SKILL.md" <<'EOF'
 # baseline
 EOF
-cat > "$tmp_repo/.llm/skills/platform-invariants.md" <<'EOF'
+mkdir -p "$tmp_repo/.llm/skills/platform-invariants"
+cat > "$tmp_repo/.llm/skills/platform-invariants/SKILL.md" <<'EOF'
 # baseline
 EOF
 cat > "$tmp_repo/.githooks/pre-commit" <<'EOF'
@@ -649,8 +650,8 @@ pushd "$tmp_repo" >/dev/null
     git reset --hard HEAD >/dev/null 2>&1
     rm -rf internal/example
 
-    mkdir -p .llm/skills
-    echo "# skill" > .llm/skills/test-skill.md
+    mkdir -p .llm/skills/test-skill
+    echo "# skill" > .llm/skills/test-skill/SKILL.md
     : > "$contract_log"
     run_preflight "preflight agent contracts must pass for .llm/skills changes"
     assert_log_contains "$contract_log" "changelog-contracts.test.sh" "preflight agent contracts must run changelog contracts for .llm/skills changes"
@@ -659,7 +660,7 @@ pushd "$tmp_repo" >/dev/null
     assert_log_not_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts should not run workflow contracts for .llm/skills-only changes"
 
     git reset --hard HEAD >/dev/null 2>&1
-    rm -rf .llm/skills/test-skill.md
+    rm -rf .llm/skills/test-skill/SKILL.md
 
     mkdir -p .llm/skills/core
     echo "# nested skill" > .llm/skills/core/test-skill.md
@@ -732,10 +733,10 @@ EOF
 
     git reset --hard HEAD >/dev/null 2>&1
 
-    echo "# portability invariant edit" >> .llm/skills/platform-invariants.md
+    echo "# portability invariant edit" >> .llm/skills/platform-invariants/SKILL.md
     : > "$contract_log"
     run_preflight "preflight agent contracts must pass for DB portability invariant changes"
-    assert_log_contains "$contract_log" "check-db-portability-policy" "preflight agent contracts must run DB portability policy checks for platform-invariants.md changes"
+    assert_log_contains "$contract_log" "check-db-portability-policy" "preflight agent contracts must run DB portability policy checks for platform-invariants SKILL.md changes"
 
     git reset --hard HEAD >/dev/null 2>&1
 
@@ -1118,7 +1119,7 @@ EOF
 
     git reset --hard HEAD >/dev/null 2>&1
 
-    echo "# otel guidance edit" >> .llm/skills/otel-first-logging.md
+    echo "# otel guidance edit" >> .llm/skills/otel-first-logging/SKILL.md
     : > "$contract_log"
     run_preflight "preflight agent contracts must pass for OTEL launcher guidance changes"
     assert_log_contains "$contract_log" "dev-deps-otel-required.test.sh" "preflight agent contracts must run focused dev-deps OTEL wrapper test for OTEL guidance changes"
@@ -1365,7 +1366,7 @@ STUB
     # Editing the troubleshooting / dev-launcher skill docs must also fire
     # the Layer-2 contract (those docs pin the diagnostic remediation
     # strings the launcher contracts reference).
-    echo "# launcher contract update" >> .llm/skills/dev-launcher-contracts.md
+    echo "# launcher contract update" >> .llm/skills/dev-launcher-contracts/SKILL.md
     : > "$contract_log"
     run_preflight "preflight agent contracts must pass for dev-launcher skill doc changes"
     assert_log_contains "$contract_log" "dev-launcher-workspace-resolution-contracts.test.sh" "preflight agent contracts must run dev-launcher workspace resolution contracts for skill doc changes"

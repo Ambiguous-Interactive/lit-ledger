@@ -13,7 +13,7 @@ import { REGISTRY, type Setting } from "@/lib/settings-registry";
 // via an explicit `<SettingField setting={REGISTRY_BY_KEY[<key>]} />`
 // reference or as a string literal used to drive a legacy custom control
 // (the gradual migration path documented in Phase 7 §9 and
-// .llm/skills/settings-registry.md).
+// .llm/skills/settings-registry/SKILL.md).
 //
 // Two surfaces are checked:
 //

@@ -19,7 +19,7 @@ import type { MediaType } from "@/lib/types";
  * Adding a new MediaType value is a four-touchpoint change: update the
  * MediaType union in `web/src/lib/types.ts`, the MEDIA_TYPE_META table
  * here, FilterPanel, Dashboard, and the backfill migration — see
- * `.llm/skills/media-type-coverage.md`.
+ * `.llm/skills/media-type-coverage/SKILL.md`.
  */
 export interface MediaTypeBadgeProps {
   mediaType: MediaType;

@@ -4,7 +4,7 @@
 # Sidecar image for cmd/supervisor — the narrow Docker-daemon broker that
 # auto-hosts third-party deps (Calibre, Ollama) on behalf of lit-ledger.
 #
-# Topology (see Phase 4 plan, .llm/skills/supervisor-rpc-contract.md):
+# Topology (see Phase 4 plan, .llm/skills/supervisor-rpc-contract/SKILL.md):
 #
 #   ┌──────────────────────┐    unix socket     ┌────────────────────────┐
 #   │ lit-ledger (no sock) │ ─── narrow RPC ──▶ │ lit-ledger-supervisor   │
