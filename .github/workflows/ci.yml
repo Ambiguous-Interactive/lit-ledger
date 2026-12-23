@@ -875,10 +875,11 @@ jobs:
   license-check:
     name: License Check
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     # Fails when a shipped artifact depends on a package whose license
     # scripts/license-policy.json does not allow. npm ls reads only
-    # package-lock.json, so this job needs no npm ci. The pinned npm matters:
+    # package-lock.json, but the ios artifact reads podspecs out of
+    # node_modules, so this job needs npm ci. The pinned npm matters:
     # older npm releases reject the lockfile's overrides.
     steps:
       - name: Checkout
@@ -897,6 +898,9 @@ jobs:
 
       - name: Set up project npm
         uses: ./.github/actions/setup-npm
+
+      - name: Install workspace dependencies
+        run: npm ci
 
       - name: Test license gate
         run: node --test scripts/check-licenses.test.mjs

@@ -3,6 +3,8 @@
   "scope": [
     "Go modules compiled into ./cmd/server and ./cmd/supervisor for every release target, from go-licenses report. The main module's root library is first-party and is skipped.",
     "npm packages that every workspace ships: dependencies, optionalDependencies and peerDependencies, without devDependencies, resolved from package-lock.json by npm ls --omit=dev. Workspace links are first-party and are skipped. A package whose code ships in a bundle belongs in dependencies, even when only the bundler reads it.",
+    "iOS pods of the official mobile app (apps/mobile): every podspec inside the npm packages expo-modules-autolinking resolves for the app, plus the pods the app's React Native config resolves and every podspec in the react-native support package — together the closure expo prebuild links at build time. The podspec's own license declaration is checked first; when it defers to the npm package, the sibling package.json license field is checked instead. With --ios-podfile-lock the artifact narrows to the pods that Podfile.lock pins, where a lock entry naming a subspec keeps its root pod's collected license. Pods whose license cannot be resolved from either source report as unresolved and are not judged.",
+    "Android runtime libraries of the official mobile app: the releaseRuntimeClasspath coordinates of the Gradle dependency report the app build workflow generates (gradlew :app:dependencies), each resolved from its POM on Google Maven or Maven Central, climbing parent POMs when the artifact POM names no license. A coordinate whose POM is missing from both mirrors, or names no license anywhere in its parent chain, judges as NOASSERTION and needs a reasoned exception to pass.",
     "The project's own license: LICENSE and the license field of the root package.json and of every workspace package.json listed in package-lock.json."
   ],
   "project": {
@@ -20,6 +22,7 @@
     { "id": "Unlicense" },
     { "id": "CC0-1.0" },
     { "id": "BlueOak-1.0.0" },
+    { "id": "BSL-1.0" },
     {
       "id": "MPL-2.0",
       "condition": "Only for files used unmodified. MPL-2.0 is file-level copyleft: shipping unmodified MPL files inside a larger work puts no terms on the rest of that work, but a changed MPL file must be published under MPL-2.0. Review the policy before patching an MPL-licensed package."
@@ -44,6 +47,72 @@
       "package": "caniuse-lite",
       "license": "CC-BY-4.0",
       "reason": "Browser-support data that browserslist reads at build time, reached through expo -> @expo/metro-config -> browserslist. The app bundle does not include it. CC-BY-4.0 asks only for attribution and has no copyleft terms."
+    },
+    {
+      "artifact": "ios",
+      "package": "glog",
+      "license": "NOASSERTION",
+      "reason": "The podspec declares license type 'Google' with a COPYING file, which names no SPDX id and no license family, so the gate cannot map it. The COPYING that declaration points at is glog's BSD 3-Clause license text."
+    },
+    {
+      "artifact": "android",
+      "package": "expo.modules.asset:expo.modules.asset",
+      "license": "NOASSERTION",
+      "reason": "Expo publishes this module's POM only in its own Maven repository, which neither Google Maven nor Maven Central mirrors, so the gate cannot read a license declaration. The module is Expo SDK code whose npm package declares MIT."
+    },
+    {
+      "artifact": "android",
+      "package": "expo.modules.router:expo.modules.router",
+      "license": "NOASSERTION",
+      "reason": "Expo publishes this module's POM only in its own Maven repository, which neither Google Maven nor Maven Central mirrors, so the gate cannot read a license declaration. The module is Expo SDK code whose npm package declares MIT."
+    },
+    {
+      "artifact": "android",
+      "package": "host.exp.exponent:expo.modules.filesystem",
+      "license": "NOASSERTION",
+      "reason": "Expo publishes this module's POM only in its own Maven repository, which neither Google Maven nor Maven Central mirrors, so the gate cannot read a license declaration. The module is Expo SDK code whose npm package declares MIT."
+    },
+    {
+      "artifact": "android",
+      "package": "host.exp.exponent:expo.modules.font",
+      "license": "NOASSERTION",
+      "reason": "Expo publishes this module's POM only in its own Maven repository, which neither Google Maven nor Maven Central mirrors, so the gate cannot read a license declaration. The module is Expo SDK code whose npm package declares MIT."
+    },
+    {
+      "artifact": "android",
+      "package": "host.exp.exponent:expo.modules.keepawake",
+      "license": "NOASSERTION",
+      "reason": "Expo publishes this module's POM only in its own Maven repository, which neither Google Maven nor Maven Central mirrors, so the gate cannot read a license declaration. The module is Expo SDK code whose npm package declares MIT."
+    },
+    {
+      "artifact": "android",
+      "package": "host.exp.exponent:expo.modules.linking",
+      "license": "NOASSERTION",
+      "reason": "Expo publishes this module's POM only in its own Maven repository, which neither Google Maven nor Maven Central mirrors, so the gate cannot read a license declaration. The module is Expo SDK code whose npm package declares MIT."
+    },
+    {
+      "artifact": "android",
+      "package": "host.exp.exponent:expo.modules.securestore",
+      "license": "NOASSERTION",
+      "reason": "Expo publishes this module's POM only in its own Maven repository, which neither Google Maven nor Maven Central mirrors, so the gate cannot read a license declaration. The module is Expo SDK code whose npm package declares MIT."
+    },
+    {
+      "artifact": "android",
+      "package": "host.exp.exponent:expo.modules.sharing",
+      "license": "NOASSERTION",
+      "reason": "Expo publishes this module's POM only in its own Maven repository, which neither Google Maven nor Maven Central mirrors, so the gate cannot read a license declaration. The module is Expo SDK code whose npm package declares MIT."
+    },
+    {
+      "artifact": "android",
+      "package": "host.exp.exponent:expo.modules.statusbar",
+      "license": "NOASSERTION",
+      "reason": "Expo publishes this module's POM only in its own Maven repository, which neither Google Maven nor Maven Central mirrors, so the gate cannot read a license declaration. The module is Expo SDK code whose npm package declares MIT."
+    },
+    {
+      "artifact": "android",
+      "package": "host.exp.exponent:expo.modules.webbrowser",
+      "license": "NOASSERTION",
+      "reason": "Expo publishes this module's POM only in its own Maven repository, which neither Google Maven nor Maven Central mirrors, so the gate cannot read a license declaration. The module is Expo SDK code whose npm package declares MIT."
     }
   ]
 }

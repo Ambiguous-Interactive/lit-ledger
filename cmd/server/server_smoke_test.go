@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -28,6 +29,7 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
+	"github.com/Ambiguous-Interactive/lit-ledger/internal/calibre"
 	"github.com/Ambiguous-Interactive/lit-ledger/internal/db/dialect"
 	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
 )
@@ -90,6 +92,12 @@ func runServerSmoke(t *testing.T, dialectName string, env []string) {
 	if runtime.GOOS != "windows" {
 		env = append(env, "STORAGE_CLAMD_SOCKET="+startSmokeClamd(t))
 	}
+	// The source-config stage syncs a LibraryThing feed through both base
+	// URL overrides, so the connector talks to one stubbed httptest server
+	// instead of librarything.com. The child env is scrubbed, so the stub
+	// address must ride the env slice.
+	ltStub := startSmokeLibraryThing(t)
+	env = append(env, "LIBRARYTHING_REST_BASE="+ltStub.URL, "LIBRARYTHING_RSS_BASE="+ltStub.URL)
 
 	first := runSmokeChild(t, env, "migrate")
 	if !strings.Contains(first, "migrate: "+dialectName+" schema is current; applied ") || strings.Contains(first, "applied 0 migrations") {
@@ -121,7 +129,7 @@ func runServerSmoke(t *testing.T, dialectName string, env []string) {
 	client.do(http.MethodPut, bookPath+"/review", admin, map[string]any{"reviewText": "Worth a reread"}, http.StatusOK)
 	client.do(http.MethodPost, "/api/tags", admin, map[string]any{"name": "smoke"}, http.StatusCreated)
 	client.do(http.MethodPost, "/api/authors", admin, map[string]any{"name": "Smoke Author"}, http.StatusCreated)
-	client.do(http.MethodPost, "/api/contacts", admin, map[string]any{"name": "Smoke Contact"}, http.StatusCreated)
+	contact := smokeInt(t, client.do(http.MethodPost, "/api/contacts", admin, map[string]any{"name": "Smoke Contact"}, http.StatusCreated), "id")
 	collection := smokeInt(t, client.do(http.MethodPost, "/api/collections", admin, map[string]any{"libraryId": library, "name": "Smoke Shelf"}, http.StatusCreated), "id")
 	client.do(http.MethodPut, "/api/collection-books", admin, map[string]any{"collectionId": collection, "bookId": book}, http.StatusOK)
 
@@ -164,6 +172,16 @@ func runServerSmoke(t *testing.T, dialectName string, env []string) {
 	if runtime.GOOS != "windows" {
 		smokeEPUBIntake(t, client, admin, member, credential, library, book)
 	}
+
+	// The admin registers a real Calibre library fixture and a LibraryThing
+	// source config pointed at the stubbed feed: both sync paths must land
+	// visible catalog rows before the GET-route sweep.
+	smokeCalibreSync(t, client, admin)
+	smokeSourceConfigSync(t, client, admin, library)
+	// The admin lends a seeded physical copy of the family's book to the
+	// smoke contact and takes it back, so the loan list routes carry a real
+	// row during the sweep.
+	smokeLoan(t, client, admin, dialectName, env, book, contact)
 
 	// M5 exercises the store-required account surfaces end to end on a
 	// second member, so the family journey's own rows stay intact: the
@@ -427,6 +445,259 @@ func smokeEPUBIntake(t *testing.T, client smokeClient, admin, member string, cre
 	if saved["progress"] != position["progress"] {
 		t.Fatalf("GET /opds/kosync/syncs/progress/%s returned progress %v, want %v", document, saved["progress"], position["progress"])
 	}
+}
+
+// smokeCalibreSync registers a real Calibre library fixture, triggers the
+// asynchronous import, and polls the paginated sync history until the run
+// completes: the fixture book must land in the catalog and be searchable.
+func smokeCalibreSync(t *testing.T, client smokeClient, admin string) {
+	t.Helper()
+	created := client.do(http.MethodPost, "/api/calibre/libraries", admin, map[string]any{
+		"name":        "Smoke Calibre",
+		"libraryPath": smokeCalibreLibrary(t),
+	}, http.StatusCreated)
+	if active, ok := created["isActive"].(bool); !ok || !active {
+		t.Fatalf("POST /api/calibre/libraries returned isActive %v, want true", created["isActive"])
+	}
+	libraryID := smokeInt(t, created, "id")
+
+	syncLog := client.do(http.MethodPost, fmt.Sprintf("/api/calibre/libraries/%d/sync", libraryID), admin, nil, http.StatusAccepted)
+	if smokeString(t, syncLog, "status") != "running" {
+		t.Fatalf("POST /api/calibre/libraries/%d/sync returned status %q, want running", libraryID, smokeString(t, syncLog, "status"))
+	}
+	syncID := smokeInt(t, syncLog, "id")
+
+	// The sync runs on a server goroutine, so the completed log row only
+	// appears through the history endpoint once it is done.
+	historyPath := fmt.Sprintf("/api/calibre/libraries/%d/sync/history", libraryID)
+	for deadline := time.Now().Add(60 * time.Second); ; {
+		var entry map[string]any
+		for _, row := range client.list(historyPath, admin) {
+			if smokeInt(t, row, "id") == syncID {
+				entry = row
+				break
+			}
+		}
+		if entry != nil {
+			switch smokeString(t, entry, "status") {
+			case "completed":
+				if added, ok := entry["booksAdded"].(float64); !ok || added < 1 {
+					t.Fatalf("calibre sync %d completed with booksAdded %v, want at least 1", syncID, entry["booksAdded"])
+				}
+				if hits := client.list("/api/search?q=Calibre", admin); len(hits) != 1 {
+					titles := make([]string, 0, len(hits))
+					for _, hit := range hits {
+						titles = append(titles, fmt.Sprint(hit["title"]))
+					}
+					t.Errorf("GET /api/search?q=Calibre returned %d books (%v), want the single Calibre import", len(hits), titles)
+				}
+				return
+			case "failed":
+				t.Fatalf("calibre sync %d failed: %v", syncID, entry["errorMessage"])
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("calibre sync %d never completed within 60s; history: %v", syncID, client.list(historyPath, admin))
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// smokeCalibreLibrary builds a throwaway Calibre library directory: a
+// metadata.db with the canonical Calibre schema and one seeded book carrying
+// an ISBN. The format file named in the data row is deliberately absent so
+// the sync also proves a missing file degrades to a skip rather than a
+// failure.
+func smokeCalibreLibrary(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	db, err := sql.Open(dialect.NewSQLite().DriverName(), filepath.Join(dir, "metadata.db"))
+	if err != nil {
+		t.Fatalf("opening smoke calibre metadata.db: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(calibre.CanonicalCalibreSchema); err != nil {
+		t.Fatalf("creating smoke calibre schema: %v", err)
+	}
+	seed := `
+		INSERT INTO books (id, title, sort, timestamp, pubdate, series_index, author_sort, path, has_cover, last_modified)
+		VALUES
+			(1, 'Calibre Import Smoke', 'Calibre Import Smoke', '2026-01-15T10:30:00+00:00', '2026-01-15T00:00:00+00:00', 1.0, 'Calibre Author', 'Calibre Author/Calibre Import Smoke (1)', 0, '2026-01-15T10:30:00+00:00');
+		INSERT INTO authors (id, name, sort, link) VALUES (1, 'Calibre Author', 'Calibre Author', '');
+		INSERT INTO books_authors_link (id, book, author) VALUES (1, 1, 1);
+		INSERT INTO tags (id, name) VALUES (1, 'smoke-calibre');
+		INSERT INTO books_tags_link (id, book, tag) VALUES (1, 1, 1);
+		INSERT INTO series (id, name, sort) VALUES (1, 'Smoke Calibre Series', 'Smoke Calibre Series');
+		INSERT INTO books_series_link (id, book, series) VALUES (1, 1, 1);
+		INSERT INTO publishers (id, name, sort) VALUES (1, 'Smoke Calibre Press', 'Smoke Calibre Press');
+		INSERT INTO books_publishers_link (id, book, publisher) VALUES (1, 1, 1);
+		INSERT INTO identifiers (id, book, type, val) VALUES (1, 1, 'isbn', '9780134190440');
+		INSERT INTO data (id, book, format, uncompressed_size, name)
+			VALUES (1, 1, 'EPUB', 2048, 'Calibre Import Smoke - Calibre Author');
+		INSERT INTO comments (id, book, text) VALUES (1, 1, 'Seeded for the smoke import.');
+	`
+	if _, err := db.Exec(seed); err != nil {
+		t.Fatalf("seeding smoke calibre metadata.db: %v", err)
+	}
+	return dir
+}
+
+// smokeSourceConfigSync registers a LibraryThing source config against the
+// stubbed RSS feed and runs the synchronous connector sync: the feed's items
+// must land in the family library, with the ISBN-bearing title searchable.
+func smokeSourceConfigSync(t *testing.T, client smokeClient, admin string, library int64) {
+	t.Helper()
+	created := client.do(http.MethodPost, "/api/source-configs", admin, map[string]any{
+		"libraryId": library,
+		"sourceId":  "librarything",
+		"label":     "Smoke LT",
+		"settings":  map[string]any{"apiKey": "smoke-key", "username": "smoke-user"},
+		"enabled":   true,
+	}, http.StatusCreated)
+	configID := smokeInt(t, created, "id")
+
+	report := client.do(http.MethodPost, fmt.Sprintf("/api/source-configs/%d/sync", configID), admin, nil, http.StatusOK)
+	if added, ok := report["added"].(float64); !ok || added < 1 {
+		t.Fatalf("POST /api/source-configs/%d/sync reports added %v, want at least 1", configID, report["added"])
+	}
+	if hits := client.list("/api/search?q=Foundation", admin); len(hits) != 1 {
+		t.Errorf("GET /api/search?q=Foundation returned %d books, want the single stub feed import", len(hits))
+	}
+}
+
+// startSmokeLibraryThing serves the LibraryThing RSS feed the connector's
+// sync path fetches at /rss/books/<username>. The two items copy the sample
+// feed shape the connector tests use: one ISBN-bearing title and one
+// ISBN-less title.
+func startSmokeLibraryThing(t *testing.T) *httptest.Server {
+	t.Helper()
+	feed := `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>smoke-user's library</title>
+    <item>
+      <title>Foundation</title>
+      <link>https://www.librarything.com/work/1</link>
+      <author>Asimov, Isaac</author>
+      <isbn>9780553293357</isbn>
+      <pubDate>Sat, 01 Jan 2022 00:00:00 GMT</pubDate>
+      <description>The Foundation trilogy.</description>
+    </item>
+    <item>
+      <title>Café Noir</title>
+      <author>Renée Étienne</author>
+      <isbn></isbn>
+    </item>
+  </channel>
+</rss>`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/rss/books/") {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/rss+xml; charset=utf-8")
+		_, _ = io.WriteString(w, feed)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// smokeLoan drives the lending journey: a physical copy of the family's book
+// is seeded straight into the smoke database (no API creates editions or
+// copies), lent to the smoke contact, read back through the loan list routes,
+// and returned.
+func smokeLoan(t *testing.T, client smokeClient, admin string, dialectName string, env []string, book, contact int64) {
+	t.Helper()
+	instance := smokeBookInstance(t, dialectName, env, book)
+	created := client.do(http.MethodPost, "/api/loans", admin, map[string]any{
+		"bookInstanceId":     instance,
+		"contactId":          contact,
+		"type":               "lend",
+		"expectedReturnDate": nil,
+		"notes":              "Smoke loan",
+	}, http.StatusCreated)
+	loanID := smokeInt(t, created, "id")
+	if smokeInt(t, created, "bookInstanceId") != instance {
+		t.Errorf("POST /api/loans returned bookInstanceId %v, want %d", created["bookInstanceId"], instance)
+	}
+
+	assertLoanListed := func(path string) {
+		t.Helper()
+		for _, entry := range client.list(path, admin) {
+			if smokeInt(t, entry, "bookInstanceId") == instance {
+				return
+			}
+		}
+		t.Errorf("GET %s does not list the loan of instance %d", path, instance)
+	}
+	assertLoanListed("/api/loans")
+	assertLoanListed(fmt.Sprintf("/api/contacts/%d/loans", contact))
+
+	returned := client.do(http.MethodPost, fmt.Sprintf("/api/loans/%d/return", loanID), admin, nil, http.StatusOK)
+	returnDate, ok := returned["actualReturnDate"].(string)
+	if !ok || returnDate == "" {
+		t.Errorf("POST /api/loans/%d/return returned actualReturnDate %v, want a timestamp", loanID, returned["actualReturnDate"])
+	}
+	// The returned loan stays listed under its book.
+	assertLoanListed(fmt.Sprintf("/api/books/%d/loans", book))
+	// The listed loan must carry the return timestamp persisted on the
+	// stored row, not just one the return response echoed back.
+	for _, entry := range client.list(fmt.Sprintf("/api/books/%d/loans", book), admin) {
+		if smokeInt(t, entry, "id") != loanID {
+			continue
+		}
+		if entry["actualReturnDate"] != returnDate {
+			t.Errorf("GET /api/books/%d/loans lists loan %d with actualReturnDate %v, want the returned %q", book, loanID, entry["actualReturnDate"], returnDate)
+		}
+		return
+	}
+	t.Errorf("GET /api/books/%d/loans does not list the returned loan %d", book, loanID)
+}
+
+// smokeEnvValue reads one entry out of the smoke's env slice, which is the
+// only environment the server child receives.
+func smokeEnvValue(t *testing.T, env []string, key string) string {
+	t.Helper()
+	for _, entry := range env {
+		if value, ok := strings.CutPrefix(entry, key+"="); ok {
+			return value
+		}
+	}
+	t.Fatalf("smoke env has no %s entry", key)
+	return ""
+}
+
+// smokeBookInstance inserts a hardcover edition of the catalog book and one
+// active copy of it directly into the smoke database and returns the copy id.
+// The statements run through the dialect's placeholder rewriter so the same
+// helper serves the SQLite and Postgres legs.
+func smokeBookInstance(t *testing.T, dialectName string, env []string, book int64) int64 {
+	t.Helper()
+	var d dialect.Dialect
+	var dsn string
+	if dialectName == dialect.NamePostgres {
+		d = dialect.NewPostgres()
+		dsn = smokeEnvValue(t, env, "DATABASE_URL")
+	} else {
+		d = dialect.NewSQLite()
+		dsn = smokeEnvValue(t, env, "DB_PATH")
+	}
+	conn, err := sql.Open(d.DriverName(), dsn)
+	if err != nil {
+		t.Fatalf("opening the smoke database for the loan fixture: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	insert := func(query string, args ...any) int64 {
+		t.Helper()
+		var id int64
+		if err := conn.QueryRowContext(context.Background(), d.RewritePlaceholders(query), args...).Scan(&id); err != nil {
+			t.Fatalf("seeding the loan fixture (%s): %v", query, err)
+		}
+		return id
+	}
+	edition := insert("INSERT INTO editions (book_id, format, is_physical) VALUES (?, ?, 1) RETURNING id", book, "hardcover")
+	return insert("INSERT INTO book_instances (edition_id, is_active) VALUES (?, 1) RETURNING id", edition)
 }
 
 // assertConcurrentMigrateSerializes runs two `migrate` processes against one

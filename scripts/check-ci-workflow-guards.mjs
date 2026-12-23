@@ -125,6 +125,7 @@ export const LICENSE_CHECK_STEP_NAMES = [
   "Setup Go",
   "Setup Node.js",
   "Set up project npm",
+  "Install workspace dependencies",
   "Test license gate",
   "Check dependency licenses",
   "Publish license report summary",
@@ -239,6 +240,9 @@ export const LICENSE_CHECK_PRE_GATE_STEPS = [
     with: GATE_NODE_SETUP_WITH,
   },
   { name: "Set up project npm", uses: "./.github/actions/setup-npm" },
+  // The ios artifact reads podspecs out of node_modules; npm ci is the only
+  // pre-gate step that installs anything the gate reads.
+  { name: "Install workspace dependencies", run: "npm ci" },
 ];
 export const SECRET_SCAN_PRE_GATE_STEPS = [
   {

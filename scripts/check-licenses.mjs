@@ -1,15 +1,26 @@
 #!/usr/bin/env node
 // Dependency license gate for the artifacts Lit Ledger ships.
-import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { execFile, spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { createRequire } from "node:module";
 
 import { cliArgs } from "./lib/cli-argv.mjs";
 import { isMainModule } from "./lib/esm-entrypoint.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+// The mobile app's dependency context: apps/mobile's dependencies are
+// hoisted to the repo-root node_modules, so resolution walks up from the
+// app root and finds the same packages the app build links.
+const appRequire = createRequire(join(repoRoot, "apps/mobile", "package.json"));
 const execFileAsync = promisify(execFile);
 
 // go-licenses publishes no release binaries, so the gate installs it with
@@ -25,7 +36,7 @@ export const GO_BUILD_TAGS = "fts5";
 export const GO_TARGETS = ["linux", "darwin", "windows"].flatMap((goos) =>
   ["amd64", "arm64"].map((goarch) => ({ goos, goarch })),
 );
-export const ECOSYSTEMS = ["go", "npm"];
+export const ECOSYSTEMS = ["go", "npm", "ios", "android"];
 // The license marker for a package that declares none, as in SPDX.
 export const NO_LICENSE = "NOASSERTION";
 // The licenses the project itself may carry, as GitHub's license API
@@ -98,18 +109,34 @@ const CONDITIONAL_COPYLEFT = new Set(["mpl-2.0"]);
 
 const HELP = `Usage: check-licenses.mjs [--policy=PATH] [--inventory=PATH]
                          [--write-inventory=PATH] [--report=PATH]
+                         [--ios-podfile-lock=PATH]
+                         [--android-dependencies-report=PATH]
 
 Fails when a shipped artifact depends on a package whose license the
 policy (default scripts/license-policy.json) does not allow, or when
 LICENSE or a package.json license field differs from the project license.
 
-  Go   ${GO_LICENSES_MODULE}@${GO_LICENSES_VERSION} report over
-       ${GO_PACKAGES.join(" ")} for ${GO_TARGETS.map(({ goos, goarch }) => `${goos}/${goarch}`).join(", ")}
-  npm  npm ls --omit=dev --package-lock-only for every workspace
+  Go       ${GO_LICENSES_MODULE}@${GO_LICENSES_VERSION} report over
+           ${GO_PACKAGES.join(" ")} for ${GO_TARGETS.map(({ goos, goarch }) => `${goos}/${goarch}`).join(", ")}
+  npm      npm ls --omit=dev --package-lock-only for every workspace
+  iOS      every podspec in the npm packages expo-modules-autolinking
+           resolves for apps/mobile, plus the pods the React Native
+           config for apps/mobile resolves and every podspec in the
+           react-native package; with --ios-podfile-lock, only the
+           pods that Podfile.lock pins
+  Android  the Gradle releaseRuntimeClasspath coordinates of apps/mobile,
+           resolved from Google Maven and Maven Central POMs, collected
+           only with --android-dependencies-report
 
-  --inventory=PATH        evaluate a saved inventory instead of collecting
-  --write-inventory=PATH  save the collected inventory as JSON
-  --report=PATH           write a Markdown report
+  --inventory=PATH                  evaluate a saved inventory instead of
+                                    collecting
+  --write-inventory=PATH            save the collected inventory as JSON
+  --report=PATH                     write a Markdown report
+  --ios-podfile-lock=PATH           restrict the iOS pods to those
+                                    Podfile.lock pins
+  --android-dependencies-report=PATH
+                                    collect the Android artifact from a
+                                    gradlew :app:dependencies report
 
 Exit codes:
   0  every package is allowed or excepted
@@ -225,7 +252,7 @@ const exceptionKey = ({ artifact, package: name, license }) =>
   `${artifact}\t${name}\t${license}`;
 
 const isArtifactId = (value) =>
-  typeof value === "string" && /^(go|npm:\S+)$/.test(value);
+  typeof value === "string" && /^(go|npm:\S+|ios|android)$/.test(value);
 
 export const validatePolicy = (policy) => {
   if (!policy || typeof policy !== "object" || Array.isArray(policy)) {
@@ -288,7 +315,7 @@ export const validatePolicy = (policy) => {
   for (const [index, entry] of (policy.exceptions ?? []).entries()) {
     if (!isArtifactId(entry?.artifact)) {
       errors.push(
-        `policy.exceptions[${index}].artifact must name one artifact: go or npm:<workspace>`,
+        `policy.exceptions[${index}].artifact must name one artifact: go, npm:<workspace>, ios or android`,
       );
     }
     for (const field of ["package", "license"]) {
@@ -399,7 +426,11 @@ const assertInventory = (inventory) => {
   }
 };
 
-export const evaluateInventory = (inventory, policy) => {
+export const evaluateInventory = (
+  inventory,
+  policy,
+  { skippedArtifactIds = [] } = {},
+) => {
   assertInventory(inventory);
   const policyErrors = validatePolicy(policy);
   const allowedIds = (policy?.allowed ?? [])
@@ -445,8 +476,24 @@ export const evaluateInventory = (inventory, policy) => {
     return { ...artifact, results };
   });
 
-  const staleExceptions = exceptions.filter(
-    (entry) => !usedExceptions.has(entry),
+  // An exception whose artifact this run never collected cannot match
+  // anything, but that is expected when the caller knowingly skipped the
+  // artifact (the License Check job runs without an Android dependency
+  // report). Such exceptions are dormant, not stale: the mobile lane, which
+  // collects android, still reports them as stale. An artifact the inventory
+  // does carry is judged regardless of the skip list, so a stale skip claim
+  // can never hide a dead exception. A saved inventory is a complete
+  // snapshot, so its evaluation skips nothing.
+  const collectedArtifactIds = new Set(inventory.artifacts.map(({ id }) => id));
+  const skippedArtifacts = new Set(
+    skippedArtifactIds.filter((id) => !collectedArtifactIds.has(id)),
+  );
+  const staleExceptions = exceptions
+    .filter((entry) => !usedExceptions.has(entry))
+    .filter((entry) => !skippedArtifacts.has(entry?.artifact));
+  const dormantExceptions = exceptions.filter(
+    (entry) =>
+      !usedExceptions.has(entry) && skippedArtifacts.has(entry?.artifact),
   );
   const projectErrors = evaluateProject(inventory.project, policy?.project);
   return {
@@ -459,6 +506,7 @@ export const evaluateInventory = (inventory, policy) => {
     violations,
     excepted,
     staleExceptions,
+    dormantExceptions,
     policyErrors,
     projectErrors,
   };
@@ -641,6 +689,232 @@ export const npmPackagesFromTree = (tree, workspacePaths = new Map()) => {
       })
       .sort(compareText),
   };
+};
+
+// Parses Podfile.lock's PODS section into the pods it pins. Each entry
+// prints as "- Pod (version)" and may carry sub-dependencies, which repeat
+// pods the section already lists, so the same name and version dedupes.
+// Every other section (DEPENDENCIES, CHECKOUT OPTIONS, SPEC REPOS, SPEC
+// CHECKSUMS) starts at column 0 and ends the PODS section. Like
+// parseGoLicensesCsv, it throws when the input has nothing to report.
+export const podfileLockPackages = (text) => {
+  const packages = new Map();
+  let inPods = false;
+  for (const [index, line] of text.split(/\r?\n/).entries()) {
+    if (/^PODS:\s*$/.test(line)) {
+      inPods = true;
+      continue;
+    }
+    if (!inPods || /^\s*$/.test(line)) {
+      continue;
+    }
+    if (/^\S/.test(line)) {
+      // The next section header; the PODS section cannot resume.
+      break;
+    }
+    // A pod with sub-dependencies prints its version before a colon
+    // ("- Pod (version):"); the sub-dependencies follow, indented.
+    const entry = line.match(/^\s*-\s+(\S+)\s+\(([^)]+)\):?\s*$/);
+    if (!entry) {
+      // A sub-dependency prints as "- Pod" without a version and repeats
+      // a pod the section pins elsewhere; anything else is malformed.
+      if (/\(/.test(line)) {
+        throw new Error(
+          `Podfile.lock PODS line ${index + 1} is not "- Pod (version)": ${line.trim()}`,
+        );
+      }
+      continue;
+    }
+    const version = entry[2].replace(/^=\s*/, "").trim();
+    packages.set(`${entry[1]}@${version}`, { name: entry[1], version });
+  }
+  if (packages.size === 0) {
+    throw new Error("Podfile.lock has no pods in its PODS section");
+  }
+  return [...packages.values()].sort(comparePackages);
+};
+
+// Narrows a collected pod set to the pods a Podfile.lock pins. Lock entries
+// print CocoaPods subspecs as "- Pod/Subspec (version)", and a subspec
+// inherits the root pod's attributes, so an entry matches by its root pod
+// name: a locked "Foo/Bar" keeps the collected podspec "Foo" and its
+// license. A lock entry whose root has no collected podspec (the lock pins
+// a pod no collected package shipped) judges as NOASSERTION — the gate
+// fails closed on it unless the policy excepts it with a reason.
+// `packages` is the collected package array and `lockPods` the
+// podfileLockPackages(text) output.
+export const filterPodsByLock = (packages, lockPods) => {
+  const lockRoots = new Set(lockPods.map(({ name }) => name.split("/")[0]));
+  const judged = packages.filter(({ name }) => lockRoots.has(name));
+  const collectedNames = new Set(judged.map(({ name }) => name));
+  for (const name of lockRoots) {
+    if (!collectedNames.has(name)) {
+      judged.push({ name, license: NO_LICENSE });
+    }
+  }
+  return { packages: judged, unresolved: [] };
+};
+
+// The React Native config's iOS dependencies as {name, podspecPath} pairs,
+// where name is the dependency key (the pod name fallback for a podspec
+// that declares no s.name). A dependency without an iOS podspec path — an
+// Android-only or codegen-only package — contributes nothing. Throws when
+// the config names no dependencies, so a broken config can never shrink
+// the artifact silently.
+export const reactNativeConfigPodspecs = (config) => {
+  const dependencies = config?.dependencies;
+  if (
+    !dependencies ||
+    typeof dependencies !== "object" ||
+    Array.isArray(dependencies) ||
+    Object.keys(dependencies).length === 0
+  ) {
+    throw new Error(
+      "the React Native config names no dependencies to collect podspecs from",
+    );
+  }
+  return Object.entries(dependencies)
+    .filter(([, entry]) => isNonEmptyString(entry?.platforms?.ios?.podspecPath))
+    .map(([name, entry]) => ({
+      name,
+      podspecPath: entry.platforms.ios.podspecPath,
+    }));
+};
+
+// The podspec files of the React Native config's iOS dependencies, as a
+// plain path list.
+export const podspecPathsFromReactNativeConfig = (config) =>
+  reactNativeConfigPodspecs(config).map(({ podspecPath }) => podspecPath);
+
+// Unions pod collections into one, deduping by pod name with the earlier
+// collection's entry winning: the expo-autolinked collection is merged
+// first, so a pod it already collected keeps its judgment over the same pod
+// the React Native config or the react-native package reports. A name
+// claimed unresolved earlier stays unresolved even when a later collection
+// resolved it, so the merge can never loosen a judgment.
+// Merges pod collections from several sources, first collection winning per
+// pod name: the expo-autolinked pods claim their names before the React
+// Native config's and the react-native support package's lists, so a pod
+// several sources resolve is judged once, from the most specific source.
+export const mergePodCollections = (...collections) => {
+  const packages = [];
+  const claimedNames = new Set();
+  for (const collection of collections) {
+    for (const pkg of collection?.packages ?? []) {
+      if (!claimedNames.has(pkg.name)) {
+        claimedNames.add(pkg.name);
+        packages.push(pkg);
+      }
+    }
+  }
+  return { packages, unresolved: [] };
+};
+
+const packageJsonLicenseTerm = (value) => {
+  if (typeof value === "string") {
+    const term = value.trim();
+    return term === "" ? null : term;
+  }
+  if (Array.isArray(value)) {
+    const terms = [
+      ...new Set(value.map(packageJsonLicenseTerm).filter(Boolean)),
+    ];
+    return terms.length === 0
+      ? null
+      : terms.map((term) => asExpressionTerm(term)).join(" OR ");
+  }
+  return value !== null && typeof value === "object"
+    ? packageJsonLicenseTerm(value.type)
+    : null;
+};
+
+// Resolves one pod's license from its podspec. Expo podspecs defer to the
+// npm package with `s.license = package['license']`, so the sibling
+// package.json's license field is the fallback when the podspec uses that
+// indirection; it may be a string, a {type: ...} object or an array of
+// those. Understands the string form and the {:type => ...} hash form
+// (single- or double-quoted, with the "type" key spelled either way), on
+// both the `s.` and `spec.` attribute stems third-party podspecs use. A
+// declaration the prose table maps ("Apache License, Version 2.0" →
+// Apache-2.0) judges as its SPDX id; one that names no known family
+// ("Google") returns null and reports as unresolved. The first
+// license assignment is the pod's declaration; comment lines are ignored.
+export const podspecLicense = (podspecText, packageJsonLicense) => {
+  const lines = podspecText.split(/\r?\n/);
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    if (/^\s*#/.test(line)) {
+      continue;
+    }
+    const assignment = line.match(
+      /(?:^|[^\w.])(?:s|spec)\.license\s*=\s*(.*?)\s*$/,
+    );
+    if (!assignment) {
+      continue;
+    }
+    let rhs = assignment[1];
+    // A hash may wrap onto the following lines until its closing brace.
+    if (/^\{/.test(rhs) && !rhs.includes("}")) {
+      for (index++; index < lines.length && !rhs.includes("}"); index++) {
+        rhs += ` ${lines[index].trim()}`;
+      }
+    }
+    if (/\bpackage\s*\[\s*(['"])license\1\s*\]/.test(rhs)) {
+      return packageJsonLicenseTerm(packageJsonLicense);
+    }
+    if (/^\{/.test(rhs)) {
+      const type = rhs.match(/(?::type|["']type["'])\s*=>\s*(['"])(.*?)\1/);
+      return type ? mapPodLicenseDeclaration(type[2]) : null;
+    }
+    const quoted = rhs.match(/^(['"])(.*?)\1/);
+    return quoted ? mapPodLicenseDeclaration(quoted[2]) : null;
+  }
+  return null;
+};
+
+// Parses `gradlew :app:dependencies` output. A dependency prints as a tree
+// edge like "+--- group:artifact:version". Gradle appends "(*)" to a
+// dependency it already printed and shows conflict resolution as
+// " -> <version>" or " -> <coordinate>"; the coordinate after resolution
+// is the one the build resolves, so the final one on the line wins. Lines
+// for projects ("project :app") carry no Maven coordinate and are skipped.
+// Throws when the report names no coordinate.
+export const gradleDependencyReportPackages = (text) => {
+  const packages = new Map();
+  for (const line of text.split(/\r?\n/)) {
+    // A dependency prints as an edge like "+--- group:artifact:version",
+    // under a prefix of continuation columns ("|    "). The edge character
+    // (+, \, | or space) immediately precedes the dashes.
+    const edge = line.match(/^(?:.*?[\\+| ])---\s+(.+?)\s*$/);
+    if (!edge) {
+      continue;
+    }
+    const segments = edge[1].split(" -> ");
+    const strip = (value) => value.replace(/\s*\([^)]*\)\s*$/, "").trim();
+    const resolved = strip(segments[segments.length - 1]);
+    // The arrow suffix is a bare version unless it carries a full
+    // coordinate; the classifier of a coordinate like "...:linux" is
+    // dropped because the POM lives under the bare version.
+    let coordinate;
+    if (resolved.includes(":")) {
+      coordinate = resolved.split(":");
+    } else {
+      coordinate = strip(segments[segments.length - 2] ?? resolved).split(":");
+      if (segments.length > 1) {
+        coordinate = [coordinate[0], coordinate[1], resolved];
+      }
+    }
+    const [group, artifact, version] = coordinate;
+    if (!group || !artifact || !version || group === "project") {
+      continue;
+    }
+    const name = `${group}:${artifact}`;
+    packages.set(`${name}:${version}`, { name, version });
+  }
+  if (packages.size === 0) {
+    throw new Error("the Gradle dependency report names no Maven coordinates");
+  }
+  return [...packages.values()].sort(comparePackages);
 };
 
 const run = async (file, args, options) => {
@@ -936,9 +1210,406 @@ export const collectProject = () => ({
   })),
 });
 
-const collectInventory = async () => {
+// The npm package that contains a path: the nearest ancestor with a
+// package.json, which is where podspecs read their license fallback from.
+const podDirWithPackageJson = (path) => {
+  let dir = path;
+  for (;;) {
+    if (existsSync(join(dir, "package.json"))) {
+      return dir;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) {
+      throw new Error(`${path} is outside any npm package`);
+    }
+    dir = parent;
+  }
+};
+
+const podspecFiles = (dir) => {
+  const files = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      // Test-fixture podspecs (Expo's SPM fixtures, for one) are not pods
+      // the build links; walking them would judge files nobody ships.
+      if (entry.name === "__tests__" || entry.name === "fixtures") {
+        continue;
+      }
+      files.push(...podspecFiles(path));
+    } else if (entry.name.endsWith(".podspec")) {
+      files.push(path);
+    }
+  }
+  return files;
+};
+
+// Judges podspec files into a pod collection: the pod's name is its s.name
+// or spec.name, falling back to the given fallbackName and then to the
+// sibling package.json's name, and its license is the podspec's own
+// declaration or the sibling package.json's. A pod whose license neither
+// source names judges as NOASSERTION and fails the gate unless the policy
+// excepts it with a reason — an unjudged pod would read as compliant
+// without evidence.
+const podCollectionFromPodspecs = (podspecs) => {
+  const packages = new Map();
+  for (const { path, fallbackName } of podspecs) {
+    const manifest = readJson(
+      join(podDirWithPackageJson(path), "package.json"),
+      "package.json",
+    );
+    const text = readFileSync(path, "utf8");
+    const name =
+      text.match(/(?:^|[^\w.])(?:s|spec)\.name\s*=\s*(['"])(.*?)\1/)?.[2] ??
+      fallbackName ??
+      manifest.name;
+    const license = podspecLicense(text, manifest.license);
+    if (!packages.has(name)) {
+      packages.set(name, {
+        name,
+        ...(manifest.version ? { version: manifest.version } : {}),
+        license: license ?? NO_LICENSE,
+      });
+    }
+  }
+  return { packages: [...packages.values()], unresolved: [] };
+};
+
+// The expo-modules-autolinking CLI's bin script, which the React Native
+// config command runs through node directly — no npm shell involved.
+const expoAutolinkingBin = () => {
+  let packageJsonPath;
+  try {
+    packageJsonPath = appRequire.resolve(
+      "expo-modules-autolinking/package.json",
+    );
+  } catch (error) {
+    throw new Error(
+      "collecting the ios artifact needs expo-modules-autolinking in node_modules; run npm ci first",
+      { cause: error },
+    );
+  }
+  const bin = readJson(packageJsonPath, "package.json").bin?.[
+    "expo-modules-autolinking"
+  ];
+  if (!isNonEmptyString(bin)) {
+    throw new Error(
+      "expo-modules-autolinking package.json names no expo-modules-autolinking bin",
+    );
+  }
+  return resolve(dirname(packageJsonPath), bin);
+};
+
+// The React Native config of apps/mobile: the dependency metadata the React
+// Native build resolves, which names the community pods (react-native-
+// screens and friends) the expo module query never keeps. The CLI runs over
+// node with no shell, so arguments and output stay exact. A failed or empty
+// run is a collection error: shrinking the artifact silently would let pods
+// escape judgment.
+const reactNativeConfigModules = (appsMobilePath) => {
+  const result = spawnSync(
+    process.execPath,
+    [
+      expoAutolinkingBin(),
+      "react-native-config",
+      "--platform",
+      "ios",
+      "--json",
+    ],
+    {
+      cwd: appsMobilePath,
+      encoding: "utf8",
+      timeout: 60_000,
+      maxBuffer: 256 * 1024 * 1024,
+    },
+  );
+  if (result.error) {
+    throw new Error(
+      `expo-modules-autolinking react-native-config could not run: ${result.error.message}`,
+      { cause: result.error },
+    );
+  }
+  if (result.status !== 0) {
+    const output = [result.stderr, result.stdout]
+      .filter(Boolean)
+      .join("\n")
+      .trim();
+    throw new Error(
+      `expo-modules-autolinking react-native-config failed (${
+        result.status === null
+          ? `signal ${result.signal}`
+          : `exit ${result.status}`
+      })${output ? `:\n${output.slice(-4000)}` : ""}`,
+    );
+  }
+  let config;
+  try {
+    config = JSON.parse(result.stdout);
+  } catch (error) {
+    throw new Error(
+      "expo-modules-autolinking react-native-config printed no JSON object",
+      { cause: error },
+    );
+  }
+  return config;
+};
+
+// The react-native support package's directory, whose podspecs ship every
+// React* pod the app links even though react-native itself is never an
+// autolinked module.
+const reactNativePackageDir = () =>
+  dirname(appRequire.resolve("react-native/package.json"));
+
+// The official mobile app's iOS pods: every podspec inside the npm packages
+// expo-modules-autolinking resolves for apps/mobile, plus the pods the
+// React Native config resolves — the community pods expo prebuild links
+// that carry no expo-module.config.json — and every podspec in the
+// react-native support package. Together these are the closure expo
+// prebuild links. Runs only where npm ci ran, so a missing install is a
+// collection error rather than an artifact that checks nothing. With a
+// Podfile.lock, the artifact narrows to the pods it pins, and pods the lock
+// names without a resolvable podspec report as unresolved.
+const collectIos = async (podfileLockText) => {
+  let queryAutolinkingModulesFromProjectAsync;
+  try {
+    ({ queryAutolinkingModulesFromProjectAsync } =
+      await import("expo-modules-autolinking/exports"));
+  } catch (error) {
+    throw new Error(
+      "collecting the ios artifact needs expo-modules-autolinking in node_modules; run npm ci first",
+      { cause: error },
+    );
+  }
+  const appsMobilePath = join(repoRoot, "apps/mobile");
+  const modules = await queryAutolinkingModulesFromProjectAsync(
+    appsMobilePath,
+    { platform: "ios" },
+  ).catch((error) => {
+    throw new Error(
+      `expo-modules-autolinking could not resolve the ios modules of apps/mobile: ${error.message}`,
+      { cause: error },
+    );
+  });
+  if (modules.length === 0) {
+    throw new Error(
+      "expo-modules-autolinking resolved no ios modules for apps/mobile",
+    );
+  }
+
+  // One npm package can declare several pods and one podspec can back
+  // several autolinked pods, so both dedupe by path and name.
+  const podspecs = new Set();
+  for (const module of modules) {
+    for (const pod of module.pods ?? []) {
+      for (const path of podspecFiles(podDirWithPackageJson(pod.podspecDir))) {
+        podspecs.add(path);
+      }
+    }
+  }
+  if (podspecs.size === 0) {
+    throw new Error("the ios modules of apps/mobile carry no podspec");
+  }
+
+  // The expo-autolinked pods merge first, so their judgment wins over the
+  // same pod the React Native config or the react-native package lists.
+  const merged = mergePodCollections(
+    podCollectionFromPodspecs([...podspecs].map((path) => ({ path }))),
+    podCollectionFromPodspecs(
+      reactNativeConfigPodspecs(reactNativeConfigModules(appsMobilePath)).map(
+        ({ name, podspecPath }) => ({ path: podspecPath, fallbackName: name }),
+      ),
+    ),
+    podCollectionFromPodspecs(
+      podspecFiles(reactNativePackageDir()).map((path) => ({
+        path,
+        fallbackName: basename(path).replace(/\.podspec$/, ""),
+      })),
+    ),
+  );
+
+  const collectedPods =
+    podfileLockText === undefined
+      ? merged
+      : filterPodsByLock(merged.packages, podfileLockPackages(podfileLockText));
+
+  return {
+    id: "ios",
+    ecosystem: "ios",
+    title: "iOS (CocoaPods) — official app",
+    packages: [...collectedPods.packages].sort(comparePackages),
+    unresolved: [],
+    firstParty: [],
+  };
+};
+
+const mavenLicenseCache = new Map();
+
+// POM license names are prose ("The Apache Software License, Version 2.0");
+// the allowlist speaks SPDX, so the common spellings normalize. The Android
+// classpath adds bare forms ("APACHE-2", "The MIT License", "BSD License")
+// and podspec hash types add "Boost Software License"; an unmatched name
+// stays raw so an unknown license can never read as allowed. Bare
+// "BSD License" maps to the 3-clause text, the conventional full text
+// Facebook-style BSD POMs link; the clause is policy-neutral here because
+// both BSD variants sit on the allowlist.
+const mavenLicenseIdFrom = (name) =>
+  [
+    [/the apache software license,? version 2/i, "Apache-2.0"],
+    [/apache license,? version 2/i, "Apache-2.0"],
+    [/^apache[- ]2(\.0)?$/i, "Apache-2.0"],
+    [/^boost( software)? license( 1\.0)?$/i, "BSL-1.0"],
+    [/^bsd( 3-clause)? license$/i, "BSD-3-Clause"],
+    [/bsd 3-clause|new bsd license/i, "BSD-3-Clause"],
+    [/bsd 2-clause|simplified bsd license/i, "BSD-2-Clause"],
+    [/^the mit license$/i, "MIT"],
+    [/^mit( license)?$/i, "MIT"],
+    [/^isc( license)?$/i, "ISC"],
+  ].find(([pattern]) => pattern.test(name))?.[1] ?? null;
+
+// Maven coordinates judge the raw name when nothing maps, so an unknown
+// POM declaration surfaces as a violation instead of disappearing.
+export const mavenLicenseId = (name) => mavenLicenseIdFrom(name) ?? name.trim();
+
+// A podspec declaration the prose table does not map still judges when it
+// names a license family at all — a GPL podspec must never read as
+// unresolved — and only a pure prose label (glog's `:type => 'Google'`)
+// resolves to null, which collectIos reports as unresolved.
+const mapPodLicenseDeclaration = (text) =>
+  mavenLicenseIdFrom(text) ??
+  (/gpl|lgpl|agpl|mit|bsd|apache|isc|cc0|unlicense|bsl|mpl|0bsd|zlib|unicode|cddl|epl|artistic|wtfpl/i.test(
+    text,
+  )
+    ? text.trim()
+    : null);
+
+const pomLicenseName = (pom) => {
+  for (const license of pom.matchAll(
+    /<license\b[^>]*>([\s\S]*?)<\/license>/g,
+  )) {
+    const name = license[1].match(/<name>([\s\S]*?)<\/name>/)?.[1];
+    if (isNonEmptyString(name)) {
+      return name.trim();
+    }
+  }
+  return null;
+};
+
+const mavenPomPath = (name, version) => {
+  const [group, artifact] = name.split(":");
+  return `${group.replaceAll(".", "/")}/${artifact}/${version}/${artifact}-${version}.pom`;
+};
+
+// The <parent> block of a POM that names no license itself. Maven inherits
+// licenses down the parent chain (gson declares none and its parent holds
+// Apache-2.0), so the resolver climbs before giving up. null when the POM
+// declares no parent.
+export const parentPomPath = (pom) => {
+  const parent = pom.match(
+    /<parent>\s*<groupId>([\s\S]*?)<\/groupId>\s*<artifactId>([\s\S]*?)<\/artifactId>\s*<version>([\s\S]*?)<\/version>/,
+  );
+  if (!parent) {
+    return null;
+  }
+  const [group, artifact, version] = parent.slice(1).map((part) => part.trim());
+  return mavenPomPath(`${group}:${artifact}`, version);
+};
+
+const MAVEN_MIRRORS = [
+  "https://dl.google.com/dl/android/maven2/",
+  "https://repo1.maven.org/maven2/",
+];
+
+const fetchPom = async (path) => {
+  for (const mirror of MAVEN_MIRRORS) {
+    try {
+      const response = await fetch(mirror + path, {
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (response.ok) {
+        return await response.text();
+      }
+    } catch {
+      // A mirror that is unreachable or times out falls through to the next.
+    }
+  }
+  return null;
+};
+
+// The license of a Maven coordinate, from the POM Google Maven publishes
+// for AndroidX, falling back to Maven Central, climbing <parent> POMs when
+// the artifact POM names no license itself. Returns null when the POM
+// cannot be fetched from either mirror or names no license in its whole
+// parent chain, which collectAndroid judges as NOASSERTION — a missing
+// declaration fails the gate unless the policy excepts it with a reason.
+export const resolveMavenLicense = async (name, version) => {
+  const cacheKey = `${name}@${version}`;
+  if (mavenLicenseCache.has(cacheKey)) {
+    return mavenLicenseCache.get(cacheKey);
+  }
+  let license = null;
+  let path = mavenPomPath(name, version);
+  for (let depth = 0; license === null && path !== null && depth < 3; depth++) {
+    const pom = await fetchPom(path);
+    if (pom === null) {
+      break;
+    }
+    const licenseName = pomLicenseName(pom);
+    if (licenseName) {
+      license = mavenLicenseId(licenseName);
+      break;
+    }
+    path = parentPomPath(pom);
+  }
+  mavenLicenseCache.set(cacheKey, license);
+  return license;
+};
+
+// Runs worker over every item with at most limit calls in flight, so a few
+// hundred Maven lookups resolve in seconds without flooding the mirrors.
+const withConcurrency = async (items, limit, worker) => {
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (next < items.length) {
+        await worker(items[next++]);
+      }
+    }),
+  );
+};
+
+// The official mobile app's Android artifact from a `gradlew
+// :app:dependencies` report: every runtime classpath coordinate, with its
+// license resolved from the POM (climbing <parent> POMs). A coordinate
+// whose POM cannot resolve a license — missing on both mirrors, or no
+// license named anywhere in its parent chain — judges as NOASSERTION and
+// fails the gate unless the policy excepts it with a reason, because an
+// unjudged dependency would read as compliant without evidence.
+export const collectAndroid = async (reportText, resolveLicense) => {
+  const coordinates = gradleDependencyReportPackages(reportText);
+  const packages = new Map();
+  await withConcurrency(coordinates, 8, async ({ name, version }) => {
+    const license = (await resolveLicense(name, version)) ?? NO_LICENSE;
+    packages.set(`${name}:${version}`, { name, version, license });
+  });
+  return {
+    id: "android",
+    ecosystem: "android",
+    title: "Android (Gradle) — official app",
+    packages: [...packages.values()].sort(comparePackages),
+    unresolved: [],
+    firstParty: [],
+  };
+};
+
+const collectInventory = async ({ podfileLock, androidReport } = {}) => {
   const [go, npm] = await Promise.all([collectGo(), collectNpm()]);
-  return { artifacts: [go, ...npm], project: collectProject() };
+  const artifacts = [go, ...npm, await collectIos(podfileLock)];
+  // Without an Android dependency report no Android artifact is collected;
+  // the Android lane enforces it where the app build generates one.
+  if (androidReport !== undefined) {
+    artifacts.push(await collectAndroid(androidReport, resolveMavenLicense));
+  }
+  return { artifacts, project: collectProject() };
 };
 
 const label = ({ name, version, alias }) =>
@@ -973,7 +1644,7 @@ export const renderReport = (result, { policyPath = DEFAULT_POLICY } = {}) => {
   const lines = [
     "# Dependency license report",
     "",
-    `Policy: \`${relativeToRepo(policyPath)}\`. Go: \`${GO_LICENSES_MODULE}@${GO_LICENSES_VERSION}\` (\`${GO_LICENSES_COMMIT.slice(0, 7)}\`) \`report\` over ${GO_PACKAGES.map((pkg) => `\`${pkg}\``).join(", ")}. npm: \`npm ls --omit=dev --package-lock-only\` per workspace.`,
+    `Policy: \`${relativeToRepo(policyPath)}\`. Go: \`${GO_LICENSES_MODULE}@${GO_LICENSES_VERSION}\` (\`${GO_LICENSES_COMMIT.slice(0, 7)}\`) \`report\` over ${GO_PACKAGES.map((pkg) => `\`${pkg}\``).join(", ")}. npm: \`npm ls --omit=dev --package-lock-only\` per workspace. iOS: podspecs of the npm packages expo-modules-autolinking resolves for \`apps/mobile\`, plus the pods the app's React Native config resolves and every podspec in the react-native package. Android: \`releaseRuntimeClasspath\` coordinates of a Gradle dependency report, resolved from Google Maven and Maven Central POMs.`,
     "",
     `Result: **${result.ok ? "pass" : "fail"}**, ${outcomeLine(result)}.`,
     "",
@@ -1007,6 +1678,11 @@ export const renderReport = (result, { policyPath = DEFAULT_POLICY } = {}) => {
     [
       "Stale exceptions",
       result.staleExceptions.map((e) => [e.artifact, e.package, e.license]),
+      ["Artifact", "Package", "License"],
+    ],
+    [
+      "Dormant exceptions (artifact not collected this run)",
+      result.dormantExceptions.map((e) => [e.artifact, e.package, e.license]),
       ["Artifact", "Package", "License"],
     ],
     ["Policy errors", result.policyErrors.map((error) => [error]), ["Error"]],
@@ -1043,7 +1719,7 @@ export const renderReport = (result, { policyPath = DEFAULT_POLICY } = {}) => {
     }
     if (artifact.unresolved?.length) {
       extra.push(
-        `Optional peers not installed: ${artifact.unresolved.join(", ")}.`,
+        `Without a resolvable license: ${artifact.unresolved.join(", ")}.`,
       );
     }
     lines.push("", `### ${artifact.id}`, "");
@@ -1087,6 +1763,11 @@ const summaryLines = (result) => {
       `STALE EXCEPTION ${e.artifact} ${e.package} (${e.license}): no package needs it; remove it from the policy`,
     );
   }
+  for (const e of result.dormantExceptions) {
+    lines.push(
+      `Dormant exception (artifact not collected this run): ${e.artifact} ${e.package} (${e.license})`,
+    );
+  }
   for (const error of result.policyErrors) {
     lines.push(`POLICY ERROR ${error}`);
   }
@@ -1106,6 +1787,8 @@ const parseArgs = (args) => {
     "--inventory": "inventory",
     "--write-inventory": "writeInventory",
     "--report": "report",
+    "--ios-podfile-lock": "iosPodfileLock",
+    "--android-dependencies-report": "androidDependenciesReport",
   };
   for (const arg of args) {
     if (arg === "--help" || arg === "-h") {
@@ -1131,6 +1814,14 @@ const readJson = (path, what) => {
   }
 };
 
+const readText = (path, what) => {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    throw new UsageError(`cannot read ${what} ${path}: ${error.message}`);
+  }
+};
+
 export const main = async (args = cliArgs()) => {
   let options;
   try {
@@ -1148,14 +1839,33 @@ export const main = async (args = cliArgs()) => {
     const policy = readJson(options.policy, "policy");
     const inventory = options.inventory
       ? readJson(options.inventory, "inventory")
-      : await collectInventory();
+      : await collectInventory({
+          podfileLock: options.iosPodfileLock
+            ? readText(options.iosPodfileLock, "Podfile.lock")
+            : undefined,
+          androidReport: options.androidDependenciesReport
+            ? readText(
+                options.androidDependenciesReport,
+                "Gradle dependency report",
+              )
+            : undefined,
+        });
     if (options.writeInventory) {
       writeFileSync(
         options.writeInventory,
         `${JSON.stringify(inventory, null, 2)}\n`,
       );
     }
-    const result = evaluateInventory(inventory, policy);
+    // The License Check job runs without an Android dependency report, so
+    // its evaluation must not fail on android exceptions no run collected;
+    // they report as dormant instead. The mobile lane collects android, and
+    // a saved inventory is a complete snapshot, so both evaluate strictly.
+    const result = evaluateInventory(inventory, policy, {
+      skippedArtifactIds:
+        options.inventory || options.androidDependenciesReport !== undefined
+          ? []
+          : ["android"],
+    });
     if (options.report) {
       writeFileSync(
         options.report,
