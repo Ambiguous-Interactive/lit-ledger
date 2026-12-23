@@ -1237,14 +1237,21 @@ const collectIos = async (podfileLockText) => {
 const mavenLicenseCache = new Map();
 
 // POM license names are prose ("The Apache Software License, Version 2.0");
-// the allowlist speaks SPDX, so the common spellings normalize.
-const mavenLicenseId = (name) =>
+// the allowlist speaks SPDX, so the common spellings normalize. The Android
+// classpath adds bare forms ("APACHE-2", "The MIT License", "BSD License");
+// an unmatched name stays raw so an unknown license can never read as
+// allowed. Bare "BSD License" maps to the 3-clause text, the conventional
+// full text Facebook-style BSD POMs link; the clause is policy-neutral here
+// because both BSD variants sit on the allowlist.
+export const mavenLicenseId = (name) =>
   [
     [/the apache software license,? version 2/i, "Apache-2.0"],
     [/apache license,? version 2/i, "Apache-2.0"],
-    [/^apache 2(\.0)?$/i, "Apache-2.0"],
+    [/^apache[- ]2(\.0)?$/i, "Apache-2.0"],
+    [/^bsd( 3-clause)? license$/i, "BSD-3-Clause"],
     [/bsd 3-clause|new bsd license/i, "BSD-3-Clause"],
     [/bsd 2-clause|simplified bsd license/i, "BSD-2-Clause"],
+    [/^the mit license$/i, "MIT"],
     [/^mit( license)?$/i, "MIT"],
     [/^isc( license)?$/i, "ISC"],
   ].find(([pattern]) => pattern.test(name))?.[1] ?? name.trim();

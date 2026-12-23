@@ -20,6 +20,7 @@ import {
   goPackagesFromReports,
   gradleDependencyReportPackages,
   isLicenseAllowed,
+  mavenLicenseId,
   npmPackagesFromTree,
   parseGoLicensesCsv,
   podfileLockPackages,
@@ -1173,6 +1174,32 @@ test("collectAndroid resolves coordinates through the injected resolver", async 
   assert.deepEqual(
     result.violations.map(({ name, license }) => `${name} ${license}`),
     ["com.example:gpl GPL-3.0"],
+  );
+});
+
+test("mavenLicenseId maps the POM prose spellings the Android classpath ships", () => {
+  // The exact names the first live Android run surfaced as violations.
+  const cases = [
+    ["APACHE-2", "Apache-2.0"],
+    ["Apache-2", "Apache-2.0"],
+    ["Apache 2.0", "Apache-2.0"],
+    ["The Apache Software License, Version 2.0", "Apache-2.0"],
+    ["BSD License", "BSD-3-Clause"],
+    ["BSD 3-Clause License", "BSD-3-Clause"],
+    ["New BSD license", "BSD-3-Clause"],
+    ["Simplified BSD License", "BSD-2-Clause"],
+    ["The MIT License", "MIT"],
+    ["MIT License", "MIT"],
+    ["MIT", "MIT"],
+    ["ISC License", "ISC"],
+  ];
+  for (const [pomName, expected] of cases) {
+    assert.equal(mavenLicenseId(pomName), expected, pomName);
+  }
+  // An unmatched name stays raw, so an unknown license never reads allowed.
+  assert.equal(
+    mavenLicenseId("GNU Affero General Public License V3"),
+    "GNU Affero General Public License V3",
   );
 });
 
