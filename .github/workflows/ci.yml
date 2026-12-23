@@ -1414,24 +1414,12 @@ jobs:
 
       - name: Assemble the site artifact
         # Same layout the Pages workflow deploys: the site tree plus the
-        # API spec at the path api.html references.
-        run: |
-          mkdir -p _site/api
-          cp -r site/. _site/
-          cp docs/openapi.yaml _site/api/openapi.yaml
+        # API spec at the path api.html references. The script is the
+        # single source of truth shared with pages.yml.
+        run: bash scripts/assemble-docs-site.sh
 
       - name: Check site links
-        run: |
-          python3 -B -m http.server 8123 --bind 127.0.0.1 --directory _site &
-          server_pid=$!
-          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
-          for _ in $(seq 1 60); do
-            if curl -sf http://127.0.0.1:8123/index.html >/dev/null; then
-              break
-            fi
-            sleep 0.5
-          done
-          python3 -B scripts/check_site_links.py --base-url http://127.0.0.1:8123
+        run: bash scripts/run-site-link-check.sh _site
 
   ci-success:
     name: CI Success

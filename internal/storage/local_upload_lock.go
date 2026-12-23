@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -31,6 +32,35 @@ const uploadLockAcquireAttempts = 3
 
 // ErrUploadStageBusy means another operation holds the stage's lock.
 var ErrUploadStageBusy = errors.New("storage: upload stage is busy")
+
+// uploadLockTraceEnabled reports whether the opt-in staging-lock diagnostic
+// trace should emit. It re-reads LIT_LEDGER_UPLOAD_LOCK_TRACE on every call
+// instead of caching at startup, so tests can flip it with t.Setenv or swap
+// the var itself without ordering hazards. Deliberately not wired into slog:
+// the lock path runs before any logging pipeline exists, and a plain writer
+// (see uploadLockTraceWriter) is the accepted seam for that layer.
+var uploadLockTraceEnabled = func() bool {
+	enabled, _ := strconv.ParseBool(os.Getenv("LIT_LEDGER_UPLOAD_LOCK_TRACE"))
+	return enabled
+}
+
+// uploadLockTraceWriter receives upload-lock trace lines; nil means os.Stderr.
+// Tests point it at a bytes.Buffer to assert on the emitted diagnostics.
+var uploadLockTraceWriter io.Writer
+
+// traceUploadLock emits one diagnostic line for a staging-lock lifecycle
+// operation ("mkdir", "open", "remove", "retry") when the trace is enabled.
+// Detail strings never include lock contents — only paths and error text.
+func (p *LocalProvider) traceUploadLock(op string, detail string) {
+	if !uploadLockTraceEnabled() {
+		return
+	}
+	writer := uploadLockTraceWriter
+	if writer == nil {
+		writer = os.Stderr
+	}
+	fmt.Fprintf(writer, "storage: upload-lock %s root=%q %s\n", op, p.Root(), detail)
+}
 
 // TryLockUploadStage coordinates operations for one stage across servers
 // sharing a local storage root. A successful lock must be released. The
@@ -59,8 +89,10 @@ func (p *LocalProvider) tryLockUploadObject(ctx context.Context, key string) (fu
 			return nil, err
 		}
 		if err = p.root.MkdirAll(uploadLocksDirectory, localDirMode); err != nil {
+			p.traceUploadLock("mkdir", fmt.Sprintf("dir=%q error=%v", uploadLocksDirectory, err))
 			return nil, fmt.Errorf("storage: creating staging lock directory: %w", err)
 		}
+		p.traceUploadLock("mkdir", fmt.Sprintf("dir=%q", uploadLocksDirectory))
 		if uploadLockAcquireProbe != nil {
 			uploadLockAcquireProbe(p)
 		}
@@ -70,6 +102,7 @@ func (p *LocalProvider) tryLockUploadObject(ctx context.Context, key string) (fu
 			return lockErr
 		})
 		if err != nil && errors.Is(err, os.ErrNotExist) {
+			p.traceUploadLock("retry", fmt.Sprintf("attempt=%d error=%v", attempt+1, err))
 			continue // the directory vanished again; the next attempt re-establishes it
 		}
 		break
@@ -172,8 +205,10 @@ func (p *LocalProvider) tryUploadLock(name string, flags int) (func() error, err
 	path := filepath.Join(uploadLocksDirectory, name)
 	file, err := p.root.OpenFile(path, flags, localFileMode)
 	if err != nil {
+		p.traceUploadLock("open", fmt.Sprintf("path=%q error=%v", path, err))
 		return nil, fmt.Errorf("storage: opening stage lock: %w", err)
 	}
+	p.traceUploadLock("open", fmt.Sprintf("path=%q", path))
 	unlock, err := tryLockUploadFile(file)
 	if err != nil {
 		return nil, errors.Join(err, file.Close())
@@ -185,7 +220,17 @@ func (p *LocalProvider) tryUploadLock(name string, flags int) (func() error, err
 
 func (p *LocalProvider) removeUploadLock(name string, release func() error) error {
 	err := release()
-	if removeErr := p.root.Remove(filepath.Join(uploadLocksDirectory, name)); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+	path := filepath.Join(uploadLocksDirectory, name)
+	removeErr := p.root.Remove(path)
+	// The tolerated ErrNotExist (another process removed the lock first)
+	// still lands in the trace — a vanished lock file mid-release is exactly
+	// the flake class these diagnostics exist to explain.
+	detail := fmt.Sprintf("path=%q", path)
+	if removeErr != nil {
+		detail = fmt.Sprintf("path=%q error=%v", path, removeErr)
+	}
+	p.traceUploadLock("remove", detail)
+	if removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
 		err = errors.Join(err, fmt.Errorf("storage: removing stage lock: %w", removeErr))
 	}
 	return err
