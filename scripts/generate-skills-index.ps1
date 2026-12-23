@@ -162,6 +162,12 @@ function Read-SkillFrontmatter {
         }
         elseif ($line -match '^description:\s*(.*)$') {
             $result.Description = ConvertTo-FrontmatterValue $Matches[1]
+            # Repo standard: descriptions are single-line double-quoted scalars.
+            # YAML block scalars (>, |) would otherwise index a bare '>' and
+            # silently drop the continuation lines.
+            if ($line -match '^description:\s*([>|][-+]?)\s*$') {
+                $result.Error = "description uses a YAML block scalar ($($Matches[1])); write it as a single double-quoted line per the repo frontmatter standard"
+            }
         }
         elseif ($line -match '^metadata:\s*$') {
             $inMetadata = $true
