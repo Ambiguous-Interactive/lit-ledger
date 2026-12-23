@@ -1026,6 +1026,16 @@ jobs:
     # nothing from the PR: it reads commit metadata through the GitHub API
     # only. The PR number reaches the script through step env, never shell
     # interpolation.
+    #
+    # BOOTSTRAP WINDOW: a base revision older than the checker (the
+    # checker's own landing PR, or a base branch that predates it) has no
+    # checker to extract, so the step falls back to the PR-head copy and
+    # says so with a ::warning:: line. This is the only window in which
+    # PR-controlled checker code runs: once the checker is on the default
+    # branch, every default-branch-based pull request is judged by the
+    # base-owned copy again, so a pull request can never weaken a gate
+    # that already exists, and a weakened verdict from the bootstrap
+    # window gates only a base branch that itself lacks the gate.
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -1045,10 +1055,17 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
+          BASE="${BASE_SHA:-HEAD^}"
+          CHECKER="$RUNNER_TEMP/dco-guard-base/scripts/check-dco-signoff.mjs"
           rm -rf "$RUNNER_TEMP/dco-guard-base"
           mkdir -p "$RUNNER_TEMP/dco-guard-base"
-          git archive "${BASE_SHA:-HEAD^}" -- scripts | tar -x -C "$RUNNER_TEMP/dco-guard-base"
-          node "$RUNNER_TEMP/dco-guard-base/scripts/check-dco-signoff.mjs" --pr="$PR_NUMBER"
+          if git cat-file -e "$BASE:scripts/check-dco-signoff.mjs" 2>/dev/null; then
+            git archive "$BASE" -- scripts | tar -x -C "$RUNNER_TEMP/dco-guard-base"
+          else
+            echo "::warning::DCO checker missing at base $BASE; judged by this PR's own copy while the checker bootstraps onto the default branch"
+            CHECKER="scripts/check-dco-signoff.mjs"
+          fi
+          node "$CHECKER" --pr="$PR_NUMBER"
 
       - name: Test DCO sign-off guard
         run: node --test scripts/check-dco-signoff.test.mjs

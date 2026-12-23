@@ -26,6 +26,16 @@ import {
   EXPECTED_CANCEL_IN_PROGRESS,
   DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID,
   DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER,
+  DCO_SIGNOFF_BASE_EXTRACTION,
+  DCO_SIGNOFF_BASE_OWNERSHIP_GUARD,
+  DCO_SIGNOFF_BOOTSTRAP_FALLBACK,
+  DCO_SIGNOFF_BOOTSTRAP_WARNING,
+  DCO_SIGNOFF_CHECK_RUN,
+  DCO_SIGNOFF_CHECK_STEP_NAME,
+  DCO_SIGNOFF_INVOCATION,
+  DCO_SIGNOFF_JOB_ID,
+  DCO_SIGNOFF_TEST_STEP_NAME,
+  DCO_SIGNOFF_TEST_STEP_RUN,
   FORBIDDEN_PULL_REQUEST_TYPE,
   GATE_ACTION_REF,
   GATE_JOB_ID,
@@ -268,6 +278,36 @@ const baseWorkflow = () => ({
         {
           name: OPENAPI_ALLOWLIST_TEST_STEP.name,
           run: OPENAPI_ALLOWLIST_TEST_STEP.line,
+        },
+      ],
+    },
+    [DCO_SIGNOFF_JOB_ID]: {
+      "timeout-minutes": 10,
+      "runs-on": "ubuntu-slim",
+      steps: [
+        {
+          name: "Checkout",
+          uses: "actions/checkout@v7",
+          with: { "fetch-depth": 0, "persist-credentials": false },
+        },
+        {
+          name: "Setup Node.js",
+          uses: "actions/setup-node@v7.2.0",
+          with: { "node-version": "26", "package-manager-cache": false },
+        },
+        {
+          name: DCO_SIGNOFF_CHECK_STEP_NAME,
+          env: {
+            BASE_SHA:
+              "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}",
+            PR_NUMBER: "${{ github.event.pull_request.number }}",
+            GITHUB_TOKEN: "${{ github.token }}",
+          },
+          run: DCO_SIGNOFF_CHECK_RUN,
+        },
+        {
+          name: DCO_SIGNOFF_TEST_STEP_NAME,
+          run: DCO_SIGNOFF_TEST_STEP_RUN,
         },
       ],
     },
@@ -538,6 +578,7 @@ const baseWorkflow = () => ({
         LICENSE_CHECK_JOB_ID,
         SECRET_SCAN_JOB_ID,
         OPENAPI_ALLOWLIST_JOB_ID,
+        DCO_SIGNOFF_JOB_ID,
         "test-frontend",
         "test-frontend-e2e",
         "frontend-assets",
@@ -2093,6 +2134,188 @@ test("the shrink gate must be wired, flat and unconditional", () => {
       want: [
         `jobs.${OPENAPI_ALLOWLIST_JOB_ID} allowlist shrink gate step must not set shell`,
       ],
+    },
+  ];
+
+  for (const { name, mutate, want } of cases) {
+    const workflow = baseWorkflow();
+    mutate(workflow);
+    assert.deepEqual(
+      checkCiWorkflowGuards(workflow),
+      want,
+      `${name} should fail with targeted diagnostic`,
+    );
+  }
+});
+
+test("the DCO gate's pinned run block matches the real workflow", () => {
+  // Comparing the guard's own constant with the step parsed from the REAL
+  // workflow: a ci.yml edit that drifts from the base-owned trust model
+  // must fail here, whatever the constant says.
+  const { jobs } = parse(
+    readFileSync(
+      new URL("../.github/workflows/ci.yml", import.meta.url),
+      "utf8",
+    ),
+  );
+  const checkStep = jobs[DCO_SIGNOFF_JOB_ID].steps.find(
+    (step) => step.name === DCO_SIGNOFF_CHECK_STEP_NAME,
+  );
+  assert.equal(checkStep.run.trimEnd(), DCO_SIGNOFF_CHECK_RUN);
+});
+
+test("the DCO gate must judge with a base-owned checker (bootstrap-aware)", () => {
+  const checkStep = (workflow) =>
+    workflow.jobs[DCO_SIGNOFF_JOB_ID].steps.find(
+      (step) => step.name === DCO_SIGNOFF_CHECK_STEP_NAME,
+    );
+  const dropLineContaining = (fragment) => (workflow) => {
+    checkStep(workflow).run = DCO_SIGNOFF_CHECK_RUN.split("\n")
+      .filter((candidate) => !candidate.includes(fragment))
+      .join("\n");
+  };
+  const cases = [
+    {
+      name: "job deleted",
+      mutate: (workflow) => {
+        delete workflow.jobs[DCO_SIGNOFF_JOB_ID];
+        workflow.jobs[GATE_JOB_ID].needs = workflow.jobs[
+          GATE_JOB_ID
+        ].needs.filter((id) => id !== DCO_SIGNOFF_JOB_ID);
+      },
+      want: [`jobs.${DCO_SIGNOFF_JOB_ID} must exist`],
+    },
+    {
+      name: "left out of the gate",
+      mutate: (workflow) => {
+        workflow.jobs[GATE_JOB_ID].needs = workflow.jobs[
+          GATE_JOB_ID
+        ].needs.filter((id) => id !== DCO_SIGNOFF_JOB_ID);
+      },
+      want: [
+        `jobs.${GATE_JOB_ID}.needs must include every CI job; missing: ${DCO_SIGNOFF_JOB_ID}`,
+      ],
+    },
+    {
+      name: "job-level if skips the gate on some events",
+      mutate: (workflow) => {
+        workflow.jobs[DCO_SIGNOFF_JOB_ID].if =
+          "${{ github.event_name == 'pull_request' }}";
+      },
+      want: [
+        `jobs.${DCO_SIGNOFF_JOB_ID} must not declare an if (normal jobs run on every triggering event)`,
+        `jobs.${DCO_SIGNOFF_JOB_ID} must not set if: a skipped required check counts as passing, so the non-pull_request verdict must be the checker's documented no-op pass instead`,
+      ],
+    },
+    {
+      name: "tolerated to fail",
+      mutate: (workflow) => {
+        workflow.jobs[DCO_SIGNOFF_JOB_ID]["continue-on-error"] = true;
+      },
+      want: [`jobs.${DCO_SIGNOFF_JOB_ID} must not set continue-on-error`],
+    },
+    {
+      name: "wrong runner",
+      mutate: (workflow) => {
+        workflow.jobs[DCO_SIGNOFF_JOB_ID]["runs-on"] = "ubuntu-latest";
+      },
+      want: [
+        `jobs.${DCO_SIGNOFF_JOB_ID} must run on ubuntu-slim: the job reads commit metadata through the GitHub API only`,
+      ],
+    },
+    {
+      name: "checkout keeps credentials",
+      mutate: (workflow) => {
+        workflow.jobs[DCO_SIGNOFF_JOB_ID].steps.find(
+          (step) => step.name === "Checkout",
+        ).with = { "fetch-depth": 0 };
+      },
+      want: [
+        `jobs.${DCO_SIGNOFF_JOB_ID} Checkout step must use actions/checkout@v<major>[.<minor>[.<patch>]] with fetch-depth 0 and persist-credentials false and set no env, shell, working-directory, if or continue-on-error: full history resolves the event's base, and the code it runs must hold no token`,
+      ],
+    },
+    {
+      name: "check step env drifted",
+      mutate: (workflow) => {
+        checkStep(workflow).env = { PR_NUMBER: "1" };
+      },
+      want: [
+        `jobs.${DCO_SIGNOFF_JOB_ID} check step env must be exactly {"BASE_SHA":"\${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}","PR_NUMBER":"\${{ github.event.pull_request.number }}","GITHUB_TOKEN":"\${{ github.token }}"}; the PR number reaches the checker through step env, never shell interpolation`,
+      ],
+    },
+    {
+      name: "check step shell override",
+      mutate: (workflow) => {
+        checkStep(workflow).shell = "bash {0}";
+      },
+      want: [`jobs.${DCO_SIGNOFF_JOB_ID} check step must not set shell`],
+    },
+    {
+      name: "base-ownership guard removed",
+      mutate: dropLineContaining(DCO_SIGNOFF_BASE_OWNERSHIP_GUARD),
+      want: [
+        `jobs.${DCO_SIGNOFF_JOB_ID} check step must guard the extraction with ${DCO_SIGNOFF_BASE_OWNERSHIP_GUARD} so the base-owned copy judges the pull request`,
+      ],
+    },
+    {
+      name: "base extraction removed",
+      mutate: dropLineContaining(DCO_SIGNOFF_BASE_EXTRACTION),
+      want: [
+        `jobs.${DCO_SIGNOFF_JOB_ID} check step must extract the checker from the event's base with ${DCO_SIGNOFF_BASE_EXTRACTION}`,
+      ],
+    },
+    {
+      name: "bootstrap warning silenced",
+      mutate: dropLineContaining(DCO_SIGNOFF_BOOTSTRAP_WARNING),
+      want: [
+        `jobs.${DCO_SIGNOFF_JOB_ID} check step must keep the loud ${DCO_SIGNOFF_BOOTSTRAP_WARNING} marker on the bootstrap fallback to the pull request's own copy`,
+      ],
+    },
+    {
+      name: "bootstrap fallback removed",
+      mutate: dropLineContaining(DCO_SIGNOFF_BOOTSTRAP_FALLBACK),
+      want: [
+        `jobs.${DCO_SIGNOFF_JOB_ID} check step must fall back to ${DCO_SIGNOFF_BOOTSTRAP_FALLBACK} only when the base predates the checker`,
+      ],
+    },
+    {
+      name: "invocation removed",
+      mutate: dropLineContaining(DCO_SIGNOFF_INVOCATION),
+      want: [
+        `jobs.${DCO_SIGNOFF_JOB_ID} check step must invoke ${DCO_SIGNOFF_INVOCATION}`,
+      ],
+    },
+    {
+      name: "pull_request_target referenced",
+      mutate: (workflow) => {
+        checkStep(workflow).run = `${DCO_SIGNOFF_CHECK_RUN}\ngit checkout \${{ github.event.pull_request_target.sha }}`;
+      },
+      want: [
+        `jobs.${DCO_SIGNOFF_JOB_ID} check step must not reference pull_request_target: the gate reads PR commit metadata through the API, it never checks out PR-controlled code with elevated context`,
+      ],
+    },
+    {
+      name: "test step removed",
+      mutate: (workflow) => {
+        workflow.jobs[DCO_SIGNOFF_JOB_ID].steps = workflow.jobs[
+          DCO_SIGNOFF_JOB_ID
+        ].steps.filter((step) => step.name !== DCO_SIGNOFF_TEST_STEP_NAME);
+      },
+      want: [
+        `jobs.${DCO_SIGNOFF_JOB_ID} must include step '${DCO_SIGNOFF_TEST_STEP_NAME}'`,
+      ],
+    },
+    {
+      name: "test step moved before the gate",
+      mutate: (workflow) => {
+        const steps = workflow.jobs[DCO_SIGNOFF_JOB_ID].steps;
+        const [testStep] = steps.splice(
+          steps.findIndex((step) => step.name === DCO_SIGNOFF_TEST_STEP_NAME),
+          1,
+        );
+        steps.unshift(testStep);
+      },
+      want: [`jobs.${DCO_SIGNOFF_JOB_ID} must run the DCO gate before its tests`],
     },
   ];
 

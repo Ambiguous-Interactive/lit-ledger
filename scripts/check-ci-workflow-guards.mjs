@@ -164,6 +164,41 @@ export const OPENAPI_ALLOWLIST_TEST_STEP = {
   name: "Test allowlist shrink guard",
   line: "node --test scripts/check-openapi-allowlist-shrink-only.test.mjs",
 };
+// The DCO gate: base-owned checker, bootstrap window, unconditional run.
+// These fragments are the load-bearing lines of the check step's run block;
+// the validator requires each of them so the gate cannot lose its
+// base-extraction trust model or its bootstrap fallback silently.
+export const DCO_SIGNOFF_JOB_ID = "dco-signoff";
+export const DCO_SIGNOFF_CHECK_STEP_NAME =
+  "Check pull request commits carry DCO sign-offs";
+export const DCO_SIGNOFF_TEST_STEP_NAME = "Test DCO sign-off guard";
+export const DCO_SIGNOFF_TEST_STEP_RUN =
+  "node --test scripts/check-dco-signoff.test.mjs";
+export const DCO_SIGNOFF_BASE_OWNERSHIP_GUARD =
+  'git cat-file -e "$BASE:scripts/check-dco-signoff.mjs"';
+export const DCO_SIGNOFF_BASE_EXTRACTION =
+  'git archive "$BASE" -- scripts | tar -x -C "$RUNNER_TEMP/dco-guard-base"';
+export const DCO_SIGNOFF_BOOTSTRAP_WARNING =
+  "::warning::DCO checker missing at base";
+export const DCO_SIGNOFF_BOOTSTRAP_FALLBACK =
+  'CHECKER="scripts/check-dco-signoff.mjs"';
+export const DCO_SIGNOFF_INVOCATION = 'node "$CHECKER" --pr="$PR_NUMBER"';
+// The check step's run block assembled from those fragments: the anti-drift
+// test compares it with the step parsed from the real ci.yml, so an edit to
+// either side must land on both or fail the guard.
+export const DCO_SIGNOFF_CHECK_RUN = [
+  'BASE="${BASE_SHA:-HEAD^}"',
+  'CHECKER="$RUNNER_TEMP/dco-guard-base/scripts/check-dco-signoff.mjs"',
+  'rm -rf "$RUNNER_TEMP/dco-guard-base"',
+  'mkdir -p "$RUNNER_TEMP/dco-guard-base"',
+  `if ${DCO_SIGNOFF_BASE_OWNERSHIP_GUARD} 2>/dev/null; then`,
+  `  ${DCO_SIGNOFF_BASE_EXTRACTION}`,
+  "else",
+  `  echo "${DCO_SIGNOFF_BOOTSTRAP_WARNING} $BASE; judged by this PR's own copy while the checker bootstraps onto the default branch"`,
+  `  ${DCO_SIGNOFF_BOOTSTRAP_FALLBACK}`,
+  "fi",
+  DCO_SIGNOFF_INVOCATION,
+].join("\n");
 // Full history so the event's base commit is resolvable; like the secret
 // scan, the checkout keeps no credentials for the code it runs.
 export const OPENAPI_ALLOWLIST_CHECKOUT_WITH = {
@@ -1624,6 +1659,126 @@ const validateOpenapiAllowlistShrinkOnlyJob = (workflow, jobs, errors) => {
   }
 };
 
+const validateDcoSignoffJob = (jobs, errors) => {
+  const jobId = DCO_SIGNOFF_JOB_ID;
+  const job = jobs[jobId];
+  if (!job || typeof job !== "object" || Array.isArray(job)) {
+    record(errors, `jobs.${jobId} must exist`);
+    return;
+  }
+  if (hasOwn(job, "continue-on-error")) {
+    record(errors, `jobs.${jobId} must not set continue-on-error`);
+  }
+  // The job is unconditional on purpose: a job-level if reading PR metadata
+  // could be false on a pull_request and skip (= pass) a required check.
+  if (hasOwn(job, "if")) {
+    record(
+      errors,
+      `jobs.${jobId} must not set if: a skipped required check counts as passing, so the non-pull_request verdict must be the checker's documented no-op pass instead`,
+    );
+  }
+  if (job["runs-on"] !== SLIM_RUNNER) {
+    record(
+      errors,
+      `jobs.${jobId} must run on ${SLIM_RUNNER}: the job reads commit metadata through the GitHub API only`,
+    );
+  }
+  const checkout = asArray(job.steps).find(
+    (step) => stepName(step) === "Checkout",
+  );
+  if (
+    checkout &&
+    (!usesReleaseTag(checkout, CHECKOUT_ACTION_PREFIX) ||
+      checkout.with?.["fetch-depth"] !== 0 ||
+      checkout.with?.["persist-credentials"] !== false ||
+      hasOverride(checkout))
+  ) {
+    record(
+      errors,
+      `jobs.${jobId} Checkout step must use ${CHECKOUT_ACTION_PREFIX}${RELEASE_TAG_HINT} with fetch-depth 0 and persist-credentials false and ${OVERRIDES_TEXT}: full history resolves the event's base, and the code it runs must hold no token`,
+    );
+  }
+  const checkStepIndex = findStepIndex(
+    job,
+    (step) => stepName(step) === DCO_SIGNOFF_CHECK_STEP_NAME,
+  );
+  if (checkStepIndex === -1) {
+    record(errors, `jobs.${jobId} must include step '${DCO_SIGNOFF_CHECK_STEP_NAME}'`);
+    return;
+  }
+  const checkStep = asArray(job.steps)[checkStepIndex];
+  const expectedEnv = {
+    BASE_SHA:
+      "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}",
+    PR_NUMBER: "${{ github.event.pull_request.number }}",
+    GITHUB_TOKEN: "${{ github.token }}",
+  };
+  if (JSON.stringify(checkStep.env ?? {}) !== JSON.stringify(expectedEnv)) {
+    record(
+      errors,
+      `jobs.${jobId} check step env must be exactly ${JSON.stringify(expectedEnv)}; the PR number reaches the checker through step env, never shell interpolation`,
+    );
+  }
+  for (const key of ["shell", "working-directory", "if", "continue-on-error"]) {
+    if (hasOwn(checkStep, key)) {
+      record(errors, `jobs.${jobId} check step must not set ${key}`);
+    }
+  }
+  const run = stepRun(checkStep);
+  // The base-ownership guard selects the base-owned extraction; losing it
+  // would run PR-controlled checker code on every pull request.
+  if (!runContainsText(run, DCO_SIGNOFF_BASE_OWNERSHIP_GUARD)) {
+    record(
+      errors,
+      `jobs.${jobId} check step must guard the extraction with ${DCO_SIGNOFF_BASE_OWNERSHIP_GUARD} so the base-owned copy judges the pull request`,
+    );
+  }
+  if (!runContainsText(run, DCO_SIGNOFF_BASE_EXTRACTION)) {
+    record(
+      errors,
+      `jobs.${jobId} check step must extract the checker from the event's base with ${DCO_SIGNOFF_BASE_EXTRACTION}`,
+    );
+  }
+  // The bootstrap window (a base revision older than the checker) must stay
+  // loud: the fallback to the PR-head copy is the one place PR-controlled
+  // checker code can run.
+  if (!runContainsText(run, DCO_SIGNOFF_BOOTSTRAP_WARNING)) {
+    record(
+      errors,
+      `jobs.${jobId} check step must keep the loud ${DCO_SIGNOFF_BOOTSTRAP_WARNING} marker on the bootstrap fallback to the pull request's own copy`,
+    );
+  }
+  if (!runContainsText(run, DCO_SIGNOFF_BOOTSTRAP_FALLBACK)) {
+    record(
+      errors,
+      `jobs.${jobId} check step must fall back to ${DCO_SIGNOFF_BOOTSTRAP_FALLBACK} only when the base predates the checker`,
+    );
+  }
+  if (!runContainsLine(run, DCO_SIGNOFF_INVOCATION)) {
+    record(
+      errors,
+      `jobs.${jobId} check step must invoke ${DCO_SIGNOFF_INVOCATION}`,
+    );
+  }
+  if (run.includes("pull_request_target")) {
+    record(
+      errors,
+      `jobs.${jobId} check step must not reference pull_request_target: the gate reads PR commit metadata through the API, it never checks out PR-controlled code with elevated context`,
+    );
+  }
+  // The test step proves the checker's core from the PR checkout; it must
+  // run after the gate step so a scheduled rewrite cannot rescue a verdict.
+  const testStepIndex = requireStrictRunStep(job, errors, {
+    jobId,
+    name: DCO_SIGNOFF_TEST_STEP_NAME,
+    line: DCO_SIGNOFF_TEST_STEP_RUN,
+    label: "DCO sign-off guard tests",
+  });
+  if (checkStepIndex !== -1 && testStepIndex !== -1 && testStepIndex < checkStepIndex) {
+    record(errors, `jobs.${jobId} must run the DCO gate before its tests`);
+  }
+};
+
 const validateGateJob = (jobs, errors) => {
   const gate = jobs[GATE_JOB_ID];
   if (!gate || typeof gate !== "object" || Array.isArray(gate)) {
@@ -1936,6 +2091,10 @@ export const checkCiWorkflowGuards = (workflow) => {
   // The shrink-only allowlist gate: base-owned scripts, exact arming
   // sequence, unconditional run.
   validateOpenapiAllowlistShrinkOnlyJob(workflow, jobs, errors);
+
+  // The DCO sign-off gate: base-owned checker with a loud bootstrap
+  // fallback, unconditional run, PR number through step env.
+  validateDcoSignoffJob(jobs, errors);
 
   // Live drift detection lives in .github/workflows/ruleset-drift.yml (a
   // non-fork context where the token can actually read base-repo rulesets).
