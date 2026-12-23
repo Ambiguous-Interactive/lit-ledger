@@ -96,20 +96,9 @@ jobs:
         id: result
         env:
           COVERAGE: ${{ needs.capture.outputs.finished }}
-        run: |
-          python3 - <<'PYTHON'
-          import json, os, re
-          from pathlib import Path
-          report = json.loads(Path("weekly-review.json").read_text())
-          eligible = report.get("complete") is True and bool(report.get("model")) and os.environ["COVERAGE"] == "true"
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              if eligible:
-                  model = report["model"]
-                  if not re.fullmatch(r"[a-zA-Z0-9._-]{1,100}", model):
-                      raise ValueError("Invalid returned model ID")
-                  print(f"model={model}", file=output)
-              print(f"eligible={str(eligible).lower()}", file=output)
-          PYTHON
+        run: >-
+          python3 scripts/weekly-review/completeness.py weekly-review.json
+          --coverage "$COVERAGE" >> "$GITHUB_OUTPUT"
       - name: Save review and usage
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7

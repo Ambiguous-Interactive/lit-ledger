@@ -17,6 +17,8 @@ on:
       - "docs/openapi.yaml"
       - ".github/workflows/pages.yml"
       - "scripts/check_site_links.py"
+      - "scripts/assemble-docs-site.sh"
+      - "scripts/run-site-link-check.sh"
   workflow_dispatch:
 
 concurrency:
@@ -45,11 +47,10 @@ jobs:
       - name: Assemble the Pages artifact
         # The site links relatively (project Pages serve under a subpath),
         # so the artifact is exactly the site tree plus the API spec at the
-        # path api.html references.
-        run: |
-          mkdir -p _site/api
-          cp -r site/. _site/
-          cp docs/openapi.yaml _site/api/openapi.yaml
+        # path api.html references. The script is the single source of
+        # truth shared with the ci.yml Site Link Check job, so the crawled
+        # artifact and the deployed artifact can never drift.
+        run: bash scripts/assemble-docs-site.sh
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5

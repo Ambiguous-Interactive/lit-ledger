@@ -3,7 +3,9 @@
 package storage
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -137,4 +139,80 @@ func TestTryLockUploadStageBusyUntilRelease(t *testing.T) {
 	if err := release(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestTryLockUploadStageTrace(t *testing.T) {
+	provider, err := NewLocalProvider(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := provider.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	const key = "intake/11/12/12121212-1212-4212-8212-121212121212/ebook"
+	lockAndRelease := func() {
+		release, err := provider.TryLockUploadStage(t.Context(), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := release(); err != nil {
+			t.Fatalf("releasing the lock: %v", err)
+		}
+	}
+
+	t.Run("enabled by LIT_LEDGER_UPLOAD_LOCK_TRACE=1", func(t *testing.T) {
+		// Exercise the real environment implementation rather than swapping
+		// uploadLockTraceEnabled, so a drifted variable name fails here.
+		// The writer swap only captures the output.
+		t.Setenv("LIT_LEDGER_UPLOAD_LOCK_TRACE", "1")
+		var trace bytes.Buffer
+		uploadLockTraceWriter = &trace
+		t.Cleanup(func() { uploadLockTraceWriter = nil })
+
+		lockAndRelease()
+
+		lines := strings.Split(strings.TrimRight(trace.String(), "\n"), "\n")
+		rootField := fmt.Sprintf("root=%q", provider.Root())
+		for _, line := range lines {
+			if !strings.Contains(line, rootField) {
+				t.Fatalf("trace line %q missing %s, want every line to carry the provider root", line, rootField)
+			}
+		}
+		firstLineWith := func(op string) int {
+			for i, line := range lines {
+				if strings.Contains(line, "storage: upload-lock "+op+" ") {
+					return i
+				}
+			}
+			return -1
+		}
+		mkdir, open, remove := firstLineWith("mkdir"), firstLineWith("open"), firstLineWith("remove")
+		if mkdir < 0 || open < 0 || remove < 0 {
+			t.Fatalf("trace = %q, want mkdir, open, and remove lines", trace.String())
+		}
+		if mkdir >= open || open >= remove {
+			t.Fatalf("trace ops out of order (mkdir=%d open=%d remove=%d), want mkdir < open < remove:\n%s",
+				mkdir, open, remove, trace.String())
+		}
+		if removes := strings.Count(trace.String(), "storage: upload-lock remove"); removes != 1 {
+			t.Fatalf("remove trace lines = %d, want exactly one for one acquire + release:\n%s", removes, trace.String())
+		}
+	})
+
+	t.Run("silent when disabled", func(t *testing.T) {
+		// ParseBool("") fails, so the empty value pins the disabled state.
+		t.Setenv("LIT_LEDGER_UPLOAD_LOCK_TRACE", "")
+		var trace bytes.Buffer
+		uploadLockTraceWriter = &trace
+		t.Cleanup(func() { uploadLockTraceWriter = nil })
+
+		lockAndRelease()
+
+		if trace.Len() != 0 {
+			t.Fatalf("trace emitted %q with LIT_LEDGER_UPLOAD_LOCK_TRACE disabled, want silence", trace.String())
+		}
+	})
 }

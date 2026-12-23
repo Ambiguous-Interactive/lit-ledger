@@ -1,0 +1,89 @@
+name: Test Repeat
+
+# Manual repeat lane for flaky-test triage. Issue #7's bar for declaring a
+# flaky test fixed is that it passes `-count=200` on macos-latest; no
+# workflow could run a repeat count before this lane existed. Dispatch it
+# with the package and a `go test -run` pattern:
+#
+#   gh workflow run test-repeat \
+#     -f test=TestLocalUploadSessionScansWithClamAV -f count=200
+#
+# The trace input flips LIT_LEDGER_UPLOAD_LOCK_TRACE so the opt-in
+# staging-lock diagnostics (mkdir/open/remove under .upload-locks) land in
+# the run log — exactly the evidence needed to explain a macOS lock flake.
+# This workflow is NOT a required check; failures surface in the run itself.
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: "Go package pattern"
+        required: false
+        default: "./internal/api"
+        type: string
+      test:
+        description: "Go test -run pattern"
+        required: true
+        type: string
+      count:
+        description: "Repeat count passed to go test -count"
+        required: false
+        default: "200"
+        type: string
+      runner:
+        description: "GitHub runner label"
+        required: false
+        default: "macos-latest"
+        type: string
+      trace:
+        description: "Enable LIT_LEDGER_UPLOAD_LOCK_TRACE diagnostics"
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: test-repeat-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  test-repeat:
+    name: Test Repeat (${{ inputs.test }} x${{ inputs.count }})
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Run repeated test
+        # Dispatch inputs reach the shell through environment variables —
+        # never interpolated into the command line — so a pattern like
+        # `$(reboot)` arrives as data, not as a substitution for the script
+        # to execute. The quoted variable references below keep each value
+        # one argument.
+        env:
+          LIT_LEDGER_UPLOAD_LOCK_TRACE: ${{ inputs.trace }}
+          # Verbose output when tracing so the emitted trace lines survive a
+          # passing run: go suppresses successful packages' output otherwise,
+          # and a green 200-repeat run is exactly the evidence worth keeping.
+          GOFLAGS: ${{ inputs.trace && '-v' || '' }}
+          TEST_REPEAT_PACKAGE: ${{ inputs.package }}
+          TEST_REPEAT_TEST: ${{ inputs.test }}
+          TEST_REPEAT_COUNT: ${{ inputs.count }}
+        run: >
+          bash scripts/run-test-repeat.sh
+          --run "$TEST_REPEAT_TEST"
+          --count "$TEST_REPEAT_COUNT"
+          -- "$TEST_REPEAT_PACKAGE"

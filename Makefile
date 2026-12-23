@@ -331,6 +331,9 @@ test-scripts-shell:
 	bash scripts/public-export-contracts.test.sh
 	bash scripts/public-export-contracts-unit.test.sh
 	bash scripts/export-public-tree.test.sh
+	bash scripts/assemble-docs-site.test.sh
+	bash scripts/run-site-link-check.test.sh
+	bash scripts/run-test-repeat.test.sh
 
 test-line-endings-contracts: ## Verify tracked text files have LF endings in the git index
 	bash scripts/line-endings-contracts.test.sh
