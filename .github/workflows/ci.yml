@@ -1000,6 +1000,59 @@ jobs:
       - name: Test allowlist shrink guard
         run: node --test scripts/check-openapi-allowlist-shrink-only.test.mjs
 
+  dco-signoff:
+    name: DCO Sign-Off
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    # CONTRIBUTING.md asks every contributor to sign off each commit under
+    # the Developer Certificate of Origin 1.1 (`git commit -s`); this job
+    # fails a pull request whose commits lack a matching `Signed-off-by:`
+    # trailer. GitHub bot commits are exempt (bots cannot sign the DCO —
+    # the check documents the deviation). The job is unconditional on
+    # purpose: a job-level if reading PR metadata could be false on a
+    # pull_request and skip (i.e. pass) a required check, so the
+    # non-pull_request verdict is the checker's documented no-op pass
+    # instead — squash merges and merge-queue commits are GitHub-authored
+    # and cannot carry contributor sign-offs, and their source commits were
+    # already checked while the pull request was open.
+    #
+    # FORK SAFETY / TRUST MODEL: on a pull_request event the merge-ref
+    # checkout contains PR-controlled code, so this job must not execute
+    # the PR's copy of the checker with the workflow GITHUB_TOKEN. Like the
+    # OpenAPI shrink gate, the step extracts the checker from the event's
+    # BASE revision (git archive | tar — a base-missing script fails the
+    # step) and runs only that base-owned copy. A pull request therefore
+    # cannot weaken the checker that judges it, and the checker executes
+    # nothing from the PR: it reads commit metadata through the GitHub API
+    # only. The PR number reaches the script through step env, never shell
+    # interpolation.
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+
+      - name: Check pull request commits carry DCO sign-offs
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          rm -rf "$RUNNER_TEMP/dco-guard-base"
+          mkdir -p "$RUNNER_TEMP/dco-guard-base"
+          git archive "${BASE_SHA:-HEAD^}" -- scripts | tar -x -C "$RUNNER_TEMP/dco-guard-base"
+          node "$RUNNER_TEMP/dco-guard-base/scripts/check-dco-signoff.mjs" --pr="$PR_NUMBER"
+
+      - name: Test DCO sign-off guard
+        run: node --test scripts/check-dco-signoff.test.mjs
+
   export-verification:
     name: Export Verification
     runs-on: ubuntu-latest
@@ -1384,6 +1437,7 @@ jobs:
       - license-check
       - secret-scan
       - openapi-allowlist-shrink-only
+      - dco-signoff
       - export-verification
       - site-links
       - supervisor-integration

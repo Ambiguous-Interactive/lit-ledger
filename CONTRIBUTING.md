@@ -19,7 +19,10 @@ Signed-off-by: Your Name <you@example.com>
 ```
 
 To add a sign-off to the commits already on your branch, run
-`git rebase --signoff origin/main`, then force-push the branch.
+`git rebase --signoff origin/main`, then force-push the branch. The
+`DCO Sign-Off` CI job enforces this: a pull request carrying a commit
+without a matching `Signed-off-by` trailer fails `CI Success` (commits
+authored by GitHub bots are exempt, since a bot cannot sign).
 
 ## Before you start
 
