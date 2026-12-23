@@ -63,6 +63,18 @@ jobs:
         working-directory: apps/mobile/android
         run: ./gradlew :app:assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a,x86_64
 
+      - name: Generate the Gradle dependency report
+        working-directory: apps/mobile/android
+        run: ./gradlew :app:dependencies --configuration releaseRuntimeClasspath > gradle-dependencies.txt
+
+      - name: Upload the Gradle dependency report
+        uses: actions/upload-artifact@v7
+        with:
+          name: lit-ledger-android-gradle-dependencies
+          path: apps/mobile/android/gradle-dependencies.txt
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Record the APK size
         run: |
           apk=apps/mobile/android/app/build/outputs/apk/release/app-release.apk
@@ -75,3 +87,24 @@ jobs:
           path: apps/mobile/android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14
+
+      # The gate re-collects the Go artifacts, so it needs the toolchain
+      # go.mod pins.
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      # Also judges the Android runtime classpath against the license
+      # policy, re-collecting the Go, npm and ios artifacts in this job.
+      - name: Check dependency licenses
+        run: node scripts/check-licenses.mjs --android-dependencies-report=apps/mobile/android/gradle-dependencies.txt --report=license-report-native.md
+
+      - name: Upload the native license report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: license-report-native-attempt-${{ github.run_attempt }}
+          path: license-report-native.md
+          retention-days: 14
+          if-no-files-found: warn

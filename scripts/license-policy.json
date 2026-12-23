@@ -3,6 +3,8 @@
   "scope": [
     "Go modules compiled into ./cmd/server and ./cmd/supervisor for every release target, from go-licenses report. The main module's root library is first-party and is skipped.",
     "npm packages that every workspace ships: dependencies, optionalDependencies and peerDependencies, without devDependencies, resolved from package-lock.json by npm ls --omit=dev. Workspace links are first-party and are skipped. A package whose code ships in a bundle belongs in dependencies, even when only the bundler reads it.",
+    "iOS pods of the official mobile app (apps/mobile): every podspec inside the npm packages expo-modules-autolinking resolves for the app, which is the closure expo prebuild links at build time. The podspec's own license declaration is checked first; when it defers to the npm package, the sibling package.json license field is checked instead. With --ios-podfile-lock the artifact narrows to the pods that Podfile.lock pins. Pods whose license cannot be resolved from either source report as unresolved and are not judged.",
+    "Android runtime libraries of the official mobile app: the releaseRuntimeClasspath coordinates of the Gradle dependency report the app build workflow generates (gradlew :app:dependencies), each resolved from its POM on Google Maven or Maven Central. Coordinates whose POM is missing or names no license report as unresolved and are not judged.",
     "The project's own license: LICENSE and the license field of the root package.json and of every workspace package.json listed in package-lock.json."
   ],
   "project": {
