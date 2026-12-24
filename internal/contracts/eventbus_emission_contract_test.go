@@ -108,6 +108,7 @@ var expectedBusFreeServices = map[string]string{
 	"backup_service.go":           "legacy BackupService; MegaBackupService is the bus-publishing backup surface",
 	"profile_service.go":          "per-principal self-service profile/preferences/erasure; owning session refetches, no shared entity topic",
 	"user_content_service.go":     "ratings/reviews/reading-status/recommendations ride the books topic via BookService publishers",
+	"report_service.go":           "UGC report flags surface through the admin queue poll; no shared entity topic to publish",
 	"filesystem_service.go":       "read-only filesystem browser over an allowlist of canonical roots; no entity it could publish",
 	"identity_cleanup_service.go": "background retention sweeper for ephemeral identity rows; deletions are internal GC with no realtime subscriber",
 	"overlap_service.go":          "read-only edition-overlap projection over a repository handle; owns no mutable entity",
