@@ -155,7 +155,21 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 	const normalizedTitle = "A & B _Reader_"
 	const longPrefix = "100%2F! "
 	longTitle := longPrefix + strings.Repeat("界", 100)
+	seedOPDSEntryAuthor := func(bookID int64, name, sortName string) {
+		t.Helper()
+		authorID, err := db.NewAuthorRepository(database).Create(t.Context(), &models.Author{Name: name, SortName: sortName})
+		if err != nil {
+			t.Fatal(err)
+		}
+		query := database.Dialect().RewritePlaceholders(`INSERT INTO book_authors (book_id, author_id, role) VALUES (?, ?, ?)`)
+		if _, err := database.Writer().ExecContext(t.Context(), query, bookID, authorID, "author"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	work := seedBookAuthzBook(t, database, models.Book{Title: title, Source: "manual", LibraryID: first.ID})
+	seedOPDSEntryAuthor(work, "Poe & Co. <Authors>", "Poe, Poe &")
+	seedOPDSEntryAuthor(work, "Ann Leckie", "Leckie, Ann")
+	workAuthors := []string{"Ann Leckie", "Poe & Co. <Authors>"}
 	normalizedWork := seedBookAuthzBook(t, database, models.Book{Title: normalizedTitle, Source: "manual", LibraryID: first.ID})
 	longWork := seedBookAuthzBook(t, database, models.Book{Title: longTitle, Source: "manual", LibraryID: first.ID})
 	otherWork := seedBookAuthzBook(t, database, models.Book{Title: "Second library EPUB", Source: "manual", LibraryID: second.ID})
@@ -204,15 +218,19 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 				Type string `xml:"type,attr"`
 				Text string `xml:",chardata"`
 			} `xml:"content"`
+			Authors []struct {
+				Name string `xml:"name"`
+			} `xml:"author"`
 			Links []catalogLink `xml:"link"`
 		} `xml:"entry"`
 	}
 	type expectedCopy struct {
 		id, title, label, stem, asciiStem, bytes string
+		authors                                  []string
 	}
 	copies := []expectedCopy{
-		{id: assetID, title: title, label: title + " - " + assetID, stem: title, asciiStem: normalizedTitle, bytes: epub},
-		{id: otherAssetID, title: title, label: title + " - " + otherAssetID, stem: title, asciiStem: normalizedTitle, bytes: otherEPUB},
+		{id: assetID, title: title, label: title + " - " + assetID, stem: title, asciiStem: normalizedTitle, bytes: epub, authors: workAuthors},
+		{id: otherAssetID, title: title, label: title + " - " + otherAssetID, stem: title, asciiStem: normalizedTitle, bytes: otherEPUB, authors: workAuthors},
 		{
 			id: normalizedAssetID, title: normalizedTitle, label: normalizedTitle + " - " + normalizedAssetID,
 			stem: normalizedTitle, asciiStem: normalizedTitle, bytes: otherEPUB,
@@ -241,6 +259,13 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 			entry := page.Entries[i]
 			if entry.Title != copy.label || len(entry.Links) != 1 {
 				t.Fatalf("unexpected catalog entry for %s: %+v", copy.id, entry)
+			}
+			authors := make([]string, len(entry.Authors))
+			for i, author := range entry.Authors {
+				authors[i] = author.Name
+			}
+			if !slices.Equal(authors, copy.authors) {
+				t.Fatalf("entry %s authors = %q, want %q", copy.id, authors, copy.authors)
 			}
 			link := entry.Links[0]
 			if link.Href != download(copy.id) || link.Rel != "http://opds-spec.org/acquisition" || link.Type != "application/epub+zip" {
@@ -360,8 +385,8 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 	expectEntries([]byte(check(http.MethodGet, strings.Replace(scopedSearch.URL.Template, "{searchTerms}", "100", 1), "", basic, http.StatusOK)), nil)
 	expectEntries([]byte(check(http.MethodGet, strings.Replace(scopedSearch.URL.Template, "{searchTerms}", "", 1), "", basic, http.StatusOK)), collectionCopies)
 	expectEntries([]byte(check(http.MethodGet, collectionPage+"&q=Reader&sort=recent", "", basic, http.StatusOK)), []expectedCopy{
-		{id: otherAssetID, label: title + " - " + otherAssetID},
-		{id: assetID, label: title + " - " + assetID},
+		{id: otherAssetID, label: title + " - " + otherAssetID, authors: workAuthors},
+		{id: assetID, label: title + " - " + assetID, authors: workAuthors},
 	})
 	expectEntries([]byte(check(http.MethodGet, fmt.Sprintf("%s?collection=%d", catalog, emptyID), "", basic, http.StatusOK)), nil)
 	check(http.MethodGet, fmt.Sprintf("%s?collection=%d", catalog, foreignCollectionID), "", basic, http.StatusNotFound)

@@ -157,7 +157,9 @@ func (r *OPDSRepository) authenticate(ctx context.Context, hash, hashColumn stri
 // OPDSEntry is the public catalog metadata for one published copy.
 type OPDSEntry struct {
 	AssetID     string
+	BookID      int64
 	Title       string
+	Authors     []string
 	PublishedAt models.UnixTime
 	HasCover    bool
 }
@@ -251,7 +253,7 @@ func (r *OPDSRepository) ListEPUBs(ctx context.Context, access OPDSAccess, filte
 		JOIN storage_assets a ON ` + publishedEPUBAttachment + bookFilter + `
 		ORDER BY CASE WHEN ? THEN a.published_at END DESC, sort_title, b.title, b.id, a.id LIMIT ? OFFSET ?
 	)
-	SELECT c.name, COALESCE(p.asset_id, ''), COALESCE(p.title, ''), p.published_at, COALESCE(p.has_cover, FALSE)
+	SELECT c.name, COALESCE(p.asset_id, ''), COALESCE(p.book_id, 0), COALESCE(p.title, ''), p.published_at, COALESCE(p.has_cover, FALSE)
 	FROM authorized_library l
 	LEFT JOIN selected_collection c ON TRUE
 	LEFT JOIN asset_page p ON p.library_id = l.id
@@ -270,7 +272,7 @@ func (r *OPDSRepository) ListEPUBs(ctx context.Context, access OPDSAccess, filte
 	for {
 		var item OPDSEntry
 		var collectionName sql.NullString
-		if err := rows.Scan(&collectionName, &item.AssetID, &item.Title, &item.PublishedAt, &item.HasCover); err != nil {
+		if err := rows.Scan(&collectionName, &item.AssetID, &item.BookID, &item.Title, &item.PublishedAt, &item.HasCover); err != nil {
 			return OPDSAcquisitionPage{}, fmt.Errorf("scanning OPDS acquisition: %w", err)
 		}
 		if filter.CollectionID != 0 && !collectionName.Valid {
@@ -281,9 +283,58 @@ func (r *OPDSRepository) ListEPUBs(ctx context.Context, access OPDSAccess, filte
 			page.Entries = append(page.Entries, item)
 		}
 		if !rows.Next() {
+			if err := r.attachAuthors(ctx, page.Entries); err != nil {
+				return OPDSAcquisitionPage{}, err
+			}
 			return page, rows.Err()
 		}
 	}
+}
+
+// attachAuthors fills each entry's author names in place, preserving the
+// page's order. Author-role rows only, ordered by sort name then author ID,
+// so device catalogs show the same author line the library curates.
+func (r *OPDSRepository) attachAuthors(ctx context.Context, entries []OPDSEntry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	indexesByBook := make(map[int64][]int, len(entries))
+	bookIDs := make([]int64, 0, len(entries))
+	for i, entry := range entries {
+		if entry.BookID > 0 {
+			indexesByBook[entry.BookID] = append(indexesByBook[entry.BookID], i)
+			bookIDs = append(bookIDs, entry.BookID)
+		}
+	}
+	if len(bookIDs) == 0 {
+		return nil
+	}
+	return forEachInt64Batch(bookIDs, func(batch []int64) error {
+		placeholders, args := int64InClauseArgs(batch)
+		query := r.db.Dialect().RewritePlaceholders(`
+			SELECT ba.book_id, a.name
+			FROM book_authors ba
+			JOIN authors a ON a.id = ba.author_id
+			WHERE ba.role = 'author' AND ba.book_id IN (` + placeholders + `)
+			ORDER BY ba.book_id, COALESCE(a.sort_name, a.name), a.id`)
+		//#nosec G701 -- placeholders are a fixed count of "?" tokens from len(batch); every book id is bound as a parameter
+		rows, err := r.db.Reader().QueryContext(ctx, query, args...)
+		if err != nil {
+			return fmt.Errorf("listing OPDS entry authors: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var bookID int64
+			var name string
+			if err := rows.Scan(&bookID, &name); err != nil {
+				return fmt.Errorf("scanning OPDS entry author: %w", err)
+			}
+			for _, i := range indexesByBook[bookID] {
+				entries[i].Authors = append(entries[i].Authors, name)
+			}
+		}
+		return rows.Err()
+	})
 }
 
 func opdsRowError(operation string, err error) error {

@@ -99,7 +99,8 @@ go-version-file:[[:space:]]*go\.mod|ci workflow must source Go version from go.m
 bash scripts/ensure-go-lint-tool\.sh github\.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2\.15\.0|ci workflow must install golangci-lint via pinned go install
 bash scripts/ensure-go-lint-tool\.sh honnef\.co/go/tools/cmd/staticcheck@v0\.8\.2|ci workflow must install staticcheck v0.8.2 for Go 1.27 support
 bash scripts/ensure-go-lint-tool\.sh golang\.org/x/tools/cmd/goimports@v0\.53\.0|ci workflow must install goimports via pinned go install
-go install golang\.org/x/vuln/cmd/govulncheck@ef4cb2f7cae47fe3e21fc596455f694951867b29|ci workflow must install govulncheck pinned to its immutable commit SHA
+^[[:space:]]*run:[[:space:]]*bash scripts/install-govulncheck\.sh golang\.org/x/vuln/cmd/govulncheck@ef4cb2f7cae47fe3e21fc596455f694951867b29[[:space:]]*$|ci workflow must install govulncheck via the tested script, pinned to its immutable commit SHA
+^[[:space:]]*run:[[:space:]]*bash scripts/install-shellcheck\.sh[[:space:]]*$|dev reliability job must install shellcheck via the tested script
 ^[[:space:]]*name:[[:space:]]+Test Backend \(\$\{\{ matrix\.os \}\}, \$\{\{ matrix\.shard \}\}\)[[:space:]]*$|backend test job name must include matrix os interpolation
 ^[[:space:]]*name:[[:space:]]+Test Frontend \(\$\{\{ matrix\.os \}\}, \$\{\{ matrix\.shard \}\}\)[[:space:]]*$|frontend test job name must include matrix os interpolation
 ^[[:space:]]*-[[:space:]]*name:[[:space:]]+Dependency major guard \(pre-install\)[[:space:]]*$|frontend lint job must declare an eslint major guard step (ordering enforced separately by the lint-frontend step-ordering scanner)
