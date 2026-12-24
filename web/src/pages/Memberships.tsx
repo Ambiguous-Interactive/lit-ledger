@@ -273,22 +273,32 @@ function Memberships() {
 
   const createMemberReportMutation = useMutation({
     mutationFn: (variables: {
+      libraryId: number;
       userId: number;
       displayName: string;
       reason: string;
     }) =>
       createMemberReport(
         {
-          libraryId: selectedLibrary?.id ?? 0,
+          libraryId: variables.libraryId,
           userId: variables.userId,
           reason: variables.reason,
         },
         mutationSignal,
       ),
     onSuccess: (_result, variables) => {
-      setReportTarget(null);
-      setReportReason("");
+      // The success banner names the completed request's subject.
       setReportedMemberName(variables.displayName);
+      // Clear the draft only if it is still the completed request's
+      // target and library: a newer draft (another member, or another
+      // library after a switch) stays untouched by the older request.
+      if (
+        reportTarget?.userId === variables.userId &&
+        selectedLibrary?.id === variables.libraryId
+      ) {
+        setReportTarget(null);
+        setReportReason("");
+      }
     },
   });
 
@@ -905,6 +915,7 @@ function Memberships() {
                   return;
                 }
                 createMemberReportMutation.mutate({
+                  libraryId: selectedLibrary?.id ?? 0,
                   userId: reportTarget.userId,
                   displayName: reportTarget.displayName,
                   reason: trimmedReportReason,

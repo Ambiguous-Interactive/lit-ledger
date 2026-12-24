@@ -172,6 +172,13 @@ func (s *ReportService) CreateMemberReportForPrincipal(ctx context.Context, prin
 	if err != nil {
 		return nil, err
 	}
+	// The target's membership is always read through the optional
+	// membership wiring — even for an instance admin, whose own reporter
+	// check passes without it — so a nil repository fails closed here
+	// rather than dereferencing at the lookup below.
+	if s.membershipRepo == nil {
+		return nil, ErrForbidden
+	}
 	if err := s.requireLibraryMembershipWiring(principal); err != nil {
 		return nil, err
 	}

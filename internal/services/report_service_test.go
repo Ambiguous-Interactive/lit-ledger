@@ -412,8 +412,16 @@ func TestReportServiceNilMembershipWiringFailsClosed(t *testing.T) {
 		t.Fatalf("unwired member report error = %v, want ErrForbidden", err)
 	}
 
-	// An instance admin does not need membership wiring.
+	// An instance admin does not need membership wiring for the book
+	// report path (it never reads the reporter's membership).
 	if _, err := unwired.CreateBookReportForPrincipal(ctx, fx.instanceAdmin, fx.book.ID, "instance admin, unwired"); err != nil {
 		t.Fatalf("unwired instance-admin report returned error: %v", err)
+	}
+
+	// But the member report path reads the TARGET's membership through the
+	// optional wiring, so even an instance admin fails closed instead of
+	// dereferencing the nil repository (finding: service:184).
+	if _, err := unwired.CreateMemberReportForPrincipal(ctx, fx.instanceAdmin, fx.library.ID, fx.reportedID, "instance admin, unwired"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("unwired instance-admin member report error = %v, want ErrForbidden before the target lookup", err)
 	}
 }
