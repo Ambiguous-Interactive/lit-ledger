@@ -293,7 +293,10 @@ func (r *OPDSRepository) ListEPUBs(ctx context.Context, access OPDSAccess, filte
 
 // attachAuthors fills each entry's author names in place, preserving the
 // page's order. Author-role rows only, ordered by sort name then author ID,
-// so device catalogs show the same author line the library curates.
+// so device catalogs show the same author line the library curates. The
+// book IDs dedupe before batching because one book can back several entries
+// on a page, and a query per batch would append its rows to every entry
+// index once per batch the book lands in.
 func (r *OPDSRepository) attachAuthors(ctx context.Context, entries []OPDSEntry) error {
 	if len(entries) == 0 {
 		return nil
@@ -306,10 +309,7 @@ func (r *OPDSRepository) attachAuthors(ctx context.Context, entries []OPDSEntry)
 			bookIDs = append(bookIDs, entry.BookID)
 		}
 	}
-	if len(bookIDs) == 0 {
-		return nil
-	}
-	return forEachInt64Batch(bookIDs, func(batch []int64) error {
+	return forEachInt64Batch(sortedUniqueInt64s(bookIDs), func(batch []int64) error {
 		placeholders, args := int64InClauseArgs(batch)
 		query := r.db.Dialect().RewritePlaceholders(`
 			SELECT ba.book_id, a.name

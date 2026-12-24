@@ -1,7 +1,9 @@
 package db
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -177,6 +179,53 @@ func TestOPDSRepositoryContract(t *testing.T) {
 		}
 		if got := byAsset[copies[lowercaseTitle]].Authors; len(got) != 0 {
 			t.Errorf("authorless copy authors = %v, want none", got)
+		}
+		// One book backing more entries than one query batch (500
+		// placeholders) must read its authors once: the copies straddle
+		// batches, and a per-batch read would append the names twice.
+		const batchBookTitle = "One book, many copies"
+		batchBookID, err := NewBookRepository(database).Create(ctx, &models.Book{Title: batchBookTitle, Source: "manual", LibraryID: libraryID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedOPDSContractAuthor(batchBookID, "Batch Author", "Batch Author", "author")
+		batchEditionRepo := NewEditionsRepository(database)
+		for i := range maxBatchQueryParams + 20 {
+			editionID, err := batchEditionRepo.Create(ctx, &models.Edition{BookID: batchBookID, Format: "epub", SourceID: fmt.Sprintf("batch-%04d", i)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			assetID := uuid.NewString()
+			now := models.Now()
+			query := database.Dialect().RewritePlaceholders(`
+				INSERT INTO storage_assets (id, library_id, edition_id, storage_key, provider, format,
+					content_type, size_bytes, sha256, original_filename, scan_status, created_at, published_at,
+					epub_cover_path, epub_cover_checked)
+				VALUES (?, ?, ?, ?, 'local', 'epub', 'application/epub+zip', 1, ?, '', 'clean', ?, ?, ?, 1)`)
+			//#nosec G701 -- fixed fixture SQL with bound asset, book scope, and timestamp values
+			if _, err := database.Writer().ExecContext(ctx, query, assetID, libraryID, editionID, assetID+".epub",
+				fmt.Sprintf("%x", sha256.Sum256([]byte(assetID))), now, models.FromUnixMilli(int64(1700100000000+i)), "Images/batch.png"); err != nil {
+				t.Fatal(err)
+			}
+			// A koreader_documents row keeps the fixture copies out of the
+			// unindexed-index queue the later assertions page through.
+			indexed := database.Dialect().RewritePlaceholders(`INSERT INTO koreader_documents (library_id, document, asset_id) VALUES (?, ?, ?)`)
+			//#nosec G701 -- fixed fixture SQL with bound library, document, and asset values
+			if _, err := database.Writer().ExecContext(ctx, indexed, libraryID, fmt.Sprintf("%032x", i+1), assetID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		batchPage, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{TitleQuery: batchBookTitle}, maxBatchQueryParams+50, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(batchPage.Entries) != maxBatchQueryParams+20 {
+			t.Fatalf("batch-straddle page returned %d entries, want %d", len(batchPage.Entries), maxBatchQueryParams+20)
+		}
+		for _, entry := range batchPage.Entries {
+			if !slices.Equal(entry.Authors, []string{"Batch Author"}) {
+				t.Fatalf("straddled batch authors = %v for %s, want the single name exactly once", entry.Authors, entry.AssetID)
+			}
 		}
 		for offset, id := range []int64{archivedID, collectionID} {
 			pageOffset := len(baseline) + offset
