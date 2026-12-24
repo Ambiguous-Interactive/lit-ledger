@@ -726,11 +726,7 @@ jobs:
         run: npm ci
 
       - name: Install shellcheck
-        run: |
-          if ! command -v shellcheck; then
-            sudo apt-get update
-            sudo apt-get install -y shellcheck
-          fi
+        run: bash scripts/install-shellcheck.sh
 
       - name: Validate Docker runtime (required by compose reliability tests)
         if: ${{ matrix.group == 'launcher' }}
@@ -834,21 +830,12 @@ jobs:
         # Pinned to the immutable commit SHA underlying the v1.10.0 tag of
         # github.com/golang/vuln so a moved tag (or a hostile module-proxy
         # cache that re-aliases v1.10.0 to a different tree) cannot swap the
-        # binary out from under CI. The tag-name comment alongside is for
-        # human readability only — the SHA is the contract. Bump
-        # intentionally + reproducibly via PR after re-resolving the new
-        # tag's underlying commit (gh api repos/golang/vuln/git/refs/tags/<tag>).
-        # The Go module checksum DB (sum.golang.org) is the secondary
-        # backstop on top of the SHA pin. Current tag: v1.10.0.
-        #
-        # The `command -v` guard skips the recompile when the cache above
-        # restored the binary onto PATH; on a miss this installs exactly as
-        # before. The cache key is bound to the SHA, so the restored binary is
-        # always the SHA-pinned build.
-        run: |
-          if ! command -v govulncheck >/dev/null 2>&1; then
-            go install golang.org/x/vuln/cmd/govulncheck@ef4cb2f7cae47fe3e21fc596455f694951867b29
-          fi
+        # binary out from under CI. The SHA is the security contract; the
+        # script refuses any pin that is not the 40-hex commit SHA and
+        # skips the recompile when the cache above restored the binary.
+        # The cache key is bound to the SHA, so the restored binary is
+        # always the SHA-pinned build. Current tag: v1.10.0.
+        run: bash scripts/install-govulncheck.sh golang.org/x/vuln/cmd/govulncheck@ef4cb2f7cae47fe3e21fc596455f694951867b29
 
       - name: Diagnostics (vuln scanner toolchain)
         run: |

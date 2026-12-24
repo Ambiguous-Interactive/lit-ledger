@@ -335,6 +335,8 @@ test-scripts-shell:
 	bash scripts/run-site-link-check.test.sh
 	bash scripts/build-mobile-preview-apk.test.sh
 	bash scripts/install-maestro.test.sh
+	bash scripts/install-govulncheck.test.sh
+	bash scripts/install-shellcheck.test.sh
 	bash scripts/prepare-release.test.sh
 	bash scripts/run-test-repeat.test.sh
 

@@ -3293,7 +3293,7 @@ test("Go tool caches belong to the job and exact install pins they restore", () 
         line
           .trim()
           .match(
-            /^(?:bash scripts\/ensure-go-lint-tool\.sh|go install) \S+\/([^/@]+)@([^\s]+)$/,
+            /^(?:bash scripts\/(?:ensure-go-lint-tool|install-govulncheck)\.sh|go install) \S+\/([^/@]+)@([^\s]+)$/,
           ),
       )
       .filter(Boolean);

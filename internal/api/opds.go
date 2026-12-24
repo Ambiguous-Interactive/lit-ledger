@@ -172,9 +172,15 @@ type opdsLink struct {
 type opdsEntry struct {
 	ID      string           `xml:"id"`
 	Title   string           `xml:"title"`
+	Authors []opdsAuthorName `xml:"author"`
 	Updated string           `xml:"updated"`
 	Links   []opdsLink       `xml:"link"`
 	Content *opdsTextContent `xml:"content,omitempty"`
+}
+
+// opdsAuthorName is one Atom author element; KOReader joins the names.
+type opdsAuthorName struct {
+	Name string `xml:"name"`
 }
 
 type opdsTextContent struct {
@@ -347,6 +353,17 @@ func opdsEntryTitle(title, assetID string) string {
 	return assetID + " - " + title
 }
 
+func opdsEntryAuthors(names []string) []opdsAuthorName {
+	if len(names) == 0 {
+		return nil
+	}
+	authors := make([]opdsAuthorName, len(names))
+	for i, name := range names {
+		authors[i] = opdsAuthorName{Name: name}
+	}
+	return authors
+}
+
 func (h opdsHandler) Catalog(c *echo.Context) error {
 	access, err := h.authenticate(c)
 	if err != nil {
@@ -415,6 +432,7 @@ func (h opdsHandler) Catalog(c *echo.Context) error {
 		}
 		feed.Entries = append(feed.Entries, opdsEntry{
 			ID: "urn:uuid:" + item.AssetID, Title: opdsEntryTitle(item.Title, item.AssetID),
+			Authors: opdsEntryAuthors(item.Authors),
 			Updated: item.PublishedAt.Time.UTC().Format(time.RFC3339),
 			Links:   links,
 		})

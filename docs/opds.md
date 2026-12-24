@@ -97,7 +97,10 @@ points to the navigation feed.
 
 `GET /opds` serves an OPDS 1.2 Atom acquisition feed for one library, with up to
 50 copies per page and a `next` link when another page is available. Each entry
-has a copy ID and an acquisition link to `/opds/epubs/{id}`. Acquisitions
+has a copy ID, the book's authors, and an acquisition link to
+`/opds/epubs/{id}`. Author elements carry the author-role names in the
+library's author order (sort name, then ID), so devices show who wrote the
+book; books without author records list none. Acquisitions
 serve `application/epub+zip` and support byte ranges. Both routes support HEAD.
 Feed titles and acquisition filenames carry a copy ID so devices can
 distinguish editions and separate downloads that share a title.

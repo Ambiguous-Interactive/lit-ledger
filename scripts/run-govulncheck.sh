@@ -53,7 +53,7 @@ STALE_FAIL_DAYS="${GOVULNCHECK_STALE_FAIL_DAYS:-90}"
 
 if ! command -v govulncheck >/dev/null 2>&1; then
   echo "ERROR: govulncheck is not on PATH." >&2
-  echo "Install with: go install golang.org/x/vuln/cmd/govulncheck@ef4cb2f7cae47fe3e21fc596455f694951867b29" >&2
+  echo "Install with: bash scripts/install-govulncheck.sh golang.org/x/vuln/cmd/govulncheck@ef4cb2f7cae47fe3e21fc596455f694951867b29" >&2
   exit 1
 fi
 

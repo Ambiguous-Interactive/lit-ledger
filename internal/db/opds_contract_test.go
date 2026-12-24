@@ -1,7 +1,9 @@
 package db
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -78,19 +80,46 @@ func TestOPDSRepositoryContract(t *testing.T) {
 		const coveredTitle = "Guide to 100%_! Books"
 		const lowercaseTitle = "guide to 100 copies_!"
 		const otherTitle = "Guide to 100%x!"
+		seedOPDSContractAuthor := func(bookID int64, name, sortName, role string) {
+			t.Helper()
+			authorID, err := NewAuthorRepository(database).Create(ctx, &models.Author{Name: name, SortName: sortName})
+			if err != nil {
+				t.Fatal(err)
+			}
+			query := database.Dialect().RewritePlaceholders(`INSERT INTO book_authors (book_id, author_id, role) VALUES (?, ?, ?)`)
+			//#nosec G701 -- fixed fixture SQL with bound book, author, and role values
+			if _, err := database.Writer().ExecContext(ctx, query, bookID, authorID, role); err != nil {
+				t.Fatal(err)
+			}
+		}
 		for _, fixture := range []struct {
 			title       string
 			publishedAt int64
 			coverPath   string
+			authors     []struct {
+				name, sortName, role string
+			}
 		}{
-			{coveredTitle, 1700000000000, "Images/Front Cover.png"},
-			{lowercaseTitle, 1700000001000, ""},
-			{otherTitle, 1700000001000, ""},
+			{
+				coveredTitle, 1700000000000, "Images/Front Cover.png",
+				[]struct {
+					name, sortName, role string
+				}{
+					{"Ursula K. Le Guin", "Le Guin, Ursula K.", "author"},
+					{"Iain Banks", "Banks, Iain", "author"},
+					{"Skip Me", "Skip Me", "editor"},
+				},
+			},
+			{lowercaseTitle, 1700000001000, "", nil},
+			{otherTitle, 1700000001000, "", nil},
 		} {
 			title := fixture.title
 			bookID, err := NewBookRepository(database).Create(ctx, &models.Book{Title: title, Source: "manual", LibraryID: libraryID})
 			if err != nil {
 				t.Fatal(err)
+			}
+			for _, author := range fixture.authors {
+				seedOPDSContractAuthor(bookID, author.name, author.sortName, author.role)
 			}
 			assetID := uuid.NewString()
 			editionID, err := NewEditionsRepository(database).Create(ctx, &models.Edition{BookID: bookID, Format: "epub", SourceID: assetID})
@@ -135,6 +164,69 @@ func TestOPDSRepositoryContract(t *testing.T) {
 				t.Errorf("second page (recent=%t) = %+v, want %q: %v", order.recent, page.Entries, order.titles[2], err)
 			}
 		}
+		fullPage, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{}, 51, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		byAsset := make(map[string]OPDSEntry, len(fullPage.Entries))
+		for _, entry := range fullPage.Entries {
+			byAsset[entry.AssetID] = entry
+		}
+		// Author-role rows only, ordered by sort name then author ID; the
+		// editor row must stay out of the catalog.
+		if got := byAsset[copies[coveredTitle]].Authors; !slices.Equal(got, []string{"Iain Banks", "Ursula K. Le Guin"}) {
+			t.Errorf("covered copy authors = %v, want author-role rows ordered by sort name", got)
+		}
+		if got := byAsset[copies[lowercaseTitle]].Authors; len(got) != 0 {
+			t.Errorf("authorless copy authors = %v, want none", got)
+		}
+		// One book backing more entries than one query batch (500
+		// placeholders) must read its authors once: the copies straddle
+		// batches, and a per-batch read would append the names twice.
+		const batchBookTitle = "One book, many copies"
+		batchBookID, err := NewBookRepository(database).Create(ctx, &models.Book{Title: batchBookTitle, Source: "manual", LibraryID: libraryID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedOPDSContractAuthor(batchBookID, "Batch Author", "Batch Author", "author")
+		batchEditionRepo := NewEditionsRepository(database)
+		for i := range maxBatchQueryParams + 20 {
+			editionID, err := batchEditionRepo.Create(ctx, &models.Edition{BookID: batchBookID, Format: "epub", SourceID: fmt.Sprintf("batch-%04d", i)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			assetID := uuid.NewString()
+			now := models.Now()
+			query := database.Dialect().RewritePlaceholders(`
+				INSERT INTO storage_assets (id, library_id, edition_id, storage_key, provider, format,
+					content_type, size_bytes, sha256, original_filename, scan_status, created_at, published_at,
+					epub_cover_path, epub_cover_checked)
+				VALUES (?, ?, ?, ?, 'local', 'epub', 'application/epub+zip', 1, ?, '', 'clean', ?, ?, ?, 1)`)
+			//#nosec G701 -- fixed fixture SQL with bound asset, book scope, and timestamp values
+			if _, err := database.Writer().ExecContext(ctx, query, assetID, libraryID, editionID, assetID+".epub",
+				fmt.Sprintf("%x", sha256.Sum256([]byte(assetID))), now, models.FromUnixMilli(int64(1700100000000+i)), "Images/batch.png"); err != nil {
+				t.Fatal(err)
+			}
+			// A koreader_documents row keeps the fixture copies out of the
+			// unindexed-index queue the later assertions page through.
+			indexed := database.Dialect().RewritePlaceholders(`INSERT INTO koreader_documents (library_id, document, asset_id) VALUES (?, ?, ?)`)
+			//#nosec G701 -- fixed fixture SQL with bound library, document, and asset values
+			if _, err := database.Writer().ExecContext(ctx, indexed, libraryID, fmt.Sprintf("%032x", i+1), assetID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		batchPage, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{TitleQuery: batchBookTitle}, maxBatchQueryParams+50, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(batchPage.Entries) != maxBatchQueryParams+20 {
+			t.Fatalf("batch-straddle page returned %d entries, want %d", len(batchPage.Entries), maxBatchQueryParams+20)
+		}
+		for _, entry := range batchPage.Entries {
+			if !slices.Equal(entry.Authors, []string{"Batch Author"}) {
+				t.Fatalf("straddled batch authors = %v for %s, want the single name exactly once", entry.Authors, entry.AssetID)
+			}
+		}
 		for offset, id := range []int64{archivedID, collectionID} {
 			pageOffset := len(baseline) + offset
 			if rows, err := credentials.ListCollections(ctx, access, 1, pageOffset); err != nil ||
@@ -143,7 +235,8 @@ func TestOPDSRepositoryContract(t *testing.T) {
 			}
 		}
 		if page, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{CollectionID: collectionID}, 51, 0); err != nil ||
-			page.CollectionName != "OPDS shelf" || len(page.Entries) != 1 || page.Entries[0].AssetID != copies[coveredTitle] || !page.Entries[0].HasCover {
+			page.CollectionName != "OPDS shelf" || len(page.Entries) != 1 || page.Entries[0].AssetID != copies[coveredTitle] ||
+			page.Entries[0].Authors[0] != "Iain Banks" || !page.Entries[0].HasCover {
 			t.Fatalf("collection acquisition page returned %+v: %v", page, err)
 		}
 		const document = "0dc9e426fac6aba8c4606eb84a247311"
