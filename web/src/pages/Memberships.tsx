@@ -10,6 +10,14 @@ import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
@@ -22,7 +30,9 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { Textarea } from "@/components/ui/textarea";
 import {
+  createMemberReport,
   getLibraries,
   getLibraryMembershipCandidates,
   getLibraryMemberships,
@@ -46,9 +56,18 @@ const inviteRoles: InvitationRole[] = [
   "reader",
 ];
 
+// Mutations have no query signal to reuse; a never-aborted controller's
+// signal keeps the contract-client transport identical to queries.
+const mutationSignal = new AbortController().signal;
+
 interface CreatedInviteTokenState {
   token: string;
   libraryScope: string;
+}
+
+interface MemberReportTarget {
+  userId: number;
+  displayName: string;
 }
 
 function roleLabel(role: string): string {
@@ -136,6 +155,11 @@ function Memberships() {
     useState<LibraryMembershipRole>("reader");
   const [candidateQuery, setCandidateQuery] = useState("");
   const [selectedCandidateName, setSelectedCandidateName] = useState("");
+  const [reportTarget, setReportTarget] = useState<MemberReportTarget | null>(
+    null,
+  );
+  const [reportReason, setReportReason] = useState("");
+  const [reportedMemberName, setReportedMemberName] = useState("");
 
   const librariesQuery = useQuery({
     queryKey: ["libraries", { limit: 100 }],
@@ -247,6 +271,29 @@ function Memberships() {
     },
   });
 
+  const createMemberReportMutation = useMutation({
+    mutationFn: (variables: {
+      userId: number;
+      displayName: string;
+      reason: string;
+    }) =>
+      createMemberReport(
+        {
+          libraryId: selectedLibrary?.id ?? 0,
+          userId: variables.userId,
+          reason: variables.reason,
+        },
+        mutationSignal,
+      ),
+    onSuccess: (_result, variables) => {
+      setReportTarget(null);
+      setReportReason("");
+      setReportedMemberName(variables.displayName);
+    },
+  });
+
+  const trimmedReportReason = reportReason.trim();
+
   const canCreateInvitationsForSelectedLibrary =
     selectedLibrary !== null &&
     (auth.isInstanceAdmin ||
@@ -310,9 +357,13 @@ function Memberships() {
                 setSelectedCandidateName("");
                 setInviteEmail("");
                 setDraftRoles({});
+                setReportTarget(null);
+                setReportReason("");
+                setReportedMemberName("");
                 updateMembershipMutation.reset();
                 createInviteMutation.reset();
                 addExistingMutation.reset();
+                createMemberReportMutation.reset();
               }}
               disabled={isMembershipWorkflowPending}
             >
@@ -735,21 +786,42 @@ function Memberships() {
                         {new Date(membership.updatedAt).toLocaleDateString()}
                       </TableCell>
                       <TableCell className="text-right">
-                        <Button
-                          type="button"
-                          size="sm"
-                          onClick={() =>
-                            updateMembershipMutation.mutate({
-                              libraryId: membership.libraryId,
-                              userId: membership.userId,
-                              role: draftRole,
-                            })
-                          }
-                          disabled={!changed || isSaving}
-                          aria-label={`Save role for ${membership.userDisplayName} (user ${membership.userId})`}
-                        >
-                          {isSaving ? "Saving" : "Save"}
-                        </Button>
+                        <div className="flex justify-end gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={() =>
+                              updateMembershipMutation.mutate({
+                                libraryId: membership.libraryId,
+                                userId: membership.userId,
+                                role: draftRole,
+                              })
+                            }
+                            disabled={!changed || isSaving}
+                            aria-label={`Save role for ${membership.userDisplayName} (user ${membership.userId})`}
+                          >
+                            {isSaving ? "Saving" : "Save"}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={createMemberReportMutation.isPending}
+                            onClick={() => {
+                              setReportTarget({
+                                userId: membership.userId,
+                                displayName: membership.userDisplayName,
+                              });
+                              setReportReason("");
+                              setReportedMemberName("");
+                              createMemberReportMutation.reset();
+                            }}
+                            data-testid={`membership-report-${membership.userId}`}
+                            aria-label={`Report ${membership.userDisplayName} (user ${membership.userId}) to library admins`}
+                          >
+                            Report
+                          </Button>
+                        </div>
                       </TableCell>
                     </TableRow>
                   );
@@ -757,8 +829,94 @@ function Memberships() {
               </TableBody>
             </Table>
           )}
+
+          {reportedMemberName !== "" && (
+            <Banner
+              tone="info"
+              title="Report sent"
+              data-testid="member-report-success"
+            >
+              {reportedMemberName} was reported to the library admins for
+              review.
+            </Banner>
+          )}
         </div>
       )}
+
+      <Dialog
+        open={reportTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setReportTarget(null);
+            setReportReason("");
+            createMemberReportMutation.reset();
+          }
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Report to library admins</DialogTitle>
+            <DialogDescription>
+              {reportTarget
+                ? `Tell the ${selectedLibrary?.name ?? "library"} admins why ${reportTarget.displayName} should be reviewed.`
+                : "Tell the library admins what happened."}
+            </DialogDescription>
+          </DialogHeader>
+          <FormField id="member-report-reason" label="Reason" required>
+            <Textarea
+              id="member-report-reason"
+              value={reportReason}
+              onChange={(event) => {
+                setReportReason(event.target.value);
+                createMemberReportMutation.reset();
+              }}
+              disabled={createMemberReportMutation.isPending}
+              placeholder="What happened?"
+            />
+          </FormField>
+          {createMemberReportMutation.isError && (
+            <Banner tone="error" title="Couldn't send report">
+              {createMemberReportMutation.error instanceof Error
+                ? createMemberReportMutation.error.message
+                : "The report could not be sent."}
+            </Banner>
+          )}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={createMemberReportMutation.isPending}
+              onClick={() => {
+                setReportTarget(null);
+                setReportReason("");
+                createMemberReportMutation.reset();
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={
+                createMemberReportMutation.isPending ||
+                trimmedReportReason === ""
+              }
+              onClick={() => {
+                if (reportTarget === null || trimmedReportReason === "") {
+                  return;
+                }
+                createMemberReportMutation.mutate({
+                  userId: reportTarget.userId,
+                  displayName: reportTarget.displayName,
+                  reason: trimmedReportReason,
+                });
+              }}
+              data-testid="member-report-send"
+            >
+              {createMemberReportMutation.isPending ? "Sending" : "Send report"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </PageShell>
   );
 }

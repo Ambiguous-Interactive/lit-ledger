@@ -1,5 +1,6 @@
 import {
   ApiError,
+  createBookReport,
   deleteReadingProgress,
   deleteReadingStatus,
   getBook,
@@ -152,5 +153,18 @@ export function useClearReadingProgress(bookId: number) {
         queryKey: [...scope, "book", bookId, "progress"],
       });
     },
+  });
+}
+
+/**
+ * Files a content report against one book for the signed-in member. The
+ * server bounds the reason to 1–2000 characters and answers 403 for a
+ * caller without an active membership in the book's library.
+ */
+export function useCreateBookReport(bookId: number) {
+  const { options } = useSessionApi();
+  return useMutation({
+    mutationFn: async (reason: string) =>
+      (await createBookReport(bookId, { reason }, options)).data,
   });
 }

@@ -116,7 +116,27 @@ vi.mock("react-native", async () => {
     ),
     StyleSheet: { create: (styles: unknown) => styles },
     Text,
-    TextInput: (): ReactJSX.Element => <input readOnly />,
+    TextInput: ({
+      value,
+      onChangeText,
+      editable,
+      testID,
+      accessibilityLabel,
+    }: {
+      value?: string;
+      onChangeText?: (text: string) => void;
+      editable?: boolean;
+      testID?: string;
+      accessibilityLabel?: string;
+    }): ReactJSX.Element => (
+      <input
+        aria-label={accessibilityLabel}
+        data-testid={testID}
+        value={value}
+        readOnly={editable === false}
+        onInput={(event) => onChangeText?.(event.currentTarget.value)}
+      />
+    ),
     View,
     useColorScheme: () => "light",
   };
@@ -163,11 +183,18 @@ interface ProgressRequest {
   body: unknown;
 }
 
+/** One captured content-report API call, method plus parsed JSON body. */
+interface ReportRequest {
+  method: string;
+  body: unknown;
+}
+
 let replies: Map<string, Reply[]>;
 let methodReplies: Map<string, Reply[]>;
 let requests: string[];
 let statusRequests: StatusRequest[];
 let progressRequests: ProgressRequest[];
+let reportRequests: ReportRequest[];
 let root: Root;
 let container: HTMLElement;
 /** The chunks the fake sink captured before finish(). */
@@ -206,6 +233,22 @@ function recordProgressRequest(
     return;
   }
   progressRequests.push({
+    method: init?.method ?? "GET",
+    body:
+      typeof init?.body === "string"
+        ? (JSON.parse(init.body) as unknown)
+        : undefined,
+  });
+}
+
+function recordReportRequest(
+  path: string,
+  init: RequestInit | undefined,
+): void {
+  if (!path.endsWith("/report")) {
+    return;
+  }
+  reportRequests.push({
     method: init?.method ?? "GET",
     body:
       typeof init?.body === "string"
@@ -417,6 +460,58 @@ async function press(testID: string): Promise<void> {
   });
 }
 
+/** Types into a mocked TextInput by dispatching a DOM input event. */
+async function type(testID: string, value: string): Promise<void> {
+  const element = document.querySelector(
+    `[data-testid="${testID}"]`,
+  ) as HTMLInputElement | null;
+  if (!element) {
+    throw new Error(`no input with testID ${testID}`);
+  }
+  await React.act(async () => {
+    element.value = value;
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+function reportReply(reason: string): Reply {
+  return {
+    status: 201,
+    body: {
+      data: {
+        id: 91,
+        libraryId: 5,
+        bookId: 1,
+        reportedUserId: null,
+        reporterUserId: 7,
+        reason,
+        status: "open",
+        dismissedByUserId: null,
+        dismissalNote: null,
+        createdAt: "2026-12-20T00:00:00Z",
+        updatedAt: "2026-12-20T00:00:00Z",
+      },
+    },
+  };
+}
+
+/** Renders a settled detail screen with no status, progress or files. */
+async function renderBookForReport(): Promise<void> {
+  storeSession("token-a");
+  reply("/api/books/1", detail({}));
+  reply("/api/book-epub-assets", assets([]));
+  await renderDetail();
+  await vi.waitFor(() => {
+    expect(visibleText()).toContain("Dune");
+  });
+}
+
+/** Opens the report prompt and types a reason without sending it. */
+async function openReportPrompt(reason: string): Promise<void> {
+  await press("book-report-open");
+  await type("book-report-reason", reason);
+}
+
 function visibleText(): string {
   return document.body.textContent ?? "";
 }
@@ -445,6 +540,7 @@ beforeEach(() => {
   requests = [];
   statusRequests = [];
   progressRequests = [];
+  reportRequests = [];
   sinkChunks = [];
   router.back.mockReset();
   router.canGoBack.mockReset().mockReturnValue(true);
@@ -481,6 +577,7 @@ beforeEach(() => {
       requests.push(`${url.pathname}${url.search}`);
       recordStatusRequest(url.pathname, init);
       recordProgressRequest(url.pathname, init);
+      recordReportRequest(url.pathname, init);
       const methodKey = `${init?.method ?? "GET"} ${url.pathname}`;
       const queue =
         methodReplies.get(methodKey) ?? replies.get(url.pathname) ?? [];
@@ -1335,5 +1432,231 @@ describe("book detail reading progress", () => {
     expect(
       document.querySelector('[data-testid="book-progress-loading"]'),
     ).toBeNull();
+  });
+});
+
+describe("book detail report control", () => {
+  it("opens the prompt and only sends on an explicit second press", async () => {
+    await renderBookForReport();
+
+    await press("book-report-open");
+    expect(
+      document.querySelector('[data-testid="book-report-reason"]'),
+    ).not.toBeNull();
+    await type("book-report-reason", "Wrong cover edition");
+
+    // Typing the reason alone never touches the API; the send press does.
+    expect(requests.filter((path) => path.endsWith("/report"))).toEqual([]);
+
+    replyMethod(
+      "POST",
+      "/api/books/1/report",
+      reportReply("Wrong cover edition"),
+    );
+    await press("book-report-send");
+
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('[data-testid="book-report-sent"]'),
+      ).not.toBeNull();
+    });
+    expect(reportRequests).toEqual([
+      { method: "POST", body: { reason: "Wrong cover edition" } },
+    ]);
+    // The prompt collapsed into the sent note.
+    expect(
+      document.querySelector('[data-testid="book-report-send"]'),
+    ).toBeNull();
+    expect(
+      document.querySelector('[data-testid="book-report-reason"]'),
+    ).toBeNull();
+    expect(visibleText()).toContain("Report sent to your library admins.");
+  });
+
+  it("blocks the send press until a reason is written", async () => {
+    await renderBookForReport();
+
+    await press("book-report-open");
+    expect(
+      (
+        document.querySelector(
+          '[data-testid="book-report-send"]',
+        ) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+
+    await type("book-report-reason", "   ");
+    expect(
+      (
+        document.querySelector(
+          '[data-testid="book-report-send"]',
+        ) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+
+    await type("book-report-reason", "Spam listing");
+    expect(
+      (
+        document.querySelector(
+          '[data-testid="book-report-send"]',
+        ) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
+    expect(reportRequests).toEqual([]);
+  });
+
+  it("cancels back to the closed control without sending", async () => {
+    await renderBookForReport();
+
+    await openReportPrompt("Not needed — cancelled");
+    await press("book-report-cancel");
+
+    expect(
+      document.querySelector('[data-testid="book-report-send"]'),
+    ).toBeNull();
+    expect(
+      document.querySelector('[data-testid="book-report-sent"]'),
+    ).toBeNull();
+    expect(reportRequests).toEqual([]);
+    expect(visibleText()).toContain("Report to library admin");
+  });
+
+  it("maps a 403 refusal to friendly copy and keeps the prompt for a retry", async () => {
+    await renderBookForReport();
+
+    replyMethod("POST", "/api/books/1/report", {
+      status: 403,
+      body: { error: { code: 403, message: "forbidden" } },
+    });
+    await openReportPrompt("Membership lapsed?");
+    await press("book-report-send");
+
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('[data-testid="book-report-error"]'),
+      ).not.toBeNull();
+    });
+    expect(visibleText()).toContain(
+      "Only members of this book's library can report it.",
+    );
+    expect(
+      document.querySelector('[data-testid="book-report-sent"]'),
+    ).toBeNull();
+    // The prompt stays open with the send affordance ready for a retry.
+    expect(
+      (
+        document.querySelector(
+          '[data-testid="book-report-send"]',
+        ) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
+
+    replyMethod(
+      "POST",
+      "/api/books/1/report",
+      reportReply("Membership lapsed?"),
+    );
+    await press("book-report-send");
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('[data-testid="book-report-sent"]'),
+      ).not.toBeNull();
+    });
+    expect(reportRequests).toEqual([
+      { method: "POST", body: { reason: "Membership lapsed?" } },
+      { method: "POST", body: { reason: "Membership lapsed?" } },
+    ]);
+  });
+
+  it("maps a 400 refusal to the reason guidance", async () => {
+    await renderBookForReport();
+
+    replyMethod("POST", "/api/books/1/report", {
+      status: 400,
+      body: { error: { code: 400, message: "invalid reason" } },
+    });
+    await openReportPrompt("Too long: " + "x".repeat(2100));
+    await press("book-report-send");
+
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('[data-testid="book-report-error"]'),
+      ).not.toBeNull();
+    });
+    expect(visibleText()).toContain(
+      "Add a short reason (1–2000 characters) and send again.",
+    );
+    expect(
+      document.querySelector('[data-testid="book-report-sent"]'),
+    ).toBeNull();
+  });
+
+  it("blocks every affordance while the send is in flight", async () => {
+    await renderBookForReport();
+
+    let releasePost: (() => void) | null = null;
+    const pendingPost = new Promise<Response>((resolve) => {
+      releasePost = () => {
+        resolve(
+          new Response(JSON.stringify(reportReply("Slow send").body), {
+            status: 201,
+          }),
+        );
+      };
+    });
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/report")) {
+          recordReportRequest(url.pathname, init);
+          return pendingPost;
+        }
+        return baseFetch(input, init);
+      },
+    );
+
+    await openReportPrompt("Slow send");
+    await press("book-report-send");
+
+    // The write is in flight: send and cancel disable and the input is
+    // read-only, so a double press cannot file two reports.
+    await vi.waitFor(() => {
+      expect(
+        (
+          document.querySelector(
+            '[data-testid="book-report-send"]',
+          ) as HTMLButtonElement
+        ).disabled,
+      ).toBe(true);
+    });
+    expect(
+      (
+        document.querySelector(
+          '[data-testid="book-report-cancel"]',
+        ) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    expect(
+      (
+        document.querySelector(
+          '[data-testid="book-report-reason"]',
+        ) as HTMLInputElement
+      ).readOnly,
+    ).toBe(true);
+    expect(visibleText()).toContain("Sending…");
+
+    await React.act(async () => {
+      releasePost?.();
+    });
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('[data-testid="book-report-sent"]'),
+      ).not.toBeNull();
+    });
+    expect(reportRequests).toEqual([
+      { method: "POST", body: { reason: "Slow send" } },
+    ]);
   });
 });

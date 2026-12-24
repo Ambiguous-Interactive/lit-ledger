@@ -2162,6 +2162,173 @@ paths:
           description: The book was not found, is outside the caller's scope, or carries no reading progress to remove.
         "500":
           description: Internal server error while removing the reading progress.
+  /api/books/{id}/report:
+    post:
+      operationId: createBookReport
+      summary: Report a book to its library's admins.
+      description: >
+        Files a content report against the book for review by the owning
+        library's admins. Any active member of the book's library may file
+        one; a non-member answers 403 and a missing book answers 404. The
+        reason is required free text (1-2000 characters) and is stored
+        verbatim. The report starts with status "open".
+      tags:
+        - books
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateBookReportRequest"
+      responses:
+        "201":
+          description: The report was filed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ContentReportResponse"
+        "400":
+          description: Invalid book ID, request body, or reason.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: The caller has no active membership in the book's library.
+        "404":
+          description: The book was not found.
+        "500":
+          description: Internal server error while filing the report.
+  /api/library-memberships/report:
+    post:
+      operationId: createMemberReport
+      summary: Report a fellow member to a library's admins.
+      description: >
+        Files a content report against another user's membership in a
+        library for review by that library's admins. The caller must be an
+        active member of the target library (403 otherwise). A missing
+        library, or a target user without an active membership in it,
+        answers 404 — the target's membership state is not revealed.
+      tags:
+        - libraries
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateMemberReportRequest"
+      responses:
+        "201":
+          description: The report was filed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ContentReportResponse"
+        "400":
+          description: Invalid request body, libraryId, userId, or reason.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: The caller has no active membership in the target library.
+        "404":
+          description: The library was not found, or the reported user has no active membership in it.
+        "500":
+          description: Internal server error while filing the report.
+  /api/reports:
+    get:
+      operationId: listReports
+      summary: List a library's open content reports.
+      description: >
+        Library-admin scoped: instance admins and library_admins of the
+        caller-named library read its OPEN report queue, newest report
+        first. Other principals (including library_admins of a different
+        library) answer 403. Each row joins the reported book's title and
+        the reported user's display name when the report names that subject;
+        pagination uses the standard limit/offset parameters and meta.total
+        counts the library's open reports.
+      tags:
+        - libraries
+      parameters:
+        - name: libraryId
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        "200":
+          description: The library's open report queue page.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ContentReportListResponse"
+        "400":
+          description: Invalid libraryId or pagination parameters.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: The caller does not administer the named library.
+        "500":
+          description: Internal server error while listing the reports.
+  /api/reports/{id}/dismiss:
+    post:
+      operationId: dismissReport
+      summary: Dismiss one content report.
+      description: >
+        Library-admin scoped: instance admins and library_admins of the
+        report's own library close the report, optionally attaching a note
+        (at most 2000 characters). The dismissed row is kept with status
+        "dismissed" and retires from the open queue. A report in a library
+        the caller cannot administer answers 404, indistinguishable from a
+        missing report id.
+      tags:
+        - libraries
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DismissReportRequest"
+      responses:
+        "200":
+          description: The dismissed report.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ContentReportResponse"
+        "400":
+          description: Invalid report ID, request body, or note.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The report was not found, or sits in a library the caller cannot administer.
+        "500":
+          description: Internal server error while dismissing the report.
   /api/search:
     get:
       operationId: searchBooks
@@ -4450,3 +4617,151 @@ components:
       properties:
         data:
           $ref: "#/components/schemas/StatusPayload"
+    CreateBookReportRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - reason
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: The reporter's free-text explanation for the admins.
+    CreateMemberReportRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - libraryId
+        - userId
+        - reason
+      properties:
+        libraryId:
+          type: integer
+          format: int64
+          minimum: 1
+        userId:
+          type: integer
+          format: int64
+          minimum: 1
+          description: The reported user; they must hold an active membership in the library.
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: The reporter's free-text explanation for the admins.
+    DismissReportRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        note:
+          type: string
+          maxLength: 2000
+          description: Optional operator note recorded with the dismissal.
+    ContentReportPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - libraryId
+        - reporterUserId
+        - reason
+        - status
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: integer
+        libraryId:
+          type: integer
+        bookId:
+          type: ["integer", "null"]
+          description: The reported book; null when the report targets a member.
+        reportedUserId:
+          type: ["integer", "null"]
+          description: The reported user; null when the report targets a book.
+        reporterUserId:
+          type: integer
+        reason:
+          type: string
+        status:
+          type: string
+          enum: [open, dismissed]
+        dismissedByUserId:
+          type: ["integer", "null"]
+        dismissalNote:
+          type: ["string", "null"]
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    ContentReportViewPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - libraryId
+        - reporterUserId
+        - reason
+        - status
+        - createdAt
+        - updatedAt
+        - bookTitle
+        - reportedUserName
+      properties:
+        id:
+          type: integer
+        libraryId:
+          type: integer
+        bookId:
+          type: ["integer", "null"]
+          description: The reported book; null when the report targets a member.
+        reportedUserId:
+          type: ["integer", "null"]
+          description: The reported user; null when the report targets a book.
+        reporterUserId:
+          type: integer
+        reason:
+          type: string
+        status:
+          type: string
+          enum: [open, dismissed]
+        dismissedByUserId:
+          type: ["integer", "null"]
+        dismissalNote:
+          type: ["string", "null"]
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        bookTitle:
+          type: ["string", "null"]
+          description: The reported book's title; null when the report targets a member.
+        reportedUserName:
+          type: ["string", "null"]
+          description: The reported user's display name; null when the report targets a book.
+    ContentReportResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/ContentReportPayload"
+    ContentReportListResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/ContentReportViewPayload"
+        meta:
+          $ref: "#/components/schemas/ListMeta"

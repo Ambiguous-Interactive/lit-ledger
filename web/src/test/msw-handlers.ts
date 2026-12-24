@@ -123,6 +123,7 @@ export const handlers = [
   // Libraries and memberships ----------------------------------------------
   http.get("/api/libraries", () => HttpResponse.json(emptyList())),
   http.get("/api/library-memberships", () => HttpResponse.json(emptyList())),
+  http.get("/api/reports", () => HttpResponse.json(emptyList())),
   http.get("/api/library-membership-candidates", () =>
     HttpResponse.json(emptyList()),
   ),

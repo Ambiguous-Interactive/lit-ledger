@@ -1213,3 +1213,41 @@ export interface EnrichmentJobBook {
   error?: string;
   processedAt?: string;
 }
+
+/**
+ * ContentReportStatus is the review state of a member-filed report. Only
+ * open reports appear in the admin queue; dismissal preserves the row.
+ */
+export type ContentReportStatus = "open" | "dismissed";
+
+/**
+ * ContentReport is one member-filed report targeting a book or a member.
+ * Exactly one of `bookId` / `reportedUserId` is set: book reports carry a
+ * null `reportedUserId`, member reports a null `bookId`.
+ */
+export interface ContentReport {
+  id: number;
+  libraryId: number;
+  /** The reported book; null when the report targets a member. */
+  bookId?: number | null;
+  /** The reported user; null when the report targets a book. */
+  reportedUserId?: number | null;
+  reporterUserId: number;
+  reason: string;
+  status: ContentReportStatus;
+  dismissedByUserId?: number | null;
+  dismissalNote?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * ContentReportView is the admin-queue projection of a report with the
+ * reported book's title and reported user's display name joined in.
+ */
+export interface ContentReportView extends ContentReport {
+  /** The reported book's title; null when the report targets a member. */
+  bookTitle: string | null;
+  /** The reported user's display name; null when the report targets a book. */
+  reportedUserName: string | null;
+}

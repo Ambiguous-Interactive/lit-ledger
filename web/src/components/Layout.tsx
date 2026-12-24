@@ -21,6 +21,7 @@ import {
   Gauge,
   LogOut,
   ShieldCheck,
+  Flag,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -45,6 +46,7 @@ export const navItems = [
   { to: "/import-export", label: "Import / Export", icon: ArrowUpFromLine },
   { to: "/sync", label: "Ebook Sync", icon: RefreshCw },
   { to: "/settings/memberships", label: "Memberships", icon: ShieldCheck },
+  { to: "/settings/reports", label: "Reports", icon: Flag },
   { to: "/settings/sources", label: "Sources", icon: Cable },
   { to: "/settings", label: "Settings", icon: Settings },
   { to: "/calibre/libraries", label: "Calibre", icon: BookMarked },
@@ -56,6 +58,7 @@ const TOOL_NAV_PATHS = new Set<string>([
   "/import-export",
   "/sync",
   "/settings/memberships",
+  "/settings/reports",
   "/settings/sources",
   "/settings",
   "/calibre/libraries",

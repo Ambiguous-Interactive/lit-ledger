@@ -49,6 +49,10 @@ const (
 	AuditEventOPDSCredentialIssued = "opds_credential_issued"
 	// AuditEventOPDSCredentialRevoked records removal of an OPDS credential.
 	AuditEventOPDSCredentialRevoked = "opds_credential_revoked"
+	// AuditEventContentReportCreated records a member filing a book or member report.
+	AuditEventContentReportCreated = "content_report_created"
+	// AuditEventContentReportDismissed records a library admin dismissing a report.
+	AuditEventContentReportDismissed = "content_report_dismissed"
 )
 
 const (
@@ -68,6 +72,8 @@ const (
 	AuditTargetEPUBAsset = "epub_asset"
 	// AuditTargetOPDSCredential identifies an OPDS credential by its public ID.
 	AuditTargetOPDSCredential = "opds_credential"
+	// AuditTargetContentReport identifies a member-filed content report.
+	AuditTargetContentReport = "content_report"
 )
 
 // AuditEvent is an append-only administrative/security event.

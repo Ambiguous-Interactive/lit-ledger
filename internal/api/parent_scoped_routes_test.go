@@ -53,6 +53,7 @@ var strictParentScopedRoutes = []parentScopedRouteCase{
 	{name: "set reading progress", method: http.MethodPut, routePath: "/api/books/:id/progress", requestPath: "/api/books/999999/progress", body: `{"percentage":0.5}`},
 	{name: "delete reading progress", method: http.MethodDelete, routePath: "/api/books/:id/progress", requestPath: "/api/books/999999/progress"},
 	{name: "recommend to contact", method: http.MethodPost, routePath: "/api/books/:id/recommend", requestPath: "/api/books/999999/recommend", body: `{"contactId":1}`},
+	{name: "book report", method: http.MethodPost, routePath: "/api/books/:id/report", requestPath: "/api/books/999999/report", body: `{"reason":"parent scope probe"}`},
 	{name: "book personal recommendations", method: http.MethodGet, routePath: "/api/books/:id/personal-recommendations", requestPath: "/api/books/999999/personal-recommendations"},
 	{name: "contact loans", method: http.MethodGet, routePath: "/api/contacts/:id/loans", requestPath: "/api/contacts/999999/loans"},
 	{name: "contact personal recommendations", method: http.MethodGet, routePath: "/api/contacts/:id/personal-recommendations", requestPath: "/api/contacts/999999/personal-recommendations"},

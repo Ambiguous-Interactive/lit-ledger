@@ -131,6 +131,8 @@ var libraryAdminScopedRoutes = map[routeAuthKey]struct{}{
 	{Method: http.MethodPost, Path: "/api/enrichment/jobs/preview"}:       {},
 	{Method: http.MethodGet, Path: "/api/enrichment/jobs/:id"}:            {},
 	{Method: http.MethodPost, Path: "/api/enrichment/jobs/:id/cancel"}:    {},
+	{Method: http.MethodGet, Path: "/api/reports"}:                        {},
+	{Method: http.MethodPost, Path: "/api/reports/:id/dismiss"}:           {},
 }
 
 // adminScopedRoutes mirrors every docs/permissions/route-classification.yaml
@@ -240,6 +242,8 @@ var adminScopedRoutes = map[routeAuthKey]struct{}{
 	{Method: http.MethodGet, Path: "/api/otel/logs/export"}:                              {},
 	{Method: http.MethodGet, Path: "/api/otel/events"}:                                   {},
 	{Method: http.MethodGet, Path: "/api/otel/events/export"}:                            {},
+	{Method: http.MethodGet, Path: "/api/reports"}:                                       {},
+	{Method: http.MethodPost, Path: "/api/reports/:id/dismiss"}:                          {},
 	{Method: http.MethodGet, Path: "/api/fs/roots"}:                                      {},
 	{Method: http.MethodGet, Path: "/api/fs/browse"}:                                     {},
 	{Method: http.MethodGet, Path: "/api/fs/stat"}:                                       {},

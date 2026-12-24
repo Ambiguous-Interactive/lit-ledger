@@ -26,6 +26,7 @@ import Loans from "@/pages/Loans";
 import Settings from "@/pages/Settings";
 import ReadingDevices from "@/pages/ReadingDevices";
 import Memberships from "@/pages/Memberships";
+import Reports from "@/pages/Reports";
 import SourcesSettings from "@/pages/settings/Sources";
 import ImportExport from "@/pages/ImportExport";
 import Recommendations from "@/pages/Recommendations";
@@ -349,6 +350,7 @@ function AppRoutes({ isInstanceAdmin }: { isInstanceAdmin: boolean }) {
         <Route path="settings" element={<Settings />} />
         <Route path="settings/reading-devices" element={<ReadingDevices />} />
         <Route path="settings/memberships" element={<Memberships />} />
+        <Route path="settings/reports" element={<Reports />} />
         <Route path="settings/sources" element={<SourcesSettings />} />
         <Route path="import-export" element={<ImportExport />} />
         <Route path="recommendations" element={<Recommendations />} />
