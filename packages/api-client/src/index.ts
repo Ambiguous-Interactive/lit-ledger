@@ -12,11 +12,16 @@ import type {
   CalibreCopySplitResponse,
   CollectionBookResponse,
   CollectionResponse,
+  ContentReportListResponse,
+  ContentReportResponse,
+  CreateBookReportRequest,
   CreateCollectionRequest,
   CreateInvitationRequest,
   CreateInvitationResponse,
   CreateLibraryRequest,
+  CreateMemberReportRequest,
   DeactivateAccountResponse,
+  DismissReportRequest,
   HealthResponse,
   IssueOPDSCredentialRequest,
   IssuedOPDSCredentialResponse,
@@ -102,6 +107,7 @@ export const apiPaths = [
   "/api/books/{id}",
   "/api/books/{id}/progress",
   "/api/books/{id}/reading-status",
+  "/api/books/{id}/report",
   "/api/calibre/copy-repair",
   "/api/collection-books",
   "/api/collections",
@@ -110,12 +116,15 @@ export const apiPaths = [
   "/api/libraries",
   "/api/library-membership-candidates",
   "/api/library-memberships",
+  "/api/library-memberships/report",
   "/api/opds-credentials",
   "/api/profile",
   "/api/profile/deactivate",
   "/api/profile/delete",
   "/api/profile/export",
   "/api/profile/export/storygraph",
+  "/api/reports",
+  "/api/reports/{id}/dismiss",
   "/api/search",
   "/api/server-info",
   "/api/system/status",
@@ -454,6 +463,19 @@ export function setReadingStatus(
   );
 }
 
+export function createBookReport(
+  id: number,
+  body: CreateBookReportRequest,
+  options: ApiClientOptions = {},
+): Promise<ContentReportResponse> {
+  return requestJson<ContentReportResponse>(
+    "POST",
+    withPath("/api/books/{id}/report", { id: id }),
+    options,
+    body,
+  );
+}
+
 export function inspectCalibreCopyRepair(
   query: { bookId: number; mappingId?: number },
   options: ApiClientOptions = {},
@@ -656,6 +678,18 @@ export function upsertLibraryMembership(
   );
 }
 
+export function createMemberReport(
+  body: CreateMemberReportRequest,
+  options: ApiClientOptions = {},
+): Promise<ContentReportResponse> {
+  return requestJson<ContentReportResponse>(
+    "POST",
+    "/api/library-memberships/report",
+    options,
+    body,
+  );
+}
+
 export function revokeOPDSCredential(
   query: { credentialId: string },
   options: ApiClientOptions = {},
@@ -734,6 +768,34 @@ export function exportStoryGraphReadingHistory(
   options: ApiClientOptions = {},
 ): Promise<Response> {
   return requestResponse("GET", "/api/profile/export/storygraph", options);
+}
+
+export function listReports(
+  query: { libraryId: number; limit?: number; offset?: number },
+  options: ApiClientOptions = {},
+): Promise<ContentReportListResponse> {
+  return requestJson<ContentReportListResponse>(
+    "GET",
+    withQuery("/api/reports", {
+      libraryId: query.libraryId,
+      limit: query.limit,
+      offset: query.offset,
+    }),
+    options,
+  );
+}
+
+export function dismissReport(
+  id: number,
+  body: DismissReportRequest,
+  options: ApiClientOptions = {},
+): Promise<ContentReportResponse> {
+  return requestJson<ContentReportResponse>(
+    "POST",
+    withPath("/api/reports/{id}/dismiss", { id: id }),
+    options,
+    body,
+  );
 }
 
 export function searchBooks(

@@ -820,4 +820,191 @@ describe("Memberships", () => {
       "404: not found",
     );
   });
+
+  it("reports a member to the library admins with a required reason", async () => {
+    const user = userEvent.setup();
+    const memberReports: unknown[] = [];
+
+    server.use(
+      http.get("/api/libraries", () =>
+        HttpResponse.json({
+          data: [
+            {
+              id: 7,
+              name: "Central Library",
+              createdAt: "2026-01-01T00:00:00Z",
+              updatedAt: "2026-01-01T00:00:00Z",
+            },
+          ],
+          meta: { total: 1, limit: 100, offset: 0 },
+        }),
+      ),
+      http.get("/api/library-memberships", () =>
+        HttpResponse.json({
+          data: [
+            {
+              libraryId: 7,
+              userId: 45,
+              role: "reader",
+              userDisplayName: "Robin Reader",
+              userStatus: "active",
+              createdAt: "2026-01-03T00:00:00Z",
+              updatedAt: "2026-01-04T00:00:00Z",
+            },
+          ],
+          meta: { total: 1, limit: 20, offset: 0 },
+        }),
+      ),
+      http.post("/api/library-memberships/report", async ({ request }) => {
+        const body = await request.json();
+        memberReports.push(body);
+        return HttpResponse.json(
+          {
+            data: {
+              id: 95,
+              libraryId: 7,
+              bookId: null,
+              reportedUserId: 45,
+              reporterUserId: 1,
+              reason: "Spamming the hold queue.",
+              status: "open",
+              dismissedByUserId: null,
+              dismissalNote: null,
+              createdAt: "2026-01-06T00:00:00Z",
+              updatedAt: "2026-01-06T00:00:00Z",
+            },
+          },
+          { status: 201 },
+        );
+      }),
+    );
+
+    renderWithProviders(<Memberships />);
+
+    const table = await screen.findByRole("table", {
+      name: "Memberships for Central Library",
+    });
+    await user.click(
+      within(table).getByRole("button", {
+        name: "Report Robin Reader (user 45) to library admins",
+      }),
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Report to library admins",
+    });
+    const send = within(dialog).getByRole("button", { name: "Send report" });
+    // The reason is required: the send press stays disabled until one is
+    // written.
+    expect(send).toBeDisabled();
+    await user.type(
+      within(dialog).getByLabelText(/Reason/),
+      "Spamming the hold queue.",
+    );
+    await user.click(send);
+
+    await waitFor(() => {
+      expect(memberReports).toEqual([
+        { libraryId: 7, userId: 45, reason: "Spamming the hold queue." },
+      ]);
+    });
+    expect(
+      await screen.findByText(
+        "Robin Reader was reported to the library admins for review.",
+      ),
+    ).toBeVisible();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("keeps the report dialog open with an error when the send is refused", async () => {
+    const user = userEvent.setup();
+    let releasePost: (() => void) | null = null;
+    const pendingPost = new Promise<Response>((resolve) => {
+      releasePost = () => {
+        resolve(
+          new Response(
+            JSON.stringify({
+              error: { code: 400, message: "invalid reason" },
+            }),
+            { status: 400 },
+          ),
+        );
+      };
+    });
+
+    server.use(
+      http.get("/api/libraries", () =>
+        HttpResponse.json({
+          data: [
+            {
+              id: 7,
+              name: "Central Library",
+              createdAt: "2026-01-01T00:00:00Z",
+              updatedAt: "2026-01-01T00:00:00Z",
+            },
+          ],
+          meta: { total: 1, limit: 100, offset: 0 },
+        }),
+      ),
+      http.get("/api/library-memberships", () =>
+        HttpResponse.json({
+          data: [
+            {
+              libraryId: 7,
+              userId: 45,
+              role: "reader",
+              userDisplayName: "Robin Reader",
+              userStatus: "active",
+              createdAt: "2026-01-03T00:00:00Z",
+              updatedAt: "2026-01-04T00:00:00Z",
+            },
+          ],
+          meta: { total: 1, limit: 20, offset: 0 },
+        }),
+      ),
+      http.post("/api/library-memberships/report", () => pendingPost),
+    );
+
+    renderWithProviders(<Memberships />);
+
+    const table = await screen.findByRole("table", {
+      name: "Memberships for Central Library",
+    });
+    await user.click(
+      within(table).getByRole("button", {
+        name: "Report Robin Reader (user 45) to library admins",
+      }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Report to library admins",
+    });
+    await user.type(
+      within(dialog).getByLabelText(/Reason/),
+      "Spamming the hold queue.",
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "Send report" }),
+    );
+
+    // While the send is in flight every dialog affordance disables.
+    const send = await within(dialog).findByRole("button", {
+      name: "Sending",
+    });
+    expect(send).toBeDisabled();
+    expect(
+      within(dialog).getByRole("button", { name: "Cancel" }),
+    ).toBeDisabled();
+
+    const releaseSend: () => void = () => releasePost?.();
+    releaseSend();
+
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("400: invalid reason");
+    expect(
+      within(dialog).getByRole("button", { name: "Send report" }),
+    ).toBeEnabled();
+    expect(
+      within(dialog).getByRole("button", { name: "Cancel" }),
+    ).toBeEnabled();
+  });
 });

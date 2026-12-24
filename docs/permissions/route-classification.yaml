@@ -1560,6 +1560,43 @@ classifications:
       membership for the underlying book before deleting.
 
   # ---------------------------------------------------------------
+  # Content reports (UGC policy): members report a book or member
+  # to their library admins, who review and dismiss the open queue.
+  # ---------------------------------------------------------------
+  - method: POST
+    path: /api/books/:id/report
+    classification: library-scoped
+    rationale: >-
+      Report a book to its library's admins. Mirrors the reading-progress
+      routes' classification: any active member of the book's library may
+      file a report; the book lookup is parent-scoped (missing book is 404)
+      and a non-member of the owning library is forbidden.
+  - method: POST
+    path: /api/library-memberships/report
+    classification: library-scoped
+    rationale: >-
+      Report a fellow member to the library's admins. Mirrors the
+      reading-progress routes' classification: the caller must be an active
+      member of the target library; a missing library or a target user
+      without an active membership answers 404.
+  - method: GET
+    path: /api/reports
+    classification: admin-scoped
+    admin_scope: library
+    rationale: >-
+      Library report queue. The route admits instance admins or library_admin
+      principals, and the handler narrows access to the caller-named
+      ?libraryId before returning the open reports for exactly that library.
+  - method: POST
+    path: /api/reports/:id/dismiss
+    classification: admin-scoped
+    admin_scope: library
+    rationale: >-
+      Dismiss one report. The route admits instance admins or library_admin
+      principals, and the handler hides a report in a library the caller
+      cannot administer (404, not 403) before writing the dismissal.
+
+  # ---------------------------------------------------------------
   # Routes registered in cmd/server/main.go::run (outside RegisterRoutes)
   # ---------------------------------------------------------------
   - method: GET

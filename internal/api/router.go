@@ -1057,6 +1057,19 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.GET("/api/contacts/:id/personal-recommendations", userContent.ListContactRecommendations)
 	e.DELETE("/api/personal-recommendations/:id", userContent.DeletePersonalRecommendation)
 
+	// Content report routes (UGC policy): members report a book or a fellow
+	// member to their library admins, who review and dismiss the queue. The
+	// two admin surfaces are library-admin scoped in auth_middleware.go and
+	// narrowed per library by the handler.
+	contentReportRepo := db.NewContentReportRepository(database)
+	reportSvc := services.NewReportService(contentReportRepo, bookRepo, libraryRepo, libraryMembershipRepo)
+	reports := NewReportHandler(reportSvc).WithAudit(auditRepo, cfg.TrustProxyHeaders, cfg.TrustedProxyCIDRs)
+
+	e.POST("/api/books/:id/report", reports.CreateBookReport)
+	e.POST("/api/library-memberships/report", reports.CreateMemberReport)
+	e.GET("/api/reports", reports.List)
+	e.POST("/api/reports/:id/dismiss", reports.Dismiss)
+
 	// Profile / self-service routes (profile + preferences, data export,
 	// account deactivation, hard data-erasure delete). Principal-scoped: every
 	// handler operates on the authenticated caller's own user id. userRepo was

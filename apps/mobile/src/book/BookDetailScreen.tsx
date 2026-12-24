@@ -13,6 +13,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from "react-native";
 
@@ -30,6 +31,7 @@ import {
   useBookEpubAssets,
   useClearReadingProgress,
   useClearReadingStatus,
+  useCreateBookReport,
   useReadingProgress,
   useReadingStatus,
   useSetReadingStatus,
@@ -201,6 +203,7 @@ export default function BookDetailScreen({
         ) : null}
         <ReadingStatusControl bookId={bookId} styles={styles} />
         <ReadingProgressControl bookId={bookId} styles={styles} />
+        <ReportControl bookId={bookId} styles={styles} />
       </View>
 
       <View style={styles.filesSection}>
@@ -572,6 +575,165 @@ function ReadingProgressControl({
 }
 
 /**
+ * The friendly copy for a failed report submission: the server's known
+ * refusals (a caller outside the book's library, an invalid reason) say
+ * what to do, and every other failure is a generic retryable note.
+ */
+function reportFailureLabel(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 403) {
+      return "Only members of this book's library can report it.";
+    }
+    if (error.status === 400) {
+      return "Add a short reason (1–2000 characters) and send again.";
+    }
+  }
+  return "Couldn't send the report. Please try again.";
+}
+
+/**
+ * The "Report to library admin" control. One press opens the app's inline
+ * confirmation pattern — the settings delete-account flow's panel — where
+ * the reader writes a free-text reason and sends it with an explicit
+ * second press. While a send is in flight every affordance disables, so a
+ * double press cannot file two reports; a known refusal surfaces friendly
+ * copy and keeps the prompt open for another try, and a success collapses
+ * the prompt into a sent note.
+ */
+function ReportControl({
+  bookId,
+  styles,
+}: {
+  bookId: number;
+  styles: ReturnType<typeof createStyles>;
+}): React.JSX.Element {
+  const theme = useTheme();
+  const createReport = useCreateBookReport(bookId);
+  const [prompting, setPrompting] = React.useState(false);
+  const [reason, setReason] = React.useState("");
+  const [sent, setSent] = React.useState(false);
+  const pending = createReport.isPending;
+  const trimmedReason = reason.trim();
+
+  if (!prompting) {
+    return (
+      <View style={styles.reportControl} testID="book-report-control">
+        <Pressable
+          accessibilityRole="button"
+          disabled={pending}
+          onPress={() => {
+            createReport.reset();
+            setPrompting(true);
+            setSent(false);
+          }}
+          style={({ pressed }) => [
+            styles.reportButton,
+            pressed && !pending ? styles.pressedButton : null,
+          ]}
+          testID="book-report-open"
+        >
+          <Text style={styles.reportButtonText}>Report to library admin</Text>
+        </Pressable>
+        {sent ? (
+          <Text
+            accessibilityRole="text"
+            style={styles.reportSentText}
+            testID="book-report-sent"
+          >
+            Report sent to your library admins.
+          </Text>
+        ) : null}
+      </View>
+    );
+  }
+
+  const failure = createReport.isError
+    ? reportFailureLabel(createReport.error)
+    : null;
+
+  return (
+    <View style={styles.reportControl} testID="book-report-control">
+      <View style={styles.reportPromptPanel}>
+        <Text style={styles.reportPromptText}>
+          Your report goes privately to this library&apos;s admins. Tell them
+          what happened with this book.
+        </Text>
+        <TextInput
+          accessibilityLabel="Report reason"
+          editable={!pending}
+          multiline
+          onChangeText={(text) => {
+            setReason(text);
+            // Editing the reason starts a fresh attempt: drop the
+            // previous submission's failure. A send still in flight is
+            // a live attempt, and the input is locked while it runs.
+            if (createReport.isError) {
+              createReport.reset();
+            }
+          }}
+          placeholder="What happened?"
+          placeholderTextColor={theme.colors.fg3}
+          style={styles.reportReasonInput}
+          testID="book-report-reason"
+          value={reason}
+        />
+        <Pressable
+          accessibilityRole="button"
+          disabled={pending || trimmedReason === ""}
+          onPress={() => {
+            createReport.mutate(trimmedReason, {
+              onSuccess: () => {
+                setPrompting(false);
+                setReason("");
+                setSent(true);
+              },
+            });
+          }}
+          style={({ pressed }) => [
+            styles.reportSendButton,
+            pending || trimmedReason === ""
+              ? styles.reportDisabledButton
+              : null,
+            pressed && !pending && trimmedReason !== ""
+              ? styles.pressedButton
+              : null,
+          ]}
+          testID="book-report-send"
+        >
+          <Text style={styles.reportSendButtonText}>
+            {pending ? "Sending…" : "Send report"}
+          </Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          disabled={pending}
+          onPress={() => {
+            setPrompting(false);
+            setReason("");
+          }}
+          style={({ pressed }) => [
+            styles.reportCancelButton,
+            pressed && !pending ? styles.pressedButton : null,
+          ]}
+          testID="book-report-cancel"
+        >
+          <Text style={styles.reportCancelButtonText}>Cancel</Text>
+        </Pressable>
+        {failure === null ? null : (
+          <Text
+            accessibilityRole="alert"
+            style={styles.reportError}
+            testID="book-report-error"
+          >
+            {failure}
+          </Text>
+        )}
+      </View>
+    </View>
+  );
+}
+
+/**
  * The share sheet's file name for a book's EPUB. The asset id and a
  * per-download token keep concurrent downloads — two books with the same
  * title, or the same asset opened twice — from overwriting each other's
@@ -906,6 +1068,84 @@ function createStyles(theme: Theme) {
       color: colors.fg1,
     },
     progressError: {
+      ...typography.caption,
+      color: colors.error500,
+    },
+    reportControl: {
+      gap: 8,
+    },
+    reportButton: {
+      alignSelf: "flex-start",
+      minHeight: 36,
+      paddingHorizontal: 12,
+      borderRadius: radii.md,
+      borderWidth: 1,
+      borderColor: colors.borderStrong,
+      backgroundColor: colors.bgElev,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    reportButtonText: {
+      ...typography.label,
+      color: colors.fg1,
+    },
+    reportSentText: {
+      ...typography.caption,
+      color: colors.fg2,
+    },
+    reportPromptPanel: {
+      gap: 10,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: radii.md,
+      padding: spacing.cardPadding,
+      backgroundColor: colors.bgCard,
+      ...theme.elevation.sm,
+    },
+    reportPromptText: {
+      ...typography.body,
+      color: colors.fg2,
+    },
+    reportReasonInput: {
+      ...typography.body,
+      color: colors.fg1,
+      minHeight: 72,
+      borderRadius: radii.sm,
+      borderWidth: 1,
+      borderColor: colors.borderStrong,
+      backgroundColor: colors.bgElev,
+      padding: 10,
+    },
+    reportSendButton: {
+      alignItems: "center",
+      justifyContent: "center",
+      minHeight: 44,
+      borderRadius: radii.md,
+      backgroundColor: colors.accent,
+    },
+    reportSendButtonText: {
+      ...typography.label,
+      color: colors.fgOnAccent,
+    },
+    reportDisabledButton: {
+      opacity: 0.6,
+    },
+    reportCancelButton: {
+      alignItems: "center",
+      justifyContent: "center",
+      minHeight: 36,
+      alignSelf: "flex-start",
+      paddingHorizontal: 12,
+      borderRadius: radii.md,
+      borderWidth: 1,
+      borderColor: colors.borderStrong,
+      backgroundColor: colors.bgElev,
+    },
+    reportCancelButtonText: {
+      ...typography.label,
+      color: colors.fg1,
+    },
+    reportError: {
       ...typography.caption,
       color: colors.error500,
     },

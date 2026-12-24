@@ -78,12 +78,18 @@ import type {
   EnrichmentJob,
   EnrichmentJobBook,
   EnrichmentFilter,
+  ContentReport,
+  ContentReportView,
 } from "./types";
 import {
   type ApiClientOptions,
   applyCalibreCopySplit as applyContractCalibreCopySplit,
+  createBookReport as createContractBookReport,
+  createMemberReport as createContractMemberReport,
+  dismissReport as dismissContractReport,
   getHealth as getContractHealth,
   inspectCalibreCopyRepair as inspectContractCalibreCopyRepair,
+  listReports as listContractReports,
   getSystemStatus as getContractSystemStatus,
 } from "@lit-ledger/api-client";
 import type {
@@ -1902,4 +1908,61 @@ export function cancelEnrichmentJob(id: number): Promise<void> {
   return fetchApi<void>(`/enrichment/jobs/${id}/cancel`, {
     method: "POST",
   });
+}
+
+// Content reports (member-filed; reviewed by library admins)
+//
+// These route through the generated contract client so request shapes stay
+// pinned to docs/openapi.yaml, while auth, token renewal and the
+// `{status}: {message}` error contract come from fetchApiRaw via
+// sessionAPIOptions — the same envelope the fetchApi-based wrappers give
+// their callers.
+
+/** Lists the library's OPEN reports, newest first, one page at a time. */
+export function listReports(
+  params: { libraryId: number; limit?: number; offset?: number },
+  signal: AbortSignal,
+): Promise<ListResponse<ContentReportView>> {
+  return listContractReports(
+    {
+      libraryId: params.libraryId,
+      limit: params.limit,
+      offset: params.offset,
+    },
+    sessionAPIOptions(signal),
+  );
+}
+
+/** Files a member report against one book on behalf of the caller. */
+export function createBookReport(
+  bookId: number,
+  data: { reason: string },
+  signal: AbortSignal,
+): Promise<ItemResponse<ContentReport>> {
+  return createContractBookReport(
+    bookId,
+    { reason: data.reason },
+    sessionAPIOptions(signal),
+  );
+}
+
+/** Files a member report against one library member on behalf of the caller. */
+export function createMemberReport(
+  data: { libraryId: number; userId: number; reason: string },
+  signal: AbortSignal,
+): Promise<ItemResponse<ContentReport>> {
+  return createContractMemberReport(data, sessionAPIOptions(signal));
+}
+
+/** Dismisses one open report, recording the optional operator note. */
+export function dismissReport(
+  id: number,
+  data: { note?: string },
+  signal: AbortSignal,
+): Promise<ItemResponse<ContentReport>> {
+  return dismissContractReport(
+    id,
+    { note: data.note },
+    sessionAPIOptions(signal),
+  );
 }

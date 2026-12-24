@@ -809,6 +809,56 @@ export interface SetReadingProgressRequest {
   deviceId?: string;
 }
 
+export type ContentReportStatus = "open" | "dismissed";
+
+export interface ContentReportPayload {
+  id: number;
+  libraryId: number;
+  /** The reported book; null when the report targets a member. */
+  bookId?: number | null;
+  /** The reported user; null when the report targets a book. */
+  reportedUserId?: number | null;
+  reporterUserId: number;
+  reason: string;
+  status: ContentReportStatus;
+  dismissedByUserId?: number | null;
+  dismissalNote?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ContentReportViewPayload extends ContentReportPayload {
+  /** The reported book's title; null when the report targets a member. */
+  bookTitle: string | null;
+  /** The reported user's display name; null when the report targets a book. */
+  reportedUserName: string | null;
+}
+
+export type ContentReportResponse = ItemResponse<ContentReportPayload>;
+
+export interface ContentReportListResponse {
+  data: ContentReportViewPayload[];
+  meta: ListMeta;
+}
+
+export interface CreateBookReportRequest {
+  /** The reporter's free-text explanation for the admins (1-2000 characters). */
+  reason: string;
+}
+
+export interface CreateMemberReportRequest {
+  libraryId: number;
+  /** The reported user; they must hold an active membership in the library. */
+  userId: number;
+  /** The reporter's free-text explanation for the admins (1-2000 characters). */
+  reason: string;
+}
+
+export interface DismissReportRequest {
+  /** Optional operator note recorded with the dismissal (at most 2000 characters). */
+  note?: string;
+}
+
 export interface ProfileExportPayload {
   exportedAt: string;
   profile: ProfilePayload;
