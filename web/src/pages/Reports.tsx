@@ -1,11 +1,6 @@
 import { useState } from "react";
-import {
-  keepPreviousData,
-  useMutation,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
-import type { ContentReportView } from "@/lib/types";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { ContentReportView, ListResponse } from "@/lib/types";
 import { Flag, ShieldCheck } from "lucide-react";
 import DataErrorState from "@/components/DataErrorState";
 import EmptyState from "@/components/EmptyState";
@@ -104,7 +99,12 @@ function Reports() {
         signal,
       ),
     enabled: reportsLibraryId !== undefined,
-    placeholderData: keepPreviousData,
+    // Pagination keeps the previous page as placeholder, but a library
+    // switch must render loading, never the other library's rows.
+    placeholderData: (previousData, previousQuery) =>
+      previousQuery?.queryKey[1] === reportsLibraryId
+        ? previousData
+        : undefined,
   });
 
   const dismissMutation = useMutation({
@@ -119,7 +119,17 @@ function Reports() {
         current?.id === variables.id ? null : current,
       );
       setDismissNote("");
-      void queryClient.invalidateQueries({ queryKey: ["reports"] });
+      void queryClient.invalidateQueries({ queryKey: ["reports"] }).then(() => {
+        // Dismissing a full last page can leave the offset past the final
+        // row: when the refreshed page comes back empty, step back one
+        // page so the queue never rests on an empty page.
+        const refreshed = queryClient.getQueryData<
+          ListResponse<ContentReportView>
+        >(["reports", reportsLibraryId, offset]);
+        if (offset > 0 && refreshed?.data.length === 0) {
+          setPage(Math.max(0, page - 1));
+        }
+      });
     },
   });
 
@@ -297,6 +307,12 @@ function Reports() {
       <Dialog
         open={dismissTarget !== null}
         onOpenChange={(open) => {
+          // While a dismissal is in flight every close path — Escape,
+          // overlay click, the header close button — funnels into this
+          // guard, so the dialog cannot orphan the pending write.
+          if (!open && dismissMutation.isPending) {
+            return;
+          }
           if (!open) {
             setDismissTarget(null);
             setDismissNote("");
@@ -304,7 +320,7 @@ function Reports() {
           }
         }}
       >
-        <DialogContent>
+        <DialogContent closeButtonDisabled={dismissMutation.isPending}>
           <DialogHeader>
             <DialogTitle>Dismiss report</DialogTitle>
             <DialogDescription>

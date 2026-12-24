@@ -19,7 +19,10 @@ CREATE TABLE content_reports (
     dismissed_by_user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
     dismissal_note TEXT CHECK (dismissal_note IS NULL OR length(dismissal_note) BETWEEN 1 AND 2000),
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    -- Exactly one subject: every report targets a book or a member, never
+    -- neither or both (the queue renders the subject from this).
+    CHECK ((book_id IS NULL) <> (reported_user_id IS NULL))
 ) STRICT;
 
 CREATE INDEX idx_content_reports_library_status ON content_reports(library_id, status);

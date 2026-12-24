@@ -47,7 +47,7 @@ const (
 	dismissContentReportSQL = `
 		UPDATE content_reports
 		SET status = 'dismissed', dismissed_by_user_id = ?, dismissal_note = ?, updated_at = ?
-		WHERE id = ?
+		WHERE id = ? AND status = 'open'
 		RETURNING id, library_id, book_id, reported_user_id, reporter_user_id, reason, status,
 			dismissed_by_user_id, dismissal_note, created_at, updated_at`
 )
@@ -219,7 +219,15 @@ func (r *ContentReportRepository) Dismiss(ctx context.Context, reportID, dismiss
 		&stored.CreatedAt, &stored.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
+		// The dismissal is conditional on status = 'open': a zero-row result
+		// means either the report is gone (ErrNotFound) or another admin
+		// dismissed it first. The existing dismissal is authoritative —
+		// never overwritten by a racing second call.
+		existing, getErr := r.GetByID(ctx, reportID)
+		if getErr != nil {
+			return nil, ErrNotFound
+		}
+		return existing, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("dismissing content report %d: %w", reportID, err)

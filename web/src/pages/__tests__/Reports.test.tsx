@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { http, HttpResponse } from "msw/http";
+import { delay } from "msw/utils/delay";
 
 import Reports from "@/pages/Reports";
 import { server } from "@/test/msw-server";
@@ -479,5 +480,242 @@ describe("Reports", () => {
     expect(screen.getByTestId("reports-meta")).toHaveTextContent(
       "Showing 1 of 1 open report",
     );
+  });
+
+  it("renders loading, not the other library's rows, when switching libraries", async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.get("/api/libraries", () =>
+        HttpResponse.json({
+          data: [
+            libraryFixtures,
+            { ...libraryFixtures, id: 8, name: "East Branch" },
+          ],
+          meta: { total: 2, limit: 100, offset: 0 },
+        }),
+      ),
+      http.get("/api/reports", async ({ request }) => {
+        const url = new URL(request.url);
+        if (url.searchParams.get("libraryId") === "8") {
+          await delay(50);
+          return HttpResponse.json(
+            reportList([
+              {
+                id: 150,
+                bookId: 9,
+                reporterUserId: 44,
+                reason: "Wrong edition filed under this title.",
+                bookTitle: "Neuromancer",
+              },
+            ]),
+          );
+        }
+        return HttpResponse.json(
+          reportList([
+            {
+              id: 91,
+              bookId: 3,
+              reporterUserId: 44,
+              reason: "Wrong cover edition for this title.",
+              bookTitle: "Dune",
+            },
+          ]),
+        );
+      }),
+    );
+
+    renderWithProviders(<Reports />);
+
+    expect(await screen.findByText("Dune")).toBeVisible();
+
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Managed library" }),
+      "8",
+    );
+
+    // The previous library's rows never linger as placeholder data: a
+    // switch renders loading until the next library's queue arrives.
+    expect(screen.queryByText("Dune")).not.toBeInTheDocument();
+    expect(screen.getByTestId("reports-loading")).toBeInTheDocument();
+
+    expect(await screen.findByText("Neuromancer")).toBeVisible();
+  });
+
+  it("steps back a page when dismissing empties the last page", async () => {
+    const user = userEvent.setup();
+    useCentralLibrary();
+    let dismissed = false;
+    const firstPage = (total: number) =>
+      reportList(
+        Array.from({ length: 20 }, (_, index) => ({
+          id: 100 + index,
+          bookId: 3,
+          reporterUserId: 44,
+          reason: `Reason ${String(index + 1)}`,
+          bookTitle: "Dune",
+        })),
+        total,
+      );
+    server.use(
+      http.get("/api/reports", ({ request }) => {
+        const url = new URL(request.url);
+        if (url.searchParams.get("offset") !== "20") {
+          return HttpResponse.json(firstPage(dismissed ? 20 : 21));
+        }
+        if (dismissed) {
+          // The last page emptied: offset 20 is past the final row.
+          return HttpResponse.json(reportList([], 20, 20));
+        }
+        return HttpResponse.json(
+          reportList(
+            [
+              {
+                id: 121,
+                bookId: 3,
+                reporterUserId: 44,
+                reason: "Reason 21",
+                bookTitle: "Dune",
+              },
+            ],
+            21,
+            20,
+          ),
+        );
+      }),
+      http.post("/api/reports/121/dismiss", () => {
+        dismissed = true;
+        return HttpResponse.json({
+          data: report({
+            id: 121,
+            bookId: 3,
+            reporterUserId: 44,
+            reason: "Reason 21",
+            bookTitle: "Dune",
+            status: "dismissed",
+          }),
+        });
+      }),
+    );
+
+    renderWithProviders(<Reports />);
+
+    const table = await screen.findByRole("table", {
+      name: "Content reports for Central Library",
+    });
+    expect(screen.getByTestId("reports-pagination-status")).toHaveTextContent(
+      "Page 1 of 2",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByText("Showing 21 of 21 open reports");
+
+    await user.click(within(table).getByTestId("reports-dismiss-121"));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Dismiss report",
+    });
+    await user.click(
+      within(dialog).getByRole("button", { name: "Dismiss report" }),
+    );
+
+    // The emptied last page steps back to the previous page instead of
+    // resting on an empty offset.
+    expect(
+      await screen.findByText("Showing 1–20 of 20 open reports"),
+    ).toBeVisible();
+    expect(screen.getByTestId("reports-pagination-status")).toHaveTextContent(
+      "Page 1 of 1",
+    );
+  });
+
+  it("blocks every close path while the dismissal is pending", async () => {
+    const user = userEvent.setup();
+    useCentralLibrary();
+    const dismissals: unknown[] = [];
+    let releaseDismiss: (() => void) | null = null;
+    const pendingDismiss = new Promise<Response>((resolve) => {
+      releaseDismiss = () =>
+        resolve(
+          HttpResponse.json({
+            data: report({
+              id: 91,
+              bookId: 3,
+              reporterUserId: 44,
+              reason: "Wrong cover edition for this title.",
+              bookTitle: "Dune",
+              status: "dismissed",
+              dismissedByUserId: 1,
+            }),
+          }),
+        );
+    });
+    const releaseDismissal = (): void => {
+      releaseDismiss?.();
+    };
+    server.use(
+      http.get("/api/reports", () =>
+        HttpResponse.json(
+          reportList([
+            {
+              id: 91,
+              bookId: 3,
+              reporterUserId: 44,
+              reason: "Wrong cover edition for this title.",
+              bookTitle: "Dune",
+            },
+          ]),
+        ),
+      ),
+      http.post("/api/reports/91/dismiss", async ({ request }) => {
+        dismissals.push(await request.json());
+        return pendingDismiss;
+      }),
+    );
+
+    renderWithProviders(<Reports />);
+
+    const table = await screen.findByRole("table", {
+      name: "Content reports for Central Library",
+    });
+    await user.click(
+      within(table).getByRole("button", { name: "Dismiss report for Dune" }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Dismiss report",
+    });
+    await user.click(
+      within(dialog).getByRole("button", { name: "Dismiss report" }),
+    );
+
+    // While the write is in flight the confirm, cancel and header close
+    // buttons are all disabled.
+    expect(
+      within(dialog).getByRole("button", { name: "Dismissing" }),
+    ).toBeDisabled();
+    expect(
+      within(dialog).getByRole("button", { name: "Cancel" }),
+    ).toBeDisabled();
+    expect(
+      within(dialog).getByRole("button", { name: "Close" }),
+    ).toBeDisabled();
+
+    // Escape cannot close the dialog mid-write.
+    await user.keyboard("{Escape}");
+    expect(
+      screen.getByRole("dialog", { name: "Dismiss report" }),
+    ).toBeInTheDocument();
+
+    // Neither can an overlay click.
+    await user.click(document.querySelector(".fixed.inset-0") as HTMLElement);
+    expect(
+      screen.getByRole("dialog", { name: "Dismiss report" }),
+    ).toBeInTheDocument();
+
+    releaseDismissal();
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    // The write was not orphaned: the dismissal settled exactly once.
+    expect(dismissals).toEqual([{}]);
   });
 });

@@ -2325,8 +2325,15 @@ paths:
           description: Invalid report ID, request body, or note.
         "401":
           description: Missing or invalid bearer session.
+        "403":
+          description: >
+            The caller holds no administrative grant in any library (the
+            route's middleware requires an instance admin or a library_admin
+            of at least one library before the handler runs).
         "404":
-          description: The report was not found, or sits in a library the caller cannot administer.
+          description: >
+            The report was not found, or sits in a library the caller (an
+            admitted administrator) does not administer.
         "500":
           description: Internal server error while dismissing the report.
   /api/search:

@@ -204,6 +204,7 @@ func runContentReportRepositoryContract(t *testing.T, database *DB) {
 	// A report filed in another library is invisible to this library's queue.
 	if _, err := repo.Create(ctx, &models.ContentReport{
 		LibraryID:      otherLibrary,
+		ReportedUserID: &reported,
 		ReporterUserID: reporter,
 		Reason:         contentReportContractReasonTag + "other-library",
 	}); err != nil {
@@ -234,6 +235,41 @@ func runContentReportRepositoryContract(t *testing.T, database *DB) {
 	if dismissed.UpdatedAt.Time.UnixMilli() < before.UpdatedAt.Time.UnixMilli() {
 		t.Fatalf("dismiss updatedAt %v predates the create stamp %v", dismissed.UpdatedAt, before.UpdatedAt)
 	}
+	// --- A racing second dismissal cannot overwrite the first. The update
+	// is conditional on status = 'open', so the later call observes the
+	// first admin's actor/note unchanged. ---
+	secondAdmin := createUserContentContractUser(t, database, contentReportContractAdminDisplayName+"-second")
+	raced, err := repo.Dismiss(ctx, bookReport.ID, secondAdmin, "second admin raced")
+	if err != nil {
+		t.Fatalf("second Dismiss returned error: %v", err)
+	}
+	if raced.DismissedByUserID == nil || *raced.DismissedByUserID != admin {
+		t.Fatalf("second dismiss actor = %v, want the FIRST admin %d (no overwrite)", raced.DismissedByUserID, admin)
+	}
+	if raced.DismissalNote == nil || *raced.DismissalNote != "handled offline" {
+		t.Fatalf("second dismiss note = %v, want the first note %q (no overwrite)", raced.DismissalNote, "handled offline")
+	}
+
+	// --- Exactly one subject: the CHECK rejects neither-subject and
+	// both-subject rows at the constraint, not in a caller. ---
+	if _, err := repo.Create(ctx, &models.ContentReport{
+		LibraryID:      library,
+		ReporterUserID: reporter,
+		Reason:         contentReportContractReasonTag + "no-subject",
+	}); err == nil {
+		t.Fatal("Create(no subject) returned nil error, want the exactly-one-subject CHECK to reject it")
+	}
+	both := bookReport.BookID
+	if _, err := repo.Create(ctx, &models.ContentReport{
+		LibraryID:      library,
+		BookID:         both,
+		ReportedUserID: &reported,
+		ReporterUserID: reporter,
+		Reason:         contentReportContractReasonTag + "both-subjects",
+	}); err == nil {
+		t.Fatal("Create(book + member subjects) returned nil error, want the exactly-one-subject CHECK to reject it")
+	}
+
 	assertContentReportColumnIsNULL(t, database, memberReport.ID, "dismissed_by_user_id")
 
 	// A sibling report is untouched by another row's dismissal.
@@ -246,18 +282,20 @@ func runContentReportRepositoryContract(t *testing.T, database *DB) {
 	}
 
 	// Re-dismissing updates only the dismissal fields (idempotent close).
+	// Re-dismissing is idempotent: the conditional update observes the row
+	// already dismissed and returns the FIRST admin's actor/note unchanged.
 	if _, err := repo.Dismiss(ctx, bookReport.ID, admin, ""); err != nil {
 		t.Fatalf("Dismiss(already dismissed) returned error: %v", err)
 	}
-	reDismissed, err := repo.GetByID(ctx, bookReport.ID)
+	stillFirst, err := repo.GetByID(ctx, bookReport.ID)
 	if err != nil {
 		t.Fatalf("GetByID(re-dismissed) returned error: %v", err)
 	}
-	if reDismissed.DismissalNote != nil {
-		t.Fatalf("re-dismissal note = %q, want NULL for an empty note", *reDismissed.DismissalNote)
+	if stillFirst.DismissalNote == nil || *stillFirst.DismissalNote != "handled offline" {
+		t.Fatalf("re-dismissal note = %v, want the first dismissal's note preserved", stillFirst.DismissalNote)
 	}
-	if reDismissed.Status != models.ContentReportStatusDismissed || reDismissed.DismissedByUserID == nil || *reDismissed.DismissedByUserID != admin {
-		t.Fatalf("re-dismissed report = %+v, want dismissed status + admin preserved", reDismissed)
+	if stillFirst.Status != models.ContentReportStatusDismissed || stillFirst.DismissedByUserID == nil || *stillFirst.DismissedByUserID != admin {
+		t.Fatalf("re-dismissed report = %+v, want dismissed status + admin preserved", stillFirst)
 	}
 
 	// --- The open-only library queue, in a library holding ONLY the baseline
@@ -431,9 +469,12 @@ func insertRawContentReport(t *testing.T, database *DB, libraryID, reporterUserI
 func insertRawContentReportWithReason(t *testing.T, database *DB, libraryID, reporterUserID int64, status, reason string) (int64, error) {
 	t.Helper()
 
+	// The exactly-one-subject CHECK needs a real book id; the contract
+	// fixture seeds its own book the probes reference.
+	bookID := createUserContentContractBook(t, database, contentReportContractBookTitlePrefix+"Decoy")
 	query := database.Dialect().RewritePlaceholders(`
-		INSERT INTO content_reports (library_id, reporter_user_id, reason, status, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)
+		INSERT INTO content_reports (library_id, book_id, reporter_user_id, reason, status, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
 		RETURNING id`)
 	var id int64
 	//#nosec G701 -- query is test-owned SQL passed through the fixed dialect placeholder rewriter; fields are still bound as parameters
@@ -441,6 +482,7 @@ func insertRawContentReportWithReason(t *testing.T, database *DB, libraryID, rep
 		context.Background(),
 		query,
 		libraryID,
+		bookID,
 		reporterUserID,
 		reason,
 		status,

@@ -1591,6 +1591,70 @@ describe("book detail report control", () => {
     ).toBeNull();
   });
 
+  it("clears a failed submission's error when the reason is edited", async () => {
+    await renderBookForReport();
+
+    replyMethod("POST", "/api/books/1/report", {
+      status: 403,
+      body: { error: { code: 403, message: "forbidden" } },
+    });
+    await openReportPrompt("Membership lapsed?");
+    await press("book-report-send");
+
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('[data-testid="book-report-error"]'),
+      ).not.toBeNull();
+    });
+    expect(visibleText()).toContain(
+      "Only members of this book's library can report it.",
+    );
+
+    // Editing the reason starts a fresh attempt: the stale failure goes.
+    await type("book-report-reason", "Renewed my membership");
+    expect(
+      document.querySelector('[data-testid="book-report-error"]'),
+    ).toBeNull();
+    expect(visibleText()).not.toContain(
+      "Only members of this book's library can report it.",
+    );
+    // The prompt stays open for a corrected send.
+    expect(
+      document.querySelector('[data-testid="book-report-send"]'),
+    ).not.toBeNull();
+  });
+
+  it("clears a failed submission's error when the panel is reopened", async () => {
+    await renderBookForReport();
+
+    replyMethod("POST", "/api/books/1/report", {
+      status: 403,
+      body: { error: { code: 403, message: "forbidden" } },
+    });
+    await openReportPrompt("Membership lapsed?");
+    await press("book-report-send");
+
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('[data-testid="book-report-error"]'),
+      ).not.toBeNull();
+    });
+
+    // Cancel closes the panel; reopening starts fresh with no stale
+    // failure carried over from the abandoned attempt.
+    await press("book-report-cancel");
+    await press("book-report-open");
+    expect(
+      document.querySelector('[data-testid="book-report-error"]'),
+    ).toBeNull();
+    expect(visibleText()).not.toContain(
+      "Only members of this book's library can report it.",
+    );
+    expect(
+      document.querySelector('[data-testid="book-report-reason"]'),
+    ).not.toBeNull();
+  });
+
   it("blocks every affordance while the send is in flight", async () => {
     await renderBookForReport();
 

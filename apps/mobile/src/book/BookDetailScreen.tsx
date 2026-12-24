@@ -622,6 +622,7 @@ function ReportControl({
           accessibilityRole="button"
           disabled={pending}
           onPress={() => {
+            createReport.reset();
             setPrompting(true);
             setSent(false);
           }}
@@ -661,7 +662,15 @@ function ReportControl({
           accessibilityLabel="Report reason"
           editable={!pending}
           multiline
-          onChangeText={(text) => setReason(text)}
+          onChangeText={(text) => {
+            setReason(text);
+            // Editing the reason starts a fresh attempt: drop the
+            // previous submission's failure. A send still in flight is
+            // a live attempt, and the input is locked while it runs.
+            if (createReport.isError) {
+              createReport.reset();
+            }
+          }}
           placeholder="What happened?"
           placeholderTextColor={theme.colors.fg3}
           style={styles.reportReasonInput}
