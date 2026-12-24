@@ -332,9 +332,12 @@ func TestReportServiceDismissReport(t *testing.T) {
 		t.Fatalf("seeding report: %v", err)
 	}
 
-	dismissed, err := fx.svc.DismissReportForPrincipal(ctx, fx.adminToken, report.ID, "handled with the member")
+	dismissed, transitioned, err := fx.svc.DismissReportForPrincipal(ctx, fx.adminToken, report.ID, "handled with the member")
 	if err != nil {
 		t.Fatalf("DismissReportForPrincipal(library admin) returned error: %v", err)
+	}
+	if !transitioned {
+		t.Fatal("library-admin dismissal reported transitioned=false, want a real transition")
 	}
 	if dismissed.ID != report.ID || dismissed.Status != models.ContentReportStatusDismissed {
 		t.Fatalf("dismissed report = %+v, want the closed row", dismissed)
@@ -357,18 +360,18 @@ func TestReportServiceDismissReport(t *testing.T) {
 
 	t.Run("existence hiding", func(t *testing.T) {
 		t.Parallel()
-		if _, err := fx.svc.DismissReportForPrincipal(ctx, fx.adminToken, 9_999_999, ""); !errors.Is(err, db.ErrNotFound) {
+		if _, _, err := fx.svc.DismissReportForPrincipal(ctx, fx.adminToken, 9_999_999, ""); !errors.Is(err, db.ErrNotFound) {
 			t.Fatalf("missing report error = %v, want ErrNotFound", err)
 		}
 		// A library admin of another library cannot see (or close) the report.
-		if _, err := fx.svc.DismissReportForPrincipal(ctx, fx.otherAdminTok, report.ID, ""); !errors.Is(err, db.ErrNotFound) {
+		if _, _, err := fx.svc.DismissReportForPrincipal(ctx, fx.otherAdminTok, report.ID, ""); !errors.Is(err, db.ErrNotFound) {
 			t.Fatalf("cross-library admin dismiss error = %v, want ErrNotFound", err)
 		}
 		// A reader of the same library is not an admin of it.
-		if _, err := fx.svc.DismissReportForPrincipal(ctx, fx.readerToken, report.ID, ""); !errors.Is(err, db.ErrNotFound) {
+		if _, _, err := fx.svc.DismissReportForPrincipal(ctx, fx.readerToken, report.ID, ""); !errors.Is(err, db.ErrNotFound) {
 			t.Fatalf("reader dismiss error = %v, want ErrNotFound", err)
 		}
-		if _, err := fx.svc.DismissReportForPrincipal(ctx, nil, report.ID, ""); !errors.Is(err, ErrUnauthenticated) {
+		if _, _, err := fx.svc.DismissReportForPrincipal(ctx, nil, report.ID, ""); !errors.Is(err, ErrUnauthenticated) {
 			t.Fatalf("nil principal error = %v, want ErrUnauthenticated", err)
 		}
 	})
@@ -376,14 +379,14 @@ func TestReportServiceDismissReport(t *testing.T) {
 	t.Run("note validation", func(t *testing.T) {
 		t.Parallel()
 		for _, note := range []string{strings.Repeat("n", 2001), "bad\x00note"} {
-			_, err := fx.svc.DismissReportForPrincipal(ctx, fx.adminToken, report.ID, note)
+			_, _, err := fx.svc.DismissReportForPrincipal(ctx, fx.adminToken, report.ID, note)
 			var valErr *ValidationError
 			if !errors.As(err, &valErr) || valErr.Field != "note" {
 				t.Fatalf("note %q error = %v, want note ValidationError", note, err)
 			}
 		}
 		// An empty note is allowed (stored as NULL by the repository).
-		if _, err := fx.svc.DismissReportForPrincipal(ctx, fx.adminToken, report.ID, ""); err != nil {
+		if _, _, err := fx.svc.DismissReportForPrincipal(ctx, fx.adminToken, report.ID, ""); err != nil {
 			t.Fatalf("DismissReportForPrincipal(empty note) returned error: %v", err)
 		}
 	})

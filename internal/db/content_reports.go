@@ -192,12 +192,17 @@ func (r *ContentReportRepository) CountByLibrary(ctx context.Context, libraryID 
 // are never rewritten. An empty note stores SQL NULL, not an empty string.
 // A report deleted between the caller's read and this write answers
 // ErrNotFound.
-func (r *ContentReportRepository) Dismiss(ctx context.Context, reportID, dismissedByUserID int64, note string) (*models.ContentReport, error) {
+// Dismiss transitions one open report to dismissed, recording the admin and
+// an optional note. The update is conditional on the row still being open,
+// so two racing dismissals cannot overwrite the first admin's actor/note:
+// the loser observes the winner's dismissal and returns it with changed
+// false, which callers use to skip duplicate audit rows.
+func (r *ContentReportRepository) Dismiss(ctx context.Context, reportID, dismissedByUserID int64, note string) (*models.ContentReport, bool, error) {
 	if reportID <= 0 {
-		return nil, ErrNotFound
+		return nil, false, ErrNotFound
 	}
 	if err := requirePositiveUserID("content report repository", dismissedByUserID); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	query := r.db.Dialect().RewritePlaceholders(dismissContentReportSQL)
@@ -225,16 +230,16 @@ func (r *ContentReportRepository) Dismiss(ctx context.Context, reportID, dismiss
 		// never overwritten by a racing second call.
 		existing, getErr := r.GetByID(ctx, reportID)
 		if getErr != nil {
-			return nil, ErrNotFound
+			return nil, false, ErrNotFound
 		}
-		return existing, nil
+		return existing, false, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("dismissing content report %d: %w", reportID, err)
+		return nil, false, fmt.Errorf("dismissing content report %d: %w", reportID, err)
 	}
 	stored.BookID = contentReportInt64Ptr(bookID)
 	stored.ReportedUserID = contentReportInt64Ptr(reportedUserID)
-	return &stored, nil
+	return &stored, true, nil
 }
 
 // contentReportRowScanner is the row surface shared by *sql.Row.

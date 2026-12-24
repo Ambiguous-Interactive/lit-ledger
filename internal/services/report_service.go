@@ -234,26 +234,28 @@ func (s *ReportService) ListReportsForLibrary(ctx context.Context, principal *Au
 // DismissReportForPrincipal closes a report. A report outside the caller's
 // admin scope is indistinguishable from a missing one (404) so a
 // library_admin cannot enumerate which report ids exist in libraries they do
-// not administer.
-func (s *ReportService) DismissReportForPrincipal(ctx context.Context, principal *AuthPrincipal, reportID int64, note string) (*models.ContentReport, error) {
+// not administer. The returned transitioned flag is false when the report
+// was already dismissed (a racing admin won), so callers write the
+// dismissed audit row only for real transitions.
+func (s *ReportService) DismissReportForPrincipal(ctx context.Context, principal *AuthPrincipal, reportID int64, note string) (*models.ContentReport, bool, error) {
 	if err := validateContentReportDismissalNote(note); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if _, _, err := catalogScopeForPrincipal(principal); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	report, err := s.reportRepo.GetByID(ctx, reportID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if !principal.IsLibraryAdminOf(report.LibraryID) {
-		return nil, db.ErrNotFound
+		return nil, false, db.ErrNotFound
 	}
-	stored, err := s.reportRepo.Dismiss(ctx, reportID, principal.User.ID, note)
+	stored, transitioned, err := s.reportRepo.Dismiss(ctx, reportID, principal.User.ID, note)
 	if err != nil {
-		return nil, fmt.Errorf("dismissing report %d: %w", reportID, err)
+		return nil, false, fmt.Errorf("dismissing report %d: %w", reportID, err)
 	}
-	return stored, nil
+	return stored, transitioned, nil
 }
 
 // GetReport retrieves a report by ID without an authorization decision: the

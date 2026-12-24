@@ -132,10 +132,10 @@ func runContentReportRepositoryContract(t *testing.T, database *DB) {
 	if _, err := repo.CountByLibrary(ctx, 0); err == nil {
 		t.Fatal("CountByLibrary(library=0) returned nil error, want positive-libraryID guard failure")
 	}
-	if _, err := repo.Dismiss(ctx, 1, 0, ""); err == nil {
+	if _, _, err := repo.Dismiss(ctx, 1, 0, ""); err == nil {
 		t.Fatal("Dismiss(dismissedBy=0) returned nil error, want positive-userID guard failure")
 	}
-	if _, err := repo.Dismiss(ctx, 0, admin, ""); !errors.Is(err, ErrNotFound) {
+	if _, _, err := repo.Dismiss(ctx, 0, admin, ""); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("Dismiss(id=0) error = %v, want ErrNotFound", err)
 	}
 
@@ -143,7 +143,7 @@ func runContentReportRepositoryContract(t *testing.T, database *DB) {
 	if got, err := repo.GetByID(ctx, 9_999_999); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetByID(missing) error = %v, want ErrNotFound (got report=%+v)", err, got)
 	}
-	if got, err := repo.Dismiss(ctx, 9_999_999, admin, ""); !errors.Is(err, ErrNotFound) {
+	if _, got, err := repo.Dismiss(ctx, 9_999_999, admin, ""); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("Dismiss(missing) error = %v, want ErrNotFound (got report=%+v)", err, got)
 	}
 
@@ -219,9 +219,12 @@ func runContentReportRepositoryContract(t *testing.T, database *DB) {
 	if err != nil {
 		t.Fatalf("GetByID(before dismiss) returned error: %v", err)
 	}
-	dismissed, err := repo.Dismiss(ctx, bookReport.ID, admin, "handled offline")
+	dismissed, transitioned, err := repo.Dismiss(ctx, bookReport.ID, admin, "handled offline")
 	if err != nil {
 		t.Fatalf("Dismiss(book report) returned error: %v", err)
+	}
+	if !transitioned {
+		t.Fatal("first dismissal reported transitioned=false, want a real transition")
 	}
 	if dismissed.Status != models.ContentReportStatusDismissed || dismissed.DismissedByUserID == nil || *dismissed.DismissedByUserID != admin || dismissed.DismissalNote == nil || *dismissed.DismissalNote != "handled offline" {
 		t.Fatalf("dismissed report = %+v, want dismissed status + admin + note", dismissed)
@@ -239,9 +242,12 @@ func runContentReportRepositoryContract(t *testing.T, database *DB) {
 	// is conditional on status = 'open', so the later call observes the
 	// first admin's actor/note unchanged. ---
 	secondAdmin := createUserContentContractUser(t, database, contentReportContractAdminDisplayName+"-second")
-	raced, err := repo.Dismiss(ctx, bookReport.ID, secondAdmin, "second admin raced")
+	raced, racedChanged, err := repo.Dismiss(ctx, bookReport.ID, secondAdmin, "second admin raced")
 	if err != nil {
 		t.Fatalf("second Dismiss returned error: %v", err)
+	}
+	if racedChanged {
+		t.Fatal("racing second dismissal reported transitioned=true, want the loser to see changed=false")
 	}
 	if raced.DismissedByUserID == nil || *raced.DismissedByUserID != admin {
 		t.Fatalf("second dismiss actor = %v, want the FIRST admin %d (no overwrite)", raced.DismissedByUserID, admin)
@@ -284,8 +290,12 @@ func runContentReportRepositoryContract(t *testing.T, database *DB) {
 	// Re-dismissing updates only the dismissal fields (idempotent close).
 	// Re-dismissing is idempotent: the conditional update observes the row
 	// already dismissed and returns the FIRST admin's actor/note unchanged.
-	if _, err := repo.Dismiss(ctx, bookReport.ID, admin, ""); err != nil {
+	reChanged := false
+	if _, reChanged, err = repo.Dismiss(ctx, bookReport.ID, admin, ""); err != nil {
 		t.Fatalf("Dismiss(already dismissed) returned error: %v", err)
+	}
+	if reChanged {
+		t.Fatal("re-dismissal reported transitioned=true, want false (no second transition)")
 	}
 	stillFirst, err := repo.GetByID(ctx, bookReport.ID)
 	if err != nil {
@@ -383,7 +393,7 @@ func runContentReportRepositoryContract(t *testing.T, database *DB) {
 	}
 
 	// Dismissing a queued report retires it from the open queue and count.
-	if _, err := repo.Dismiss(ctx, queuedBook.ID, admin, "queued dismiss"); err != nil {
+	if _, _, err := repo.Dismiss(ctx, queuedBook.ID, admin, "queued dismiss"); err != nil {
 		t.Fatalf("Dismiss(queued book report) returned error: %v", err)
 	}
 	if got, err := repo.CountByLibrary(ctx, queueLibrary); err != nil || got != baseline+1 {

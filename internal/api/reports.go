@@ -150,11 +150,16 @@ func (h *ReportHandler) Dismiss(c *echo.Context) error {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
 	}
 
-	stored, err := h.svc.DismissReportForPrincipal(c.Request().Context(), principal, reportID, req.Note)
+	stored, transitioned, err := h.svc.DismissReportForPrincipal(c.Request().Context(), principal, reportID, req.Note)
 	if err != nil {
 		return handleError(c, err)
 	}
-	h.recordReportAudit(c, models.AuditEventContentReportDismissed, stored)
+	// A racing admin's losing dismissal returns the winner's row: the
+	// transitioned flag keeps the audit trail honest (one dismissed event
+	// per actual open→dismissed transition).
+	if transitioned {
+		h.recordReportAudit(c, models.AuditEventContentReportDismissed, stored)
+	}
 	return c.JSON(http.StatusOK, ItemResponse[models.ContentReport]{Data: *stored})
 }
 
