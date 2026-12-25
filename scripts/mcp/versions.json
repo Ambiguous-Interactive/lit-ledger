@@ -1,5 +1,5 @@
 {
-  "github-mcp-server": "2.3.0",
+  "github-mcp-server": "2.4.2",
   "uv": "0.14.0",
   "@playwright/mcp": "0.0.88",
   "@z_ai/mcp-server": "0.1.6",
