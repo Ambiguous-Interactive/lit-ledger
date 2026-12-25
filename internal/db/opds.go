@@ -194,10 +194,14 @@ func (r *OPDSRepository) ListCollections(ctx context.Context, access OPDSAccess,
 	query := r.db.Dialect().RewritePlaceholders(opdsAuthorizedLibrary + `, collection_page AS (
 		SELECT c.id, c.name, c.updated_at, LOWER(c.name) AS sort_name, MAX(c.updated_at) OVER () AS feed_updated
 		FROM authorized_library l JOIN collections c ON c.library_id = l.id
-		ORDER BY sort_name, c.name, c.id LIMIT ? OFFSET ?
+	), collection_feed AS (
+		SELECT MAX(feed_updated) AS feed_updated FROM collection_page
+	), collection_page_paged AS (
+		SELECT id, name, updated_at, sort_name, feed_updated FROM collection_page
+		ORDER BY sort_name, name, id LIMIT ? OFFSET ?
 	)
-	SELECT COALESCE(p.id, 0), COALESCE(p.name, ''), p.updated_at, p.feed_updated
-	FROM authorized_library l LEFT JOIN collection_page p ON TRUE
+	SELECT COALESCE(p.id, 0), COALESCE(p.name, ''), p.updated_at, f.feed_updated
+	FROM authorized_library l LEFT JOIN collection_page_paged p ON TRUE CROSS JOIN collection_feed f
 	ORDER BY p.sort_name, p.name, p.id`)
 	//#nosec G701 -- fixed SQL with bound credential, scope, and pagination
 	rows, err := r.db.Reader().QueryContext(ctx, query, access.CredentialID, access.UserID, access.LibraryID, limit, offset)
@@ -235,7 +239,8 @@ type OPDSAcquisitionFilter struct {
 
 // OPDSAcquisitionPage contains the copies, the collection feed's title, and
 // the acquisition feed's updated timestamp. FeedUpdated is the newest
-// publication across the whole filtered catalog, not just the returned page.
+// publication or book edit across the whole filtered catalog — pagination
+// cannot hide it, and an out-of-range page still carries it.
 type OPDSAcquisitionPage struct {
 	CollectionName string
 	Entries        []OPDSEntry
@@ -265,22 +270,30 @@ func (r *OPDSRepository) ListEPUBs(ctx context.Context, access OPDSAccess, filte
 	query := r.db.Dialect().RewritePlaceholders(opdsAuthorizedLibrary + `, selected_collection AS (
 		SELECT c.id, c.name FROM collections c
 		JOIN authorized_library l ON l.id = c.library_id WHERE c.id = ?
-	), asset_page AS (
+	), filtered_assets AS (
 		SELECT b.library_id, b.id AS book_id, b.title, b.description, LOWER(b.title) AS sort_title,
-		       a.id AS asset_id, a.published_at, MAX(a.published_at) OVER () AS feed_updated,
+		       a.id AS asset_id, a.id AS id, a.published_at,
+		       MAX(a.published_at) OVER () AS feed_published, MAX(b.updated_at) OVER () AS feed_edited,
 		       (` + effectiveEPUBCoverPath + ` <> '' OR ` + generatedEPUBCoverReady + `) AS has_cover
 		FROM authorized_library l
 		JOIN books b ON b.library_id = l.id
 		JOIN editions e ON e.book_id = b.id AND e.is_physical = 0 AND e.format = 'epub'
 		JOIN storage_assets a ON ` + publishedEPUBAttachment + bookFilter + `
-		ORDER BY CASE WHEN ? THEN a.published_at END DESC, sort_title, b.title, b.id, a.id LIMIT ? OFFSET ?
+	), feed_scope AS (
+		SELECT MAX(feed_published) AS feed_published, MAX(feed_edited) AS feed_edited FROM filtered_assets
+	), asset_page AS (
+		SELECT library_id, book_id, title, description, sort_title, asset_id, id, published_at,
+		       feed_published, feed_edited, has_cover
+		FROM filtered_assets
+		ORDER BY CASE WHEN ? THEN published_at END DESC, sort_title, title, book_id, id LIMIT ? OFFSET ?
 	)
 	SELECT c.name, COALESCE(p.asset_id, ''), COALESCE(p.book_id, 0), COALESCE(p.title, ''), p.published_at,
-		COALESCE(p.has_cover, FALSE), COALESCE(p.description, ''), p.feed_updated
+		COALESCE(p.has_cover, FALSE), COALESCE(p.description, ''), f.feed_published, f.feed_edited
 	FROM authorized_library l
 	LEFT JOIN selected_collection c ON TRUE
 	LEFT JOIN asset_page p ON p.library_id = l.id
-	ORDER BY CASE WHEN ? THEN p.published_at END DESC, p.sort_title, p.title, p.book_id, p.asset_id`)
+	CROSS JOIN feed_scope f
+	ORDER BY CASE WHEN ? THEN p.published_at END DESC, p.sort_title, p.title, p.book_id, p.id`)
 	args = append(args, filter.RecentlyAdded, limit, offset, filter.RecentlyAdded)
 	//#nosec G701 -- fixed SQL with bound credential, scope, search, sort, and pagination
 	rows, err := r.db.Reader().QueryContext(ctx, query, args...)
@@ -295,10 +308,12 @@ func (r *OPDSRepository) ListEPUBs(ctx context.Context, access OPDSAccess, filte
 	for {
 		var item OPDSEntry
 		var collectionName sql.NullString
+		var feedPublished, feedEdited models.UnixTime
 		if err := rows.Scan(&collectionName, &item.AssetID, &item.BookID, &item.Title, &item.PublishedAt,
-			&item.HasCover, &item.Description, &page.FeedUpdated); err != nil {
+			&item.HasCover, &item.Description, &feedPublished, &feedEdited); err != nil {
 			return OPDSAcquisitionPage{}, fmt.Errorf("scanning OPDS acquisition: %w", err)
 		}
+		page.FeedUpdated = maxUnixTime(feedPublished, feedEdited)
 		if filter.CollectionID != 0 && !collectionName.Valid {
 			return OPDSAcquisitionPage{}, ErrOPDSCollectionNotFound
 		}
@@ -369,4 +384,12 @@ func opdsRowError(operation string, err error) error {
 		return fmt.Errorf("%s: %w", operation, err)
 	}
 	return nil
+}
+
+// maxUnixTime returns the later of two timestamps, treating zero as unset.
+func maxUnixTime(a, b models.UnixTime) models.UnixTime {
+	if b.Time.After(a.Time) {
+		return b
+	}
+	return a
 }

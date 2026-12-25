@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Ambiguous-Interactive/lit-ledger/internal/api"
@@ -343,16 +344,34 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 		t.Fatalf("catalog HEAD with the stored ETag returned %d, want 304", got.Code)
 	}
 	// The ETag pins the exact bytes: a curated edit flips it and the stale
-	// validator gets the changed body, and restoring the text restores the
-	// validator, while covers and the search description carry no
-	// Last-Modified.
+	// validator gets the changed body, restoring the description (and the
+	// book's edit time, which feeds the timestamp) restores the validator
+	// byte-for-byte, while the search description carries no Last-Modified.
+	var originalUpdatedAt models.UnixTime
+	if err := database.Reader().QueryRowContext(t.Context(),
+		database.Dialect().RewritePlaceholders(`SELECT updated_at FROM books WHERE title = ?`), normalizedTitle).
+		Scan(&originalUpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	// A book edit moves the feed's Last-Modified, so date-based revalidation
+	// observes curator edits too, not just new publications.
+	originalModified, parseErr := http.ParseTime(lastModified)
+	if parseErr != nil {
+		t.Fatalf("catalog Last-Modified %q is not an HTTP date: %v", lastModified, parseErr)
+	}
+	bumpedUpdatedAt := models.FromUnixMilli(originalModified.Add(time.Hour).UnixMilli())
 	if _, err := database.Writer().ExecContext(t.Context(),
-		`UPDATE books SET description = ? WHERE title = ?`, "Edited after the first fetch.", normalizedTitle); err != nil {
+		database.Dialect().RewritePlaceholders(`UPDATE books SET description = ?, updated_at = ? WHERE title = ?`),
+		"Edited after the first fetch.", bumpedUpdatedAt, normalizedTitle); err != nil {
 		t.Fatal(err)
 	}
 	changed := doRequestRaw(t, e, http.MethodGet, catalog, "", "", auth)
 	if changed.Code != http.StatusOK || changed.Header().Get("ETag") == catalogETag {
 		t.Fatalf("catalog after a description edit = %d with the old ETag %q", changed.Code, changed.Header().Get("ETag"))
+	}
+	changedModified, err := http.ParseTime(changed.Header().Get("Last-Modified"))
+	if err != nil || !changedModified.After(originalModified) {
+		t.Fatalf("description edit left Last-Modified at %v, want it after %v (headers %v)", changedModified, originalModified, changed.Header())
 	}
 	stale := maps.Clone(auth)
 	stale["If-None-Match"] = catalogETag
@@ -361,7 +380,8 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 		t.Fatalf("revalidation with a stale ETag returned %d, headers %v", got.Code, got.Header())
 	}
 	if _, err := database.Writer().ExecContext(t.Context(),
-		`UPDATE books SET description = ? WHERE title = ?`, normalizedDescription, normalizedTitle); err != nil {
+		database.Dialect().RewritePlaceholders(`UPDATE books SET description = ?, updated_at = ? WHERE title = ?`),
+		normalizedDescription, originalUpdatedAt, normalizedTitle); err != nil {
 		t.Fatal(err)
 	}
 	restored := doRequestRaw(t, e, http.MethodGet, catalog, "", "", auth)
@@ -371,9 +391,9 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 	if got := doRequestRaw(t, e, http.MethodGet, catalog, "", "", stale); got.Code != http.StatusNotModified {
 		t.Fatalf("revalidation with the original ETag after restore returned %d, want 304", got.Code)
 	}
-	coverResponse := doRequestRaw(t, e, http.MethodGet, searchDescription, "", "", auth)
-	if coverResponse.Code != http.StatusOK || coverResponse.Header().Get("Last-Modified") != "" || coverResponse.Header().Get("ETag") == "" {
-		t.Fatalf("search description validators = %d, headers %v, want an ETag and no Last-Modified", coverResponse.Code, coverResponse.Header())
+	searchResponse := doRequestRaw(t, e, http.MethodGet, searchDescription, "", "", auth)
+	if searchResponse.Code != http.StatusOK || searchResponse.Header().Get("Last-Modified") != "" || searchResponse.Header().Get("ETag") == "" {
+		t.Fatalf("search description validators = %d, headers %v, want an ETag and no Last-Modified", searchResponse.Code, searchResponse.Header())
 	}
 
 	const browse = "/opds/browse"

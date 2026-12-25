@@ -105,17 +105,20 @@ book; books without author records list none. Acquisitions
 serve `application/epub+zip` and support byte ranges. Both routes support HEAD.
 Feed titles and acquisition filenames carry a copy ID so devices can
 distinguish editions and separate downloads that share a title.
-The feed's `updated` timestamp is the newest publication time across the
-whole filtered catalog or collection, so a copy that lands on a later page
-still bumps it. Feeds, the OpenSearch description and covers send an `ETag` derived from their exact
+The feed's `updated` timestamp is the newest publication or book edit time
+across the whole filtered catalog or collection, so a copy that lands on a
+later page still bumps it, an out-of-range page still carries it, and a
+curator's title or description edit moves it even without a new
+publication. The navigation feed's timestamp covers the newest collection
+edit the same way. Feeds, the OpenSearch description and covers send an `ETag` derived from their exact
 bytes, the feeds also send a `Last-Modified` header, and all of them honor `If-None-Match`
 and `If-Modified-Since` with a `304 Not Modified` answer; responses are
 `Cache-Control: private, no-cache`, so a client may store them but must
 revalidate before each use. The `Last-Modified` comparison uses whole-second
-HTTP-date precision, so a device that must observe a curator's title or
-description edit immediately should revalidate with the ETag it stored —
-the ETag changes with every byte of the response — while `Last-Modified`
-follows publication and collection-edit times. Downloads stay uncacheable and are sent with
+HTTP-date precision, and the timestamp does not follow author-role or
+collection-membership changes; a device that must observe those immediately
+should revalidate with the ETag it stored —
+the ETag changes with every byte of the response. Downloads stay uncacheable and are sent with
 `Cache-Control: private, no-store`. Credentials are
 sent via HTTP Basic authentication with username `lit-ledger` and the generated
 password. The server checks current library access on each request.

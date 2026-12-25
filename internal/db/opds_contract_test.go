@@ -119,6 +119,13 @@ func TestOPDSRepositoryContract(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// Pin the book's edit time to its publication so the feed
+			// timestamp assertions below are deterministic.
+			pinQuery := database.Dialect().RewritePlaceholders(`UPDATE books SET updated_at = ? WHERE id = ?`)
+			//#nosec G701 -- fixed fixture SQL with a bound edit time and book ID
+			if _, err := database.Writer().ExecContext(ctx, pinQuery, models.FromUnixMilli(fixture.publishedAt), bookID); err != nil {
+				t.Fatal(err)
+			}
 			for _, author := range fixture.authors {
 				seedOPDSContractAuthor(bookID, author.name, author.sortName, author.role)
 			}
@@ -206,14 +213,35 @@ func TestOPDSRepositoryContract(t *testing.T) {
 				t.Errorf("search %q returned %+v, %v, want %q", tc.query, page.Entries, err, tc.wantAsset)
 			}
 		}
-		// The feed timestamp covers the whole filtered catalog, not the page.
+		// The feed timestamp covers the whole filtered catalog, not the page,
+		// and it also moves when a book record is edited (description,
+		// title, cover) without a new publication. The fixtures pin every
+		// book's updated_at below so both terms are deterministic.
 		if page, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{TextQuery: "no such work anywhere"}, 51, 0); err != nil ||
 			len(page.Entries) != 0 || !page.FeedUpdated.Time.IsZero() {
 			t.Errorf("empty filtered page returned %+v feed time %v: %v", page.Entries, page.FeedUpdated.Time, err)
 		}
+		const editedBookUpdatedAt = int64(1700200000000)
+		// The lowercase-titled book is "edited" long after every fixture
+		// publication, so the feed timestamp must follow the edit.
+		editQuery := database.Dialect().RewritePlaceholders(`UPDATE books SET updated_at = ? WHERE title = ?`)
+		//#nosec G701 -- fixed fixture SQL with a bound edit time and title
+		if _, err := database.Writer().ExecContext(ctx, editQuery, models.FromUnixMilli(editedBookUpdatedAt), lowercaseTitle); err != nil {
+			t.Fatal(err)
+		}
 		if page, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{CollectionID: collectionID}, 51, 0); err != nil ||
 			page.FeedUpdated.Time.UnixMilli() != 1700000000000 {
 			t.Errorf("collection feed updated = %v, want the collection's newest publication: %v", page.FeedUpdated.Time, err)
+		}
+		if page, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{}, 2, 0); err != nil ||
+			page.FeedUpdated.Time.UnixMilli() != editedBookUpdatedAt {
+			t.Errorf("catalog feed updated = %v, want the edited book's update time %d: %v", page.FeedUpdated.Time, editedBookUpdatedAt, err)
+		}
+		// An out-of-range page still carries the catalog-wide timestamp.
+		if page, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{}, 2, 500); err != nil ||
+			len(page.Entries) != 0 || page.FeedUpdated.Time.UnixMilli() != editedBookUpdatedAt {
+			t.Errorf("out-of-range page returned %d entries and feed time %v, want the catalog timestamp %d: %v",
+				len(page.Entries), page.FeedUpdated.Time, editedBookUpdatedAt, err)
 		}
 		// One book backing more entries than one query batch (500
 		// placeholders) must read its authors once: the copies straddle
@@ -224,6 +252,13 @@ func TestOPDSRepositoryContract(t *testing.T) {
 			t.Fatal(err)
 		}
 		seedOPDSContractAuthor(batchBookID, "Batch Author", "Batch Author", "author")
+		// Keep the batch book's edit time below the edited book's so the
+		// catalog-wide assertions below stay deterministic.
+		batchEditQuery := database.Dialect().RewritePlaceholders(`UPDATE books SET updated_at = ? WHERE id = ?`)
+		//#nosec G701 -- fixed fixture SQL with a bound edit time and book ID
+		if _, err := database.Writer().ExecContext(ctx, batchEditQuery, models.FromUnixMilli(1700100000000), batchBookID); err != nil {
+			t.Fatal(err)
+		}
 		batchEditionRepo := NewEditionsRepository(database)
 		for i := range maxBatchQueryParams + 20 {
 			editionID, err := batchEditionRepo.Create(ctx, &models.Edition{BookID: batchBookID, Format: "epub", SourceID: fmt.Sprintf("batch-%04d", i)})
@@ -258,18 +293,16 @@ func TestOPDSRepositoryContract(t *testing.T) {
 			t.Fatalf("batch-straddle page returned %d entries, want %d", len(batchPage.Entries), maxBatchQueryParams+20)
 		}
 		// The newest batch copy is on a later page of the unfiltered catalog,
-		// yet both the filtered page and a two-copy page carry its timestamp.
+		// yet the filtered page, a two-copy page, and an out-of-range page
+		// each carry their own catalog-wide timestamp, never a page-local
+		// one.
 		newestBatch := int64(1700100000000 + maxBatchQueryParams + 19)
-		for name, probed := range map[string]OPDSAcquisitionPage{
-			"filtered": batchPage,
-		} {
-			if probed.FeedUpdated.Time.UnixMilli() != newestBatch {
-				t.Errorf("%s feed updated = %v, want %d", name, probed.FeedUpdated.Time, newestBatch)
-			}
+		if batchPage.FeedUpdated.Time.UnixMilli() != newestBatch {
+			t.Errorf("filtered feed updated = %v, want the batch's newest publication %d", batchPage.FeedUpdated.Time, newestBatch)
 		}
 		if tinyPage, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{}, 2, 0); err != nil ||
-			tinyPage.FeedUpdated.Time.UnixMilli() != newestBatch {
-			t.Errorf("two-copy page feed updated = %v, want %d: %v", tinyPage.FeedUpdated.Time, newestBatch, err)
+			tinyPage.FeedUpdated.Time.UnixMilli() != editedBookUpdatedAt {
+			t.Errorf("two-copy page feed updated = %v, want the catalog-wide timestamp %d: %v", tinyPage.FeedUpdated.Time, editedBookUpdatedAt, err)
 		}
 		allCollections, err := credentials.ListCollections(ctx, access, 51, 0)
 		if err != nil {
@@ -287,6 +320,11 @@ func TestOPDSRepositoryContract(t *testing.T) {
 		if firstCollectionPage, err := credentials.ListCollections(ctx, access, 1, 0); err != nil ||
 			!firstCollectionPage.FeedUpdated.Time.Equal(newestCollection.Time) {
 			t.Errorf("one-collection navigation page feed updated = %v, want %v: %v", firstCollectionPage.FeedUpdated.Time, newestCollection.Time, err)
+		}
+		if emptyNavigationPage, err := credentials.ListCollections(ctx, access, 1, 500); err != nil ||
+			len(emptyNavigationPage.Collections) != 0 || !emptyNavigationPage.FeedUpdated.Time.Equal(newestCollection.Time) {
+			t.Errorf("out-of-range navigation page returned %d collections and feed updated %v, want the newest collection edit %v: %v",
+				len(emptyNavigationPage.Collections), emptyNavigationPage.FeedUpdated.Time, newestCollection.Time, err)
 		}
 		for _, entry := range batchPage.Entries {
 			if !slices.Equal(entry.Authors, []string{"Batch Author"}) {
