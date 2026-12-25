@@ -285,6 +285,13 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 	}
 	expectEntries(feed.Body.Bytes(), copies)
 
+	// A query that matches nothing leaves the feed at the documented epoch
+	// placeholder, distinct from a real catalog timestamp.
+	empty := doRequestRaw(t, e, http.MethodGet, catalog+"?q=%25_", "", "", basic)
+	if empty.Code != http.StatusOK || !strings.Contains(empty.Body.String(), "<updated>1970-01-01T00:00:00Z</updated>") {
+		t.Fatalf("empty filtered catalog returned %d, want the epoch feed timestamp: %s", empty.Code, empty.Body)
+	}
+
 	// Search matches author-role names in any spelling, so a device search
 	// for an author finds the same copies the catalog lists them under.
 	for _, tc := range []struct {
@@ -304,11 +311,14 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 	lastModified := feed.Header().Get("Last-Modified")
 	auth := map[string]string{"Authorization": basic["Authorization"]}
 	for name, headers := range map[string]map[string]string{
-		"matching etag":         {"If-None-Match": catalogETag},
-		"weak etag":             {"If-None-Match": "W/" + catalogETag},
-		"etag list":             {"If-None-Match": `"beef", ` + catalogETag},
-		"etag star":             {"If-None-Match": "*"},
-		"current last-modified": {"If-Modified-Since": lastModified},
+		"matching etag": {"If-None-Match": catalogETag},
+		"weak etag":     {"If-None-Match": "W/" + catalogETag},
+		"etag list":     {"If-None-Match": `"beef", ` + catalogETag},
+		"etag star":     {"If-None-Match": "*"},
+		// A raw DQUOTE terminates an opaque tag (no escape mechanism), so
+		// this list is a backslash-tag plus the current ETag.
+		"backslash-terminated tag": {"If-None-Match": "\"a\\\"," + catalogETag},
+		"current last-modified":    {"If-Modified-Since": lastModified},
 	} {
 		t.Run("revalidates with "+name, func(t *testing.T) {
 			conditional := maps.Clone(auth)

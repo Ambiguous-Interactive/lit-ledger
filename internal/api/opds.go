@@ -527,18 +527,15 @@ func opdsIfNoneMatchSatisfied(ifNoneMatch, etag string) bool {
 }
 
 // opdsSplitETagList splits an If-None-Match header on the commas that sit
-// outside quoted entity tags.
+// outside quoted entity tags. Opaque tags have no escape mechanism (RFC 9110
+// etag-content allows a raw DQUOTE), so every DQUOTE terminates the tag —
+// matching the stdlib's ServeContent entity-tag scanner.
 func opdsSplitETagList(header string) iter.Seq[string] {
 	return func(yield func(string) bool) {
 		start := 0
 		quoted := false
-		escaped := false
 		for i, r := range header {
 			switch {
-			case escaped:
-				escaped = false
-			case r == '\\':
-				escaped = true
 			case r == '"':
 				quoted = !quoted
 			case r == ',' && !quoted:
