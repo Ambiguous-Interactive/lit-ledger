@@ -137,7 +137,10 @@ func (r *CalibreRepository) refreshMappedFields(ctx context.Context, tx *sql.Tx,
 	}
 	for _, field := range calibreFieldNames {
 		sourceValue, catalogValue := source.fieldValue(field), catalog.value(field)
-		base, hasBaseline := baselineValue(baseline, field)
+		base, hasBaseline, baselineErr := baselineValue(baseline, field)
+		if baselineErr != nil {
+			return result, fmt.Errorf("reading Calibre field baseline for mapping %d: %w", mappingID, baselineErr)
+		}
 		if sourceValue == catalogValue {
 			// Both sides agree: anchor the baseline, write nothing.
 			next[field] = sourceBaselineValue(source, field)
@@ -199,37 +202,39 @@ func sourceBaselineValue(source CalibreSourceFields, field string) json.RawMessa
 }
 
 // baselineValue reads one field's stored source value; a missing key has no
-// baseline, which is the legacy mapping's shape.
-func baselineValue(baseline map[string]json.RawMessage, field string) (string, bool) {
+// baseline, which is the legacy mapping's shape. A malformed value is an
+// error, not an empty baseline: writing fields against a baseline the server
+// cannot read would overwrite the catalog on guesswork.
+func baselineValue(baseline map[string]json.RawMessage, field string) (string, bool, error) {
 	raw, ok := baseline[field]
 	if !ok {
-		return "", false
+		return "", false, nil
 	}
 	switch field {
 	case models.CalibreFieldAuthors:
 		var names []string
 		if err := json.Unmarshal(raw, &names); err != nil {
-			return "", true
+			return "", true, fmt.Errorf("decoding Calibre baseline authors: %w", err)
 		}
 		// Author links carry no per-book order: the catalog derives the
 		// display order from author sort names, so ownership compares the set.
 		slices.Sort(names)
-		return strings.Join(names, "\x00"), true
+		return strings.Join(names, "\x00"), true, nil
 	case models.CalibreFieldRating, models.CalibreFieldSeriesPosition:
 		var value *float64
 		if err := json.Unmarshal(raw, &value); err != nil {
-			return "", true
+			return "", true, fmt.Errorf("decoding Calibre baseline %s: %w", field, err)
 		}
 		if value == nil {
-			return "", true
+			return "", true, nil
 		}
-		return strconv.FormatFloat(*value, 'f', -1, 64), true
+		return strconv.FormatFloat(*value, 'f', -1, 64), true, nil
 	default:
 		var value string
 		if err := json.Unmarshal(raw, &value); err != nil {
-			return "", true
+			return "", true, fmt.Errorf("decoding Calibre baseline %s: %w", field, err)
 		}
-		return value, true
+		return value, true, nil
 	}
 }
 
