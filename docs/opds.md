@@ -119,9 +119,13 @@ carry a `Last-Modified` and therefore honor `If-Modified-Since`. Responses are
 `Cache-Control: private, no-cache`, so a client may store them but must
 revalidate before each use. The `Last-Modified` comparison uses whole-second
 HTTP-date precision, and the timestamp does not follow author-role or
-collection-membership changes; a device that must observe those immediately
-should revalidate with the ETag it stored —
-the ETag changes with every byte of the response. The server indexes each
+collection-membership changes, nor membership changes inside search results
+— a title, author, or description edit can move a copy into or out of the
+matches without moving the feed's timestamp. A device that must observe
+those immediately should revalidate with the ETag it stored —
+the ETag changes with every byte of the response, so a copy whose presence
+in the results changed never revalidates as unchanged when the client sends
+`If-None-Match`. The server indexes each
 served cover's digest where the bytes are first produced, so a cover
 revalidation that matches is answered from that one indexed row without
 opening the stored EPUB again — on object-storage deployments, the repeat

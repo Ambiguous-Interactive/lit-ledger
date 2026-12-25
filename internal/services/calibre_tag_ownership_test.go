@@ -172,9 +172,11 @@ func TestCalibreSyncService_TagOwnershipSecondSync(t *testing.T) {
 		t.Fatalf("tags after third sync = %v, want the curated {space opera} kept", names)
 	}
 
-	// Both sides edit: Calibre re-adds "classic" while Lit Ledger still
-	// misses it, and the sync records the per-field tags conflict.
-	calibreLinkTag(t, dir, "classic", 53, 10)
+	// Both sides edit: Calibre re-links its existing "classic" tag (tag
+	// id 51 — Calibre reuses the tag row, only the link was deleted)
+	// while Lit Ledger still misses it, and the sync records the
+	// per-field tags conflict.
+	calibreLinkTag(t, dir, "classic", 51, 10)
 	log4, err := svc.Sync(ctx, lib.ID)
 	if err != nil {
 		t.Fatalf("fourth sync: %v", err)
@@ -185,6 +187,10 @@ func TestCalibreSyncService_TagOwnershipSecondSync(t *testing.T) {
 			found = true
 			if conflict.BookID != mapping.BookID {
 				t.Fatalf("tags conflict book = %d, want %d", conflict.BookID, mapping.BookID)
+			}
+			if conflict.SourceValue != "classic\x00fiction\x00space opera" || conflict.CatalogValue != "space opera" {
+				t.Fatalf("tags conflict values = %q / %q, want the sorted source set next to the curated set",
+					conflict.SourceValue, conflict.CatalogValue)
 			}
 		}
 	}

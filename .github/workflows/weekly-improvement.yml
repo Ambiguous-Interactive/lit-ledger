@@ -52,13 +52,15 @@ jobs:
           PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/weekly-tests.json
           WEEKLY_BROWSER_REVIEW: "1"
         run: |
-          mapfile -t specs < <(scripts/weekly-review/browser-specs.sh)
+          specs_raw=$(scripts/weekly-review/browser-specs.sh)
+          mapfile -t specs <<<"$specs_raw"
           npm run test:e2e --workspace web -- "${specs[@]}" --retries=0 --reporter=list,json
       - name: Verify all selected tests ran
         id: coverage
         if: ${{ !cancelled() }}
         run: |
-          mapfile -t specs < <(scripts/weekly-review/browser-specs.sh)
+          specs_raw=$(scripts/weekly-review/browser-specs.sh)
+          mapfile -t specs <<<"$specs_raw"
           python3 scripts/weekly-review/browser_coverage.py "$RUNNER_TEMP/weekly-tests.json" "${specs[@]}"
           echo "finished=true" >> "$GITHUB_OUTPUT"
       - name: Preserve browser evidence

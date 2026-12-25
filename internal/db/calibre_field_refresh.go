@@ -53,7 +53,11 @@ type calibreFieldsBaseline struct {
 	Publisher      string   `json:"publisher"`
 	Series         string   `json:"series"`
 	SeriesPosition *float64 `json:"seriesPosition"`
-	Tags           []string `json:"tags"`
+	// Tags is pre-rendered JSON so a nil (unread) source set serializes as
+	// an ABSENT key — per-key presence then reads it as never observed —
+	// while an observed empty set still stores `[]`. A []string with
+	// omitempty would collapse both states into one.
+	Tags json.RawMessage `json:"tags,omitempty"`
 }
 
 // CalibreFieldRefresh describes the outcome of comparing the owned fields.
@@ -99,8 +103,16 @@ func baselineOf(source CalibreSourceFields) calibreFieldsBaseline {
 	baseline.Publisher = source.Publisher
 	baseline.Series = source.Series
 	baseline.SeriesPosition = source.SeriesPosition
-	baseline.Tags = make([]string, 0, len(source.Tags))
-	baseline.Tags = append(baseline.Tags, source.Tags...)
+	if source.Tags != nil {
+		// An observed set — including an empty one — stores its JSON; a
+		// nil set (a failed tags read) leaves the key absent so the next
+		// sync treats tags as never observed instead of observed-empty.
+		encoded, err := json.Marshal(source.Tags)
+		if err != nil {
+			encoded = nil
+		}
+		baseline.Tags = encoded
+	}
 	return baseline
 }
 

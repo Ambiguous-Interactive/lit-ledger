@@ -367,6 +367,26 @@ func TestCalibreMappedFieldOwnershipContract(t *testing.T) {
 			}
 		})
 
+		t.Run("reports an observed-empty set against a tags-less baseline instead of clearing", func(t *testing.T) {
+			// A document without a tags key (a recovery path that seeded
+			// the baseline while the tag read had failed, or any legacy
+			// mapping) has no tags baseline: an observed empty source set
+			// then REPORTS the difference like any legacy field instead
+			// of silently clearing the links.
+			baseline := `{"language":"en"}`
+			book, mapping := newMappedBook(t, "Tags-less baseline", &baseline, nil)
+			linkTags(t, book.ID, "Imported")
+			fields := observed()
+			fields.Tags = []string{}
+			_, conflicts, _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, source.LibraryPath, book.Title, mapping.SourceBookUUID, "", nil, fields)
+			if err != nil || len(conflicts) != 1 || conflicts[0].Field != models.CalibreFieldTags {
+				t.Fatalf("empty set vs tags-less baseline = conflicts %+v, err %v, want one tags conflict", conflicts, err)
+			}
+			if names := tagsOf(t, book.ID); len(names) != 1 || names[0] != "Imported" {
+				t.Fatalf("tags = %v, want the conflicted links kept", names)
+			}
+		})
+
 		t.Run("skips tag ownership when the source tags were not observed", func(t *testing.T) {
 			baseline := `{"tags":["Imported"]}`
 			book, mapping := newMappedBook(t, "Unobserved tags", &baseline, nil)

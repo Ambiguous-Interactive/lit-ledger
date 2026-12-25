@@ -81,6 +81,16 @@ if [[ ${empty_failed:-absent} == present ]]; then
   report "empty selection fails" pass
 fi
 
+# The workflow's capture shape: a status-checked command substitution
+# propagates the failure under set -e, unlike a process substitution.
+if bash -c 'set -euo pipefail
+  specs_raw=$(WEEKLY_BROWSER_SPECS="" '"$RUNNER"')
+  mapfile -t specs <<<"$specs_raw"' 2>/dev/null; then
+  report "the substitution capture propagates the empty-selection failure" fail
+else
+  report "the substitution capture propagates the empty-selection failure" pass
+fi
+
 echo
 echo "passed: $PASS failed: $FAIL"
 [[ $FAIL -eq 0 ]]
