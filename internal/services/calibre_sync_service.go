@@ -738,7 +738,7 @@ func (s *CalibreSyncService) doSync(ctx context.Context, run *calibreSyncRun) (*
 			if mappedObservation, mappedErr := s.observeCalibreImport(ctx, cb, reader, formats); mappedErr != nil {
 				s.logger.Warn("calibre sync: field ownership skipped without a readable source", "calibreBookID", cb.ID, "error", mappedErr)
 			} else {
-				mappedFields = calibreSourceFields(cb, mappedObservation)
+				mappedFields = s.calibreSourceFields(cb, mappedObservation)
 			}
 		}
 		canonicalHash, additional := calibreFileMatchHashes(formatHashes)
@@ -909,7 +909,7 @@ type calibreMappedRefresh struct {
 
 // calibreSourceFields reads the ownership-comparable source fields off an
 // observed Calibre book and its sidecar enrichment.
-func calibreSourceFields(cb *calibre.CalibreBook, observation calibreImportObservation) db.CalibreSourceFields {
+func (s *CalibreSyncService) calibreSourceFields(cb *calibre.CalibreBook, observation calibreImportObservation) db.CalibreSourceFields {
 	fields := db.CalibreSourceFields{
 		Observed:    true,
 		Description: cb.Description,
@@ -919,6 +919,15 @@ func calibreSourceFields(cb *calibre.CalibreBook, observation calibreImportObser
 	}
 	for _, author := range observation.authors {
 		fields.Authors = append(fields.Authors, db.CalibreSourceAuthor{Name: author.Name, Sort: author.Sort})
+	}
+	if observation.tagErr != nil {
+		// A failed tags read is not an empty source set: leave Tags nil so
+		// this sync skips tag ownership instead of treating every tag as
+		// removed. Imports fail hard on the same error; a refresh must not
+		// delete links on a transient sidecar failure.
+		s.logger.Warn("calibre sync: tag ownership skipped without a readable source", "calibreBookID", cb.ID, "error", observation.tagErr)
+	} else {
+		fields.Tags = normalizeCalibreTagNames(observation.tags)
 	}
 	if cb.Rating != nil {
 		rating := *cb.Rating
@@ -1591,7 +1600,7 @@ func (s *CalibreSyncService) importBook(
 	// Seeding the field baseline at import gives every imported book field
 	// ownership from day one: the first re-sync refreshes or conflicts against
 	// real observed values instead of adopting blindly.
-	if baseline, err := db.MarshalCalibreFieldsBaseline(calibreSourceFields(cb, observation)); err == nil {
+	if baseline, err := db.MarshalCalibreFieldsBaseline(s.calibreSourceFields(cb, observation)); err == nil {
 		mapping.SourceFieldsBaseline = &baseline
 	} else {
 		s.logger.Warn("calibre sync: field baseline not seeded", "calibreBookID", cb.ID, "error", err)
@@ -1744,6 +1753,27 @@ func (s *CalibreSyncService) importBook(
 	}
 
 	return mapping, true, nil
+}
+
+// normalizeCalibreTagNames applies the import path's tag rules — trim each
+// name, drop empty results, collapse duplicates (case-sensitive) — to the
+// observed source set, so the field-ownership baseline, the refreshed links,
+// and the catalog compare all see the same tag identities.
+func normalizeCalibreTagNames(names []string) []string {
+	normalized := make([]string, 0, len(names))
+	seen := make(map[string]struct{}, len(names))
+	for _, raw := range names {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			continue
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		normalized = append(normalized, name)
+	}
+	return normalized
 }
 
 // findOrCreateTags resolves tag names into lit-ledger tag ids, creating

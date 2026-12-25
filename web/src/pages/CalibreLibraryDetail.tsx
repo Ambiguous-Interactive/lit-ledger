@@ -288,6 +288,7 @@ const calibreFieldLabels: Record<string, string> = {
   publisher: "Publisher",
   series: "Series",
   seriesPosition: "Series position",
+  tags: "Tags",
 };
 
 function FieldConflicts({

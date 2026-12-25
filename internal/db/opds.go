@@ -232,7 +232,8 @@ func (r *OPDSRepository) ListCollections(ctx context.Context, access OPDSAccess,
 // OPDSAcquisitionFilter selects the published copies to display and their ordering.
 type OPDSAcquisitionFilter struct {
 	CollectionID int64
-	// TextQuery matches literal text within book titles and author-role names.
+	// TextQuery matches literal text within book titles, curated
+	// descriptions, and author-role names.
 	TextQuery     string
 	RecentlyAdded bool
 }
@@ -261,11 +262,11 @@ func (r *OPDSRepository) ListEPUBs(ctx context.Context, access OPDSAccess, filte
 	}
 	if filter.TextQuery != "" {
 		pattern := "%" + opdsTextPatternEscaper.Replace(filter.TextQuery) + "%"
-		bookFilter += ` AND (LOWER(b.title) LIKE LOWER(?) ESCAPE '!' OR EXISTS (
+		bookFilter += ` AND (LOWER(b.title) LIKE LOWER(?) ESCAPE '!' OR LOWER(b.description) LIKE LOWER(?) ESCAPE '!' OR EXISTS (
 			SELECT 1 FROM book_authors ba JOIN authors a ON a.id = ba.author_id
 			WHERE ba.book_id = b.id AND ba.role = 'author'
 				AND (LOWER(a.name) LIKE LOWER(?) ESCAPE '!' OR LOWER(COALESCE(a.sort_name, a.name)) LIKE LOWER(?) ESCAPE '!')))`
-		args = append(args, pattern, pattern, pattern)
+		args = append(args, pattern, pattern, pattern, pattern)
 	}
 	query := r.db.Dialect().RewritePlaceholders(opdsAuthorizedLibrary + `, selected_collection AS (
 		SELECT c.id, c.name FROM collections c

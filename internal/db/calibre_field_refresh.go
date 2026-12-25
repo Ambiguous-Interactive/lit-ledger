@@ -27,6 +27,11 @@ type CalibreSourceFields struct {
 	Series         string
 	SeriesSort     string
 	SeriesPosition *float64
+	// Tags is the observed source tag-name set. A nil Tags marks the tags
+	// read as failed for this sync: the field then skips ownership instead
+	// of treating every tag as removed. An empty non-nil slice is an
+	// observed empty set and clears the links like any other source value.
+	Tags []string
 }
 
 // CalibreSourceAuthor names one source author with its sort spelling.
@@ -48,6 +53,7 @@ type calibreFieldsBaseline struct {
 	Publisher      string   `json:"publisher"`
 	Series         string   `json:"series"`
 	SeriesPosition *float64 `json:"seriesPosition"`
+	Tags           []string `json:"tags"`
 }
 
 // CalibreFieldRefresh describes the outcome of comparing the owned fields.
@@ -58,11 +64,13 @@ type CalibreFieldRefresh struct {
 
 // calibreFieldNames orders the owned fields deterministically so conflicts
 // and baseline diffs stay stable. Series position trails series so a series
-// change can never pre-empt the position's own ownership decision.
+// change can never pre-empt the position's own ownership decision, and tags
+// trail every scalar field because their link refresh runs after the row
+// writes they share the transaction with.
 var calibreFieldNames = []string{
 	models.CalibreFieldAuthors, models.CalibreFieldRating, models.CalibreFieldDescription,
 	models.CalibreFieldLanguage, models.CalibreFieldPublisher, models.CalibreFieldSeries,
-	models.CalibreFieldSeriesPosition,
+	models.CalibreFieldSeriesPosition, models.CalibreFieldTags,
 }
 
 // MarshalCalibreFieldsBaseline renders observed source fields as the mapping
@@ -91,6 +99,8 @@ func baselineOf(source CalibreSourceFields) calibreFieldsBaseline {
 	baseline.Publisher = source.Publisher
 	baseline.Series = source.Series
 	baseline.SeriesPosition = source.SeriesPosition
+	baseline.Tags = make([]string, 0, len(source.Tags))
+	baseline.Tags = append(baseline.Tags, source.Tags...)
 	return baseline
 }
 
@@ -98,9 +108,10 @@ func baselineOf(source CalibreSourceFields) calibreFieldsBaseline {
 // field mirrors refreshMappedTitle: a field the curator never touched follows
 // the source, a field only the curator touched keeps the curated value, a
 // field both sides changed records a conflict, and a legacy mapping without a
-// baseline adopts equal values and reports unequal ones. Tags are deliberately
-// out of scope: their link model needs its own diff contract and they have no
-// per-book display surface yet.
+// baseline adopts equal values and reports unequal ones. Tags join the same
+// contract through the authors' link-model diff: the compared value is the
+// sorted set of tag names, and a nil source set (a failed tags read) skips
+// the field for that sync instead of treating every tag as removed.
 func (r *CalibreRepository) refreshMappedFields(ctx context.Context, tx *sql.Tx, mappingID, bookID, calibreID int64, source CalibreSourceFields, uuidMatches bool) (CalibreFieldRefresh, error) {
 	var result CalibreFieldRefresh
 	if !source.Observed {
@@ -136,6 +147,12 @@ func (r *CalibreRepository) refreshMappedFields(ctx context.Context, tx *sql.Tx,
 		next[key] = value
 	}
 	for _, field := range calibreFieldNames {
+		if field == models.CalibreFieldTags && source.Tags == nil {
+			// A failed source tags read is not an empty source set: skip
+			// ownership for this sync instead of treating every tag as
+			// removed. The stored baseline survives untouched.
+			continue
+		}
 		sourceValue, catalogValue := source.fieldValue(field), catalog.value(field)
 		base, hasBaseline, baselineErr := baselineValue(baseline, field)
 		if baselineErr != nil {
@@ -189,6 +206,9 @@ func sourceBaselineValue(source CalibreSourceFields, field string) json.RawMessa
 		}
 		encoded, _ := json.Marshal(names)
 		return encoded
+	case models.CalibreFieldTags:
+		encoded, _ := json.Marshal(source.Tags)
+		return encoded
 	case models.CalibreFieldRating:
 		encoded, _ := json.Marshal(source.Rating)
 		return encoded
@@ -220,6 +240,14 @@ func baselineValue(baseline map[string]json.RawMessage, field string) (string, b
 		// display order from author sort names, so ownership compares the set.
 		slices.Sort(names)
 		return strings.Join(names, "\x00"), true, nil
+	case models.CalibreFieldTags:
+		var names []string
+		if err := json.Unmarshal(raw, &names); err != nil {
+			return "", true, fmt.Errorf("decoding Calibre baseline tags: %w", err)
+		}
+		// Tag links carry no per-book order, so ownership compares the set.
+		slices.Sort(names)
+		return strings.Join(names, "\x00"), true, nil
 	case models.CalibreFieldRating, models.CalibreFieldSeriesPosition:
 		var value *float64
 		if err := json.Unmarshal(raw, &value); err != nil {
@@ -249,6 +277,9 @@ func (s CalibreSourceFields) fieldValue(field string) string {
 		}
 		slices.Sort(names)
 		return strings.Join(names, "\x00")
+	case models.CalibreFieldTags:
+		names := sortedTagNames(s.Tags)
+		return strings.Join(names, "\x00")
 	case models.CalibreFieldRating:
 		if s.Rating == nil {
 			return ""
@@ -271,6 +302,16 @@ func (s CalibreSourceFields) fieldValue(field string) string {
 	return ""
 }
 
+// sortedTagNames renders a tag-name set in the deterministic compare order.
+// Tag links carry no per-book order, so ownership compares the set; callers
+// normalize (trim, dedupe) before storing, the way the import's tag links do.
+func sortedTagNames(names []string) []string {
+	sorted := make([]string, len(names))
+	copy(sorted, names)
+	slices.Sort(sorted)
+	return sorted
+}
+
 // calibreCatalogFields holds the catalog-side values of the owned fields.
 type calibreCatalogFields struct {
 	description    string
@@ -280,12 +321,15 @@ type calibreCatalogFields struct {
 	series         string
 	seriesPosition string
 	authors        []string
+	tags           []string
 }
 
 func (c calibreCatalogFields) value(field string) string {
 	switch field {
 	case models.CalibreFieldAuthors:
 		return strings.Join(c.authors, "\x00")
+	case models.CalibreFieldTags:
+		return strings.Join(c.tags, "\x00")
 	case models.CalibreFieldRating:
 		return c.rating
 	case models.CalibreFieldSeriesPosition:
@@ -331,7 +375,36 @@ func (r *CalibreRepository) readMappedCatalogFields(ctx context.Context, tx *sql
 		return catalog, err
 	}
 	catalog.authors = authors
+	tags, err := r.readMappedCatalogTags(ctx, tx, bookID)
+	if err != nil {
+		return catalog, err
+	}
+	catalog.tags = tags
 	return catalog, nil
+}
+
+func (r *CalibreRepository) readMappedCatalogTags(ctx context.Context, tx *sql.Tx, bookID int64) ([]string, error) {
+	query := r.rewrite(`SELECT t.name FROM book_tags bt JOIN tags t ON t.id = bt.tag_id
+		WHERE bt.book_id = ?`)
+	//#nosec G701 -- book ID is passed as a bound parameter
+	rows, err := tx.QueryContext(ctx, query, bookID)
+	if err != nil {
+		return nil, fmt.Errorf("reading catalog tags for book %d: %w", bookID, err)
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, fmt.Errorf("scanning catalog tags for book %d: %w", bookID, err)
+		}
+		names = append(names, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading catalog tags for book %d: %w", bookID, err)
+	}
+	// Tag links carry no per-book order: ownership compares the set.
+	return sortedTagNames(names), nil
 }
 
 func (r *CalibreRepository) readMappedCatalogAuthors(ctx context.Context, tx *sql.Tx, bookID int64) ([]string, error) {
@@ -402,8 +475,65 @@ func (r *CalibreRepository) applyMappedField(ctx context.Context, tx *sql.Tx, bo
 		return r.updateMappedBookColumn(ctx, tx, bookID, "series_position", position)
 	case models.CalibreFieldAuthors:
 		return r.replaceMappedBookAuthors(ctx, tx, bookID, source.Authors)
+	case models.CalibreFieldTags:
+		return r.replaceMappedBookTags(ctx, tx, bookID, source.Tags)
 	}
 	return fmt.Errorf("unknown Calibre field %q", field)
+}
+
+// replaceMappedBookTags swaps the book's tag links for the source set. The
+// set arrives normalized by the service layer (trimmed, deduplicated), and
+// this write re-checks the same rules so a defensive call cannot create
+// blank or duplicate rows.
+func (r *CalibreRepository) replaceMappedBookTags(ctx context.Context, tx *sql.Tx, bookID int64, tags []string) error {
+	query := r.rewrite(`DELETE FROM book_tags WHERE book_id = ?`)
+	//#nosec G701 -- book ID is passed as a bound parameter
+	if _, err := tx.ExecContext(ctx, query, bookID); err != nil {
+		return fmt.Errorf("clearing tag links for book %d: %w", bookID, err)
+	}
+	seen := make(map[string]struct{}, len(tags))
+	for _, raw := range tags {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			continue
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		tagID, err := r.findOrCreateCalibreTag(ctx, tx, name)
+		if err != nil {
+			return err
+		}
+		query := r.rewrite(`INSERT INTO book_tags (book_id, tag_id) VALUES (?, ?)`)
+		//#nosec G701 -- link values are bound parameters
+		if _, err := tx.ExecContext(ctx, query, bookID, tagID); err != nil {
+			return fmt.Errorf("linking tag %d to book %d: %w", tagID, bookID, err)
+		}
+	}
+	return nil
+}
+
+// findOrCreateCalibreTag resolves a tag row by exact name, creating one when
+// no row exists yet — the same rule the import path applies through the tag
+// repository, kept inside the refresh transaction.
+func (r *CalibreRepository) findOrCreateCalibreTag(ctx context.Context, tx *sql.Tx, name string) (int64, error) {
+	var tagID int64
+	query := r.rewrite(`SELECT id FROM tags WHERE name = ? ORDER BY id LIMIT 1`)
+	//#nosec G701 -- tag name is passed as a bound parameter
+	err := tx.QueryRowContext(ctx, query, name).Scan(&tagID)
+	if err == nil {
+		return tagID, nil
+	}
+	if err != sql.ErrNoRows {
+		return 0, fmt.Errorf("reading tag %q: %w", name, err)
+	}
+	insert := r.rewrite(`INSERT INTO tags (name) VALUES (?)`)
+	//#nosec G701 -- tag name is a bound parameter
+	if err := tx.QueryRowContext(ctx, insert+" RETURNING id", name).Scan(&tagID); err != nil {
+		return 0, fmt.Errorf("creating tag %q: %w", name, err)
+	}
+	return tagID, nil
 }
 
 func (r *CalibreRepository) updateMappedBookColumn(ctx context.Context, tx *sql.Tx, bookID int64, column string, value any) error {

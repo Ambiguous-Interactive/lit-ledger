@@ -339,6 +339,8 @@ test-scripts-shell:
 	bash scripts/install-shellcheck.test.sh
 	bash scripts/prepare-release.test.sh
 	bash scripts/run-test-repeat.test.sh
+	bash scripts/record-export-provenance.test.sh
+	bash scripts/weekly-review/browser-specs.test.sh
 
 test-line-endings-contracts: ## Verify tracked text files have LF endings in the git index
 	bash scripts/line-endings-contracts.test.sh

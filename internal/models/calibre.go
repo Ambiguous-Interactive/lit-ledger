@@ -53,6 +53,7 @@ const (
 	CalibreFieldSeries         = "series"
 	CalibreFieldSeriesPosition = "seriesPosition"
 	CalibreFieldDescription    = "description"
+	CalibreFieldTags           = "tags"
 )
 
 // CalibreFieldConflict records one metadata field where the Calibre source

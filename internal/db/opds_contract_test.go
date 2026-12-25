@@ -204,6 +204,11 @@ func TestOPDSRepositoryContract(t *testing.T) {
 			{"BANKS, IAIN", copies[coveredTitle]},
 			{"ursula k. le guin", copies[coveredTitle]},
 			{lowercaseTitle, copies[lowercaseTitle]},
+			// Curated descriptions match, any ASCII case; a description
+			// word never matches a copy with no curated description.
+			{"curated description", copies[coveredTitle]},
+			{"CURATED", copies[coveredTitle]},
+			{"covered copy.", copies[coveredTitle]},
 			{"Skip Me", ""},
 		} {
 			t.Run("search "+tc.query, func(t *testing.T) {
