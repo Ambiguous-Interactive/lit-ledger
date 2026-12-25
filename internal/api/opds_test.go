@@ -310,27 +310,34 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 		"etag star":             {"If-None-Match": "*"},
 		"current last-modified": {"If-Modified-Since": lastModified},
 	} {
-		conditional := maps.Clone(auth)
-		maps.Copy(conditional, headers)
-		notModified := doRequestRaw(t, e, http.MethodGet, catalog, "", "", conditional)
-		if notModified.Code != http.StatusNotModified || notModified.Body.Len() != 0 ||
-			notModified.Header().Get("ETag") != catalogETag || notModified.Header().Get("Cache-Control") != "private, no-cache" ||
-			notModified.Header().Get("Content-Length") != "" {
-			t.Fatalf("catalog with %s returned %d, headers %v", name, notModified.Code, notModified.Header())
-		}
+		t.Run("revalidates with "+name, func(t *testing.T) {
+			conditional := maps.Clone(auth)
+			maps.Copy(conditional, headers)
+			notModified := doRequestRaw(t, e, http.MethodGet, catalog, "", "", conditional)
+			if notModified.Code != http.StatusNotModified || notModified.Body.Len() != 0 ||
+				notModified.Header().Get("ETag") != catalogETag || notModified.Header().Get("Cache-Control") != "private, no-cache" ||
+				notModified.Header().Get("Content-Length") != "" {
+				t.Fatalf("catalog with %s returned %d, headers %v", name, notModified.Code, notModified.Header())
+			}
+		})
 	}
 	for name, headers := range map[string]map[string]string{
 		"stale etag":    {"If-None-Match": `"deadbeef"`},
 		"older date":    {"If-Modified-Since": "Mon, 02 Jan 2006 15:04:05 GMT"},
 		"broken date":   {"If-Modified-Since": "not a date"},
 		"mismatch only": {"If-Modified-Since": lastModified, "If-None-Match": `"deadbeef"`},
+		// Commas and asterisks inside a quoted opaque tag are not list
+		// separators, so this single tag must not match as a wildcard.
+		"quoted wildcard": {"If-None-Match": `"a,*,` + catalogETag[1:]},
 	} {
-		conditional := maps.Clone(auth)
-		maps.Copy(conditional, headers)
-		modified := doRequestRaw(t, e, http.MethodGet, catalog, "", "", conditional)
-		if modified.Code != http.StatusOK || modified.Body.Len() != len(feed.Body.Bytes()) {
-			t.Fatalf("catalog with %s returned %d, %d body bytes", name, modified.Code, modified.Body.Len())
-		}
+		t.Run("serves the body with "+name, func(t *testing.T) {
+			conditional := maps.Clone(auth)
+			maps.Copy(conditional, headers)
+			modified := doRequestRaw(t, e, http.MethodGet, catalog, "", "", conditional)
+			if modified.Code != http.StatusOK || modified.Body.Len() != len(feed.Body.Bytes()) {
+				t.Fatalf("catalog with %s returned %d, %d body bytes", name, modified.Code, modified.Body.Len())
+			}
+		})
 	}
 	headCatalog := doRequestRaw(t, e, http.MethodHead, catalog, "", "", auth)
 	if headCatalog.Code != http.StatusOK || headCatalog.Body.Len() != 0 ||

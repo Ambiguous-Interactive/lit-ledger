@@ -111,8 +111,8 @@ later page still bumps it, an out-of-range page still carries it, and a
 curator's title or description edit moves it even without a new
 publication. The navigation feed's timestamp covers the newest collection
 edit the same way. Feeds, the OpenSearch description and covers send an `ETag` derived from their exact
-bytes, the feeds also send a `Last-Modified` header, and all of them honor `If-None-Match`
-and `If-Modified-Since` with a `304 Not Modified` answer; responses are
+bytes, and all of them honor `If-None-Match` with a `304 Not Modified` answer; only the feeds
+carry a `Last-Modified` and therefore honor `If-Modified-Since`. Responses are
 `Cache-Control: private, no-cache`, so a client may store them but must
 revalidate before each use. The `Last-Modified` comparison uses whole-second
 HTTP-date precision, and the timestamp does not follow author-role or

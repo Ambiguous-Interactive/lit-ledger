@@ -8,6 +8,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"iter"
 	"mime"
 	"net/http"
 	"net/url"
@@ -513,15 +514,42 @@ func opdsNotModified(req *http.Request, etag string, lastModified time.Time) boo
 }
 
 // opdsIfNoneMatchSatisfied reports whether any listed entity tag matches the
-// current representation's ETag under RFC 9110 weak comparison.
+// current representation's ETag under RFC 9110 weak comparison. Commas and
+// asterisks inside quoted opaque tags are not list separators.
 func opdsIfNoneMatchSatisfied(ifNoneMatch, etag string) bool {
-	for candidate := range strings.SplitSeq(ifNoneMatch, ",") {
+	for candidate := range opdsSplitETagList(ifNoneMatch) {
 		candidate = strings.TrimSpace(candidate)
 		if candidate == "*" || strings.TrimPrefix(candidate, "W/") == etag {
 			return true
 		}
 	}
 	return false
+}
+
+// opdsSplitETagList splits an If-None-Match header on the commas that sit
+// outside quoted entity tags.
+func opdsSplitETagList(header string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		start := 0
+		quoted := false
+		escaped := false
+		for i, r := range header {
+			switch {
+			case escaped:
+				escaped = false
+			case r == '\\':
+				escaped = true
+			case r == '"':
+				quoted = !quoted
+			case r == ',' && !quoted:
+				if !yield(header[start:i]) {
+					return
+				}
+				start = i + 1
+			}
+		}
+		yield(header[start:])
+	}
 }
 
 func opdsEPUBFilename(title string, assetID uuid.UUID) (string, string) {

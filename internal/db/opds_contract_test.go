@@ -206,12 +206,14 @@ func TestOPDSRepositoryContract(t *testing.T) {
 			{lowercaseTitle, copies[lowercaseTitle]},
 			{"Skip Me", ""},
 		} {
-			trimmed := strings.TrimSpace(tc.query)
-			page, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{TextQuery: trimmed}, 51, 0)
-			if err != nil || (tc.wantAsset == "" && len(page.Entries) != 0) ||
-				(tc.wantAsset != "" && (len(page.Entries) != 1 || page.Entries[0].AssetID != tc.wantAsset)) {
-				t.Errorf("search %q returned %+v, %v, want %q", tc.query, page.Entries, err, tc.wantAsset)
-			}
+			t.Run("search "+tc.query, func(t *testing.T) {
+				trimmed := strings.TrimSpace(tc.query)
+				page, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{TextQuery: trimmed}, 51, 0)
+				if err != nil || (tc.wantAsset == "" && len(page.Entries) != 0) ||
+					(tc.wantAsset != "" && (len(page.Entries) != 1 || page.Entries[0].AssetID != tc.wantAsset)) {
+					t.Errorf("search %q returned %+v, %v, want %q", tc.query, page.Entries, err, tc.wantAsset)
+				}
+			})
 		}
 		// The feed timestamp covers the whole filtered catalog, not the page,
 		// and it also moves when a book record is edited (description,
