@@ -127,7 +127,7 @@ func TestCalibreMappedFieldOwnershipContract(t *testing.T) {
 			fields.Publisher = "New Publisher"
 			fields.Series = "New Series"
 			fields.SeriesPosition = calibreFieldContractFloat(7)
-			title, conflicts, changed, err := repo.RefreshMappedBook(ctx, mapping.ID, source.LibraryPath, book.Title, mapping.SourceBookUUID, "", nil, fields)
+			title, conflicts, _, changed, err := repo.RefreshMappedBook(ctx, mapping.ID, source.LibraryPath, book.Title, mapping.SourceBookUUID, "", nil, fields)
 			if err != nil || len(conflicts) != 0 {
 				t.Fatalf("refresh = conflicts %+v, changed %t, err %v, want clean field refresh", conflicts, changed, err)
 			}
@@ -166,7 +166,7 @@ func TestCalibreMappedFieldOwnershipContract(t *testing.T) {
 			fields.Description = "Calibre rewrote it"
 			fields.Rating = calibreFieldContractFloat(2)
 			fields.Language = "en"
-			title, conflicts, _, err := repo.RefreshMappedBook(ctx, mapping.ID, source.LibraryPath, book.Title, mapping.SourceBookUUID, "", nil, fields)
+			title, conflicts, _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, source.LibraryPath, book.Title, mapping.SourceBookUUID, "", nil, fields)
 			if err != nil || len(conflicts) != 1 {
 				t.Fatalf("refresh = conflicts %+v, err %v, want exactly the description conflict", conflicts, err)
 			}
@@ -198,7 +198,7 @@ func TestCalibreMappedFieldOwnershipContract(t *testing.T) {
 			fields.Authors = calibreFieldContractAuthors("Legacy Author")
 			fields.Language = "en"
 			fields.Publisher = "Legacy Publisher"
-			title, conflicts, _, err := repo.RefreshMappedBook(ctx, mapping.ID, source.LibraryPath, book.Title, mapping.SourceBookUUID, "", nil, fields)
+			title, conflicts, _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, source.LibraryPath, book.Title, mapping.SourceBookUUID, "", nil, fields)
 			if err != nil || len(conflicts) != 1 || title.Updated {
 				t.Fatalf("refresh = conflicts %+v, title %+v, err %v, want one publisher conflict", conflicts, title, err)
 			}
@@ -218,7 +218,7 @@ func TestCalibreMappedFieldOwnershipContract(t *testing.T) {
 
 		t.Run("unobserved fields stay untouched", func(t *testing.T) {
 			book, mapping := newMappedBook(t, "Unobserved fields", nil, nil)
-			if _, conflicts, _, err := repo.RefreshMappedBook(ctx, mapping.ID, source.LibraryPath, book.Title, mapping.SourceBookUUID, "", nil, CalibreSourceFields{}); err != nil || len(conflicts) != 0 {
+			if _, conflicts, _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, source.LibraryPath, book.Title, mapping.SourceBookUUID, "", nil, CalibreSourceFields{}); err != nil || len(conflicts) != 0 {
 				t.Fatalf("unobserved refresh = conflicts %+v, err %v", conflicts, err)
 			}
 		})
@@ -229,7 +229,7 @@ func TestCalibreMappedFieldOwnershipContract(t *testing.T) {
 			linkAuthors(t, book.ID, "Ada Lovelace", "Grace Hopper")
 			fields := observed()
 			fields.Authors = calibreFieldContractAuthors("Grace Hopper", "Ada Lovelace", "New Person")
-			if _, conflicts, _, err := repo.RefreshMappedBook(ctx, mapping.ID, source.LibraryPath, book.Title, mapping.SourceBookUUID, "", nil, fields); err != nil || len(conflicts) != 0 {
+			if _, conflicts, _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, source.LibraryPath, book.Title, mapping.SourceBookUUID, "", nil, fields); err != nil || len(conflicts) != 0 {
 				t.Fatalf("reorder refresh = conflicts %+v, err %v, want a clean author update", conflicts, err)
 			}
 			names := authorsOf(t, book.ID)
@@ -243,11 +243,108 @@ func TestCalibreMappedFieldOwnershipContract(t *testing.T) {
 			}
 		})
 
+		t.Run("keeps a curator-only edit without a conflict", func(t *testing.T) {
+			baseline := `{"language":"en","description":"Imported"}`
+			book, mapping := newMappedBook(t, "Curator only", &baseline, func(b *models.Book) {
+				b.Description, b.Language = "Imported", "en"
+			})
+			book.Language = "fr"
+			if err := books.Update(ctx, book); err != nil {
+				t.Fatal(err)
+			}
+			fields := observed()
+			fields.Language = "en"
+			fields.Description = "Imported"
+			title, conflicts, fieldsUpdated, _, err := repo.RefreshMappedBook(ctx, mapping.ID, source.LibraryPath, book.Title, mapping.SourceBookUUID, "", nil, fields)
+			if err != nil || len(conflicts) != 0 || title.Updated || fieldsUpdated {
+				t.Fatalf("curator-only edit = conflicts %+v, updated %t/%t, err %v, want a quiet sync", conflicts, title.Updated, fieldsUpdated, err)
+			}
+			if got := readBook(t, book.ID); got.Language != "fr" {
+				t.Fatalf("language = %q, want the curator's fr kept", got.Language)
+			}
+		})
+
+		t.Run("clears a removed publisher and never clobbers a curated position", func(t *testing.T) {
+			baseline := `{"publisher":"Imported Press","series":"Imported Series","seriesPosition":2}`
+			book, mapping := newMappedBook(t, "Removals", &baseline, func(b *models.Book) {
+				position := float64(2)
+				b.Description, b.Language = "", ""
+				publisherID, err := books.UpsertPublisher(ctx, nil, "Imported Press")
+				if err != nil {
+					t.Fatal(err)
+				}
+				seriesID, err := books.UpsertSeries(ctx, nil, "Imported Series", "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				b.PublisherID, b.SeriesID, b.SeriesPosition = &publisherID, &seriesID, &position
+			})
+			// The curator moved the book to position 9 in Lit Ledger; Calibre
+			// renamed the series and dropped the publisher.
+			book.SeriesPosition = calibreFieldContractFloat(9)
+			if err := books.Update(ctx, book); err != nil {
+				t.Fatal(err)
+			}
+			fields := observed()
+			fields.Publisher = ""
+			fields.Series = "Renamed Series"
+			fields.SeriesPosition = calibreFieldContractFloat(2)
+			_, conflicts, _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, source.LibraryPath, book.Title, mapping.SourceBookUUID, "", nil, fields)
+			if err != nil || len(conflicts) != 0 {
+				t.Fatalf("removals = conflicts %+v, err %v, want a clean refresh that keeps the curated position", conflicts, err)
+			}
+			got := readBook(t, book.ID)
+			if got.PublisherID != nil {
+				t.Fatalf("publisher = %+v, want the removal applied", got.PublisherID)
+			}
+			if got.SeriesID == nil {
+				t.Fatal("series reference should follow the renamed source")
+			}
+			if got.SeriesPosition == nil || *got.SeriesPosition != 9 {
+				t.Fatalf("series position = %v, want the curated 9 untouched by the series refresh", got.SeriesPosition)
+			}
+		})
+
+		t.Run("re-anchors an observed empty baseline when Calibre supplies the value", func(t *testing.T) {
+			baseline := `{"publisher":"","rating":null,"description":"","language":"","series":"","seriesPosition":null,"authors":[]}`
+			book, mapping := newMappedBook(t, "Empty then filled", &baseline, nil)
+			fields := observed()
+			fields.Publisher = "Now Published"
+			if _, conflicts, _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, source.LibraryPath, book.Title, mapping.SourceBookUUID, "", nil, fields); err != nil || len(conflicts) != 0 {
+				t.Fatalf("fill after empty baseline = conflicts %+v, err %v, want a clean refresh", conflicts, err)
+			}
+			if got := readBook(t, book.ID); got.PublisherID == nil {
+				t.Fatal("publisher should have followed the source that filled it")
+			}
+		})
+
+		t.Run("keeps reporting a conflict until the sides agree", func(t *testing.T) {
+			baseline := `{"description":"Imported"}`
+			book, mapping := newMappedBook(t, "Standing conflict", &baseline, func(b *models.Book) {
+				b.Description = "Imported"
+			})
+			book.Description = "Curator wrote this"
+			if err := books.Update(ctx, book); err != nil {
+				t.Fatal(err)
+			}
+			fields := observed()
+			fields.Description = "Calibre rewrote it"
+			for range 2 {
+				_, conflicts, _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, source.LibraryPath, book.Title, mapping.SourceBookUUID, "", nil, fields)
+				if err != nil || len(conflicts) != 1 {
+					t.Fatalf("standing conflict round = conflicts %+v, err %v, want the same conflict every sync", conflicts, err)
+				}
+			}
+			if got := readBook(t, book.ID); got.Description != "Curator wrote this" {
+				t.Fatalf("description = %q, want the curator's value preserved across syncs", got.Description)
+			}
+		})
+
 		t.Run("an unreadable baseline fails the refresh closed", func(t *testing.T) {
 			book, mapping := newMappedBook(t, "Broken baseline", calibreFieldContractStrPtr("{not json"), nil)
 			fields := observed()
 			fields.Description = "anything"
-			if _, _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, source.LibraryPath, book.Title, mapping.SourceBookUUID, "", nil, fields); err == nil {
+			if _, _, _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, source.LibraryPath, book.Title, mapping.SourceBookUUID, "", nil, fields); err == nil {
 				t.Fatal("a corrupt baseline must fail the refresh, not silently rewrite fields")
 			}
 		})

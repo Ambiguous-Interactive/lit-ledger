@@ -36,16 +36,18 @@ type CalibreSourceAuthor struct {
 }
 
 // calibreFieldsBaseline is the JSON document stored per mapping: the source
-// values the last refresh or import observed. A missing key means the field
-// was never observed under the ownership contract.
+// values the last refresh or import observed. Every key is written on every
+// observation — empty and null are baseline values, not absences — so a
+// legacy mapping is exactly one whose column is NULL, and a stored document
+// answers for all seven fields with per-key presence.
 type calibreFieldsBaseline struct {
-	Authors        []string `json:"authors,omitempty"`
-	Rating         *float64 `json:"rating,omitempty"`
-	Description    string   `json:"description,omitempty"`
-	Language       string   `json:"language,omitempty"`
-	Publisher      string   `json:"publisher,omitempty"`
-	Series         string   `json:"series,omitempty"`
-	SeriesPosition *float64 `json:"seriesPosition,omitempty"`
+	Authors        []string `json:"authors"`
+	Rating         *float64 `json:"rating"`
+	Description    string   `json:"description"`
+	Language       string   `json:"language"`
+	Publisher      string   `json:"publisher"`
+	Series         string   `json:"series"`
+	SeriesPosition *float64 `json:"seriesPosition"`
 }
 
 // CalibreFieldRefresh describes the outcome of comparing the owned fields.
@@ -55,7 +57,8 @@ type CalibreFieldRefresh struct {
 }
 
 // calibreFieldNames orders the owned fields deterministically so conflicts
-// and baseline diffs stay stable.
+// and baseline diffs stay stable. Series position trails series so a series
+// change can never pre-empt the position's own ownership decision.
 var calibreFieldNames = []string{
 	models.CalibreFieldAuthors, models.CalibreFieldRating, models.CalibreFieldDescription,
 	models.CalibreFieldLanguage, models.CalibreFieldPublisher, models.CalibreFieldSeries,
@@ -66,33 +69,54 @@ var calibreFieldNames = []string{
 // baseline JSON, so an import seeds field ownership from day one instead of
 // adopting on the first re-sync.
 func MarshalCalibreFieldsBaseline(source CalibreSourceFields) (string, error) {
-	var baseline calibreFieldsBaseline
-	for _, field := range calibreFieldNames {
-		setBaselineValue(&baseline, field, source.fieldValue(field), source)
-	}
-	encoded, err := json.Marshal(baseline)
+	encoded, err := json.Marshal(baselineOf(source))
 	if err != nil {
 		return "", fmt.Errorf("encoding Calibre field baseline: %w", err)
 	}
 	return string(encoded), nil
 }
 
-// refreshMappedFields extends the title-ownership decision to the remaining
+// baselineOf renders the observed source fields as the stored baseline,
+// writing every key: an empty or absent source value is a baseline value the
+// next sync compares against, not a missing observation.
+func baselineOf(source CalibreSourceFields) calibreFieldsBaseline {
+	var baseline calibreFieldsBaseline
+	baseline.Authors = make([]string, 0, len(source.Authors))
+	for _, author := range source.Authors {
+		baseline.Authors = append(baseline.Authors, author.Name)
+	}
+	baseline.Rating = source.Rating
+	baseline.Description = source.Description
+	baseline.Language = source.Language
+	baseline.Publisher = source.Publisher
+	baseline.Series = source.Series
+	baseline.SeriesPosition = source.SeriesPosition
+	return baseline
+}
+
 // metadata fields inside the mapped-book refresh transaction. The rule per
 // field mirrors refreshMappedTitle: a field the curator never touched follows
-// the source, a field the curator touched while Calibre also changed records
-// a conflict, and a legacy mapping without a baseline adopts equal values and
-// reports unequal ones. Tags are deliberately out of scope: their link model
-// needs its own diff contract and they have no per-book display surface yet.
+// the source, a field only the curator touched keeps the curated value, a
+// field both sides changed records a conflict, and a legacy mapping without a
+// baseline adopts equal values and reports unequal ones. Tags are deliberately
+// out of scope: their link model needs its own diff contract and they have no
+// per-book display surface yet.
 func (r *CalibreRepository) refreshMappedFields(ctx context.Context, tx *sql.Tx, mappingID, bookID, calibreID int64, source CalibreSourceFields, uuidMatches bool) (CalibreFieldRefresh, error) {
 	var result CalibreFieldRefresh
+	if !source.Observed {
+		return result, nil
+	}
 	var baselineRaw sql.NullString
 	query := r.rewrite(`SELECT m.source_fields_baseline FROM calibre_book_mappings m WHERE m.id = ?`)
 	//#nosec G701 -- mapping ID is passed as a bound parameter
 	if err := tx.QueryRowContext(ctx, query, mappingID).Scan(&baselineRaw); err != nil {
 		return result, fmt.Errorf("reading Calibre field baseline for mapping %d: %w", mappingID, err)
 	}
-	var baseline calibreFieldsBaseline
+	// Per-key presence keeps a legacy mapping's partial document meaningful:
+	// a key absent from the stored JSON was never observed under the
+	// ownership contract, while a present key is a baseline value even when
+	// it holds an empty string or null.
+	baseline := map[string]json.RawMessage{}
 	if baselineRaw.Valid && strings.TrimSpace(baselineRaw.String) != "" {
 		if err := json.Unmarshal([]byte(baselineRaw.String), &baseline); err != nil {
 			return result, fmt.Errorf("decoding Calibre field baseline for mapping %d: %w", mappingID, err)
@@ -104,12 +128,23 @@ func (r *CalibreRepository) refreshMappedFields(ctx context.Context, tx *sql.Tx,
 		return result, err
 	}
 
-	next := baseline
+	// The stored baseline survives untouched for conflicted fields — the
+	// title machinery does the same, so a conflict keeps reporting on every
+	// sync until the librarian reconciles the two sides.
+	next := make(map[string]json.RawMessage, len(baseline))
+	for key, value := range baseline {
+		next[key] = value
+	}
 	for _, field := range calibreFieldNames {
 		sourceValue, catalogValue := source.fieldValue(field), catalog.value(field)
 		base, hasBaseline := baselineValue(baseline, field)
 		if sourceValue == catalogValue {
-			setBaselineValue(&next, field, sourceValue, source)
+			// Both sides agree: anchor the baseline, write nothing.
+			next[field] = sourceBaselineValue(source, field)
+			continue
+		}
+		if hasBaseline && sourceValue == base {
+			// The curator owns this drift: the source never changed.
 			continue
 		}
 		// The refresh path needs the source identity confirmed and the
@@ -125,7 +160,7 @@ func (r *CalibreRepository) refreshMappedFields(ctx context.Context, tx *sql.Tx,
 		if err := r.applyMappedField(ctx, tx, bookID, field, source); err != nil {
 			return result, err
 		}
-		setBaselineValue(&next, field, sourceValue, source)
+		next[field] = sourceBaselineValue(source, field)
 		result.Updated = true
 	}
 
@@ -141,60 +176,60 @@ func (r *CalibreRepository) refreshMappedFields(ctx context.Context, tx *sql.Tx,
 	return result, nil
 }
 
-// baselineValue reads one field's stored source value; a missing key has no
-// baseline, which is the legacy mapping's shape.
-func baselineValue(baseline calibreFieldsBaseline, field string) (string, bool) {
+// sourceBaselineValue renders one observed field as its baseline JSON value.
+func sourceBaselineValue(source CalibreSourceFields, field string) json.RawMessage {
 	switch field {
 	case models.CalibreFieldAuthors:
-		if baseline.Authors == nil {
-			return "", false
+		names := make([]string, 0, len(source.Authors))
+		for _, author := range source.Authors {
+			names = append(names, author.Name)
 		}
-		ordered := slices.Clone(baseline.Authors)
-		slices.Sort(ordered)
-		return strings.Join(ordered, "\x00"), true
+		encoded, _ := json.Marshal(names)
+		return encoded
 	case models.CalibreFieldRating:
-		if baseline.Rating == nil {
-			return "", false
-		}
-		return strconv.FormatFloat(*baseline.Rating, 'f', -1, 64), true
+		encoded, _ := json.Marshal(source.Rating)
+		return encoded
 	case models.CalibreFieldSeriesPosition:
-		if baseline.SeriesPosition == nil {
-			return "", false
-		}
-		return strconv.FormatFloat(*baseline.SeriesPosition, 'f', -1, 64), true
-	case models.CalibreFieldDescription:
-		return baseline.Description, baseline.Description != ""
-	case models.CalibreFieldLanguage:
-		return baseline.Language, baseline.Language != ""
-	case models.CalibreFieldPublisher:
-		return baseline.Publisher, baseline.Publisher != ""
-	case models.CalibreFieldSeries:
-		return baseline.Series, baseline.Series != ""
+		encoded, _ := json.Marshal(source.SeriesPosition)
+		return encoded
+	default:
+		encoded, _ := json.Marshal(source.fieldValue(field))
+		return encoded
 	}
-	return "", false
 }
 
-// setBaselineValue re-anchors one field's stored source value after the sync
-// observed it, so the next sync compares against what this sync saw.
-func setBaselineValue(baseline *calibreFieldsBaseline, field, _ string, source CalibreSourceFields) {
+// baselineValue reads one field's stored source value; a missing key has no
+// baseline, which is the legacy mapping's shape.
+func baselineValue(baseline map[string]json.RawMessage, field string) (string, bool) {
+	raw, ok := baseline[field]
+	if !ok {
+		return "", false
+	}
 	switch field {
 	case models.CalibreFieldAuthors:
-		baseline.Authors = make([]string, 0, len(source.Authors))
-		for _, author := range source.Authors {
-			baseline.Authors = append(baseline.Authors, author.Name)
+		var names []string
+		if err := json.Unmarshal(raw, &names); err != nil {
+			return "", true
 		}
-	case models.CalibreFieldRating:
-		baseline.Rating = source.Rating
-	case models.CalibreFieldSeriesPosition:
-		baseline.SeriesPosition = source.SeriesPosition
-	case models.CalibreFieldDescription:
-		baseline.Description = source.Description
-	case models.CalibreFieldLanguage:
-		baseline.Language = source.Language
-	case models.CalibreFieldPublisher:
-		baseline.Publisher = source.Publisher
-	case models.CalibreFieldSeries:
-		baseline.Series = source.Series
+		// Author links carry no per-book order: the catalog derives the
+		// display order from author sort names, so ownership compares the set.
+		slices.Sort(names)
+		return strings.Join(names, "\x00"), true
+	case models.CalibreFieldRating, models.CalibreFieldSeriesPosition:
+		var value *float64
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return "", true
+		}
+		if value == nil {
+			return "", true
+		}
+		return strconv.FormatFloat(*value, 'f', -1, 64), true
+	default:
+		var value string
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return "", true
+		}
+		return value, true
 	}
 }
 
@@ -263,8 +298,7 @@ func (c calibreCatalogFields) value(field string) string {
 }
 
 // readMappedCatalogFields reads the catalog side of every owned field in one
-// pass, author names in link order so the comparison sees the same order the
-// import wrote.
+// pass before any write, so ownership decisions see the pre-refresh state.
 func (r *CalibreRepository) readMappedCatalogFields(ctx context.Context, tx *sql.Tx, bookID int64) (calibreCatalogFields, error) {
 	var catalog calibreCatalogFields
 	var rating, position sql.NullFloat64
@@ -321,8 +355,9 @@ func (r *CalibreRepository) readMappedCatalogAuthors(ctx context.Context, tx *sq
 	return names, nil
 }
 
-// applyMappedField writes one refreshed field into the catalog. Author links
-// are replaced as a set so the stored link order stays the source order.
+// applyMappedField writes one refreshed field into the catalog. Series writes
+// only the series reference — the position is its own owned field — and a
+// removed publisher clears the reference instead of naming an empty row.
 func (r *CalibreRepository) applyMappedField(ctx context.Context, tx *sql.Tx, bookID int64, field string, source CalibreSourceFields) error {
 	books := NewBookRepository(r.db)
 	switch field {
@@ -337,6 +372,9 @@ func (r *CalibreRepository) applyMappedField(ctx context.Context, tx *sql.Tx, bo
 		}
 		return r.updateMappedBookColumn(ctx, tx, bookID, "rating", value)
 	case models.CalibreFieldPublisher:
+		if source.Publisher == "" {
+			return r.updateMappedBookColumn(ctx, tx, bookID, "publisher_id", nil)
+		}
 		publisherID, err := books.UpsertPublisher(ctx, tx, source.Publisher)
 		if err != nil {
 			return err
@@ -344,17 +382,13 @@ func (r *CalibreRepository) applyMappedField(ctx context.Context, tx *sql.Tx, bo
 		return r.updateMappedBookColumn(ctx, tx, bookID, "publisher_id", publisherID)
 	case models.CalibreFieldSeries:
 		if source.Series == "" {
-			return r.updateMappedBookColumns(ctx, tx, bookID, [][2]any{{"series_id", nil}, {"series_position", nil}})
+			return r.updateMappedBookColumn(ctx, tx, bookID, "series_id", nil)
 		}
 		seriesID, err := books.UpsertSeries(ctx, tx, source.Series, source.SeriesSort)
 		if err != nil {
 			return err
 		}
-		var position any
-		if source.SeriesPosition != nil {
-			position = *source.SeriesPosition
-		}
-		return r.updateMappedBookColumns(ctx, tx, bookID, [][2]any{{"series_id", seriesID}, {"series_position", position}})
+		return r.updateMappedBookColumn(ctx, tx, bookID, "series_id", seriesID)
 	case models.CalibreFieldSeriesPosition:
 		var position any
 		if source.SeriesPosition != nil {

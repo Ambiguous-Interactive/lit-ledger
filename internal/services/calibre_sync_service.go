@@ -845,7 +845,7 @@ func (s *CalibreSyncService) doSync(ctx context.Context, run *calibreSyncRun) (*
 				return nil
 			}
 			if cb.UUID != "" {
-				if _, _, _, err := s.calibreRepo.RefreshMappedBook(ctx, mapping.ID, root.Name(), cb.Title, cb.UUID, cover, assets, mappedFields); err != nil {
+				if _, _, _, _, err := s.calibreRepo.RefreshMappedBook(ctx, mapping.ID, root.Name(), cb.Title, cb.UUID, cover, assets, mappedFields); err != nil {
 					return fmt.Errorf("recording assets for Calibre book %d: %w", cb.ID, err)
 				}
 			}
@@ -935,14 +935,13 @@ func calibreSourceFields(cb *calibre.CalibreBook, observation calibreImportObser
 
 func (s *CalibreSyncService) refreshMappedBook(ctx context.Context, mapping *models.CalibreBookMapping, root string, source *calibre.CalibreBook, cover string, assets []db.CalibreFormatAsset, fields db.CalibreSourceFields) (calibreMappedRefresh, error) {
 	if mapping.SourceBookUUID != "" || source.UUID != "" {
-		title, fieldConflicts, assetsUpdated, err := s.calibreRepo.RefreshMappedBook(ctx, mapping.ID, root, source.Title, source.UUID, cover, assets, fields)
-		return calibreMappedRefresh{title: title, fieldConflicts: fieldConflicts, assetsUpdated: assetsUpdated}, err
+		title, fieldConflicts, fieldsUpdated, assetsUpdated, err := s.calibreRepo.RefreshMappedBook(ctx, mapping.ID, root, source.Title, source.UUID, cover, assets, fields)
+		return calibreMappedRefresh{title: title, fieldConflicts: fieldConflicts, fieldsUpdated: fieldsUpdated, assetsUpdated: assetsUpdated}, err
 	}
-	if mapping.SourceTitleBaseline != nil && *mapping.SourceTitleBaseline == source.Title {
-		return calibreMappedRefresh{}, nil
-	}
-	title, err := s.calibreRepo.RefreshMappedTitle(ctx, mapping.ID, source.Title, source.UUID)
-	return calibreMappedRefresh{title: title}, err
+	// A mapping without a source UUID cannot confirm identity, so fields
+	// adopt equal values and report drift without ever writing on that path.
+	title, fieldConflicts, fieldsUpdated, err := s.calibreRepo.RefreshMappedTitle(ctx, mapping.ID, source.Title, source.UUID, fields)
+	return calibreMappedRefresh{title: title, fieldConflicts: fieldConflicts, fieldsUpdated: fieldsUpdated}, err
 }
 
 func mappedAssetPaths(root *os.Root, source *calibre.CalibreBook, formats map[string]calibreFormatRecord) (string, []db.CalibreFormatAsset) {

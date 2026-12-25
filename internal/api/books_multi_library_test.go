@@ -231,7 +231,7 @@ func TestMixedCalibreDownloadVerifiesLegacyBytes(t *testing.T) {
 	if _, err := repo.CreateBookMapping(ctx, tracked); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := repo.RefreshMappedBook(ctx, tracked.ID, trackedRoot, "Mixed copies", tracked.SourceBookUUID, "", nil, db.CalibreSourceFields{}); err != nil {
+	if _, _, _, _, err := repo.RefreshMappedBook(ctx, tracked.ID, trackedRoot, "Mixed copies", tracked.SourceBookUUID, "", nil, db.CalibreSourceFields{}); err != nil {
 		t.Fatal(err)
 	}
 	editionID, err := db.NewEditionsRepository(database).UpsertByBookSourceFormat(ctx, &models.Edition{

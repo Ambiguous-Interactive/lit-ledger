@@ -64,7 +64,7 @@ func testCalibreCopySplit(t *testing.T, database *DB) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, _, err := repo.RefreshMappedBook(ctx, mappingID, registration.LibraryPath, title, uuid, uuid+"-cover.jpg", []CalibreFormatAsset{{
+		if _, _, _, _, err := repo.RefreshMappedBook(ctx, mappingID, registration.LibraryPath, title, uuid, uuid+"-cover.jpg", []CalibreFormatAsset{{
 			Format: "epub", EditionFormat: "epub", Path: uuid + ".epub", Hash: hash, Size: 128,
 		}}, CalibreSourceFields{}); err != nil {
 			t.Fatal(err)
