@@ -341,6 +341,7 @@ test-scripts-shell:
 	bash scripts/run-test-repeat.test.sh
 	bash scripts/record-export-provenance.test.sh
 	bash scripts/weekly-review/browser-specs.test.sh
+	bash scripts/check-mcp-secrets.test.sh
 
 test-line-endings-contracts: ## Verify tracked text files have LF endings in the git index
 	bash scripts/line-endings-contracts.test.sh

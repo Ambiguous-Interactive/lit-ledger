@@ -1,0 +1,10 @@
+{
+  "github-mcp-server": "2.4.2",
+  "uv": "0.14.0",
+  "@playwright/mcp": "0.0.88",
+  "@z_ai/mcp-server": "0.1.6",
+  "mcp-server-git": "2026.12.18",
+  "awslabs.aws-iac-mcp-server": "1.0.27",
+  "awslabs.aws-documentation-mcp-server": "1.2.8",
+  "awslabs.aws-pricing-mcp-server": "1.1.3"
+}
