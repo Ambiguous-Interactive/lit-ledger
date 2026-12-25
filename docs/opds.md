@@ -67,12 +67,12 @@ as already synchronized, even when their exact locators differ.
 ## Browse and search
 
 To find an EPUB, open the catalog menu in KOReader and select **Search**.
-Enter part of its title. A search with no results means the current library
-has no published EPUBs with matching titles. Open the catalog menu and
-choose **Sort** → **Recently added** to see the newest copies published to
-the library first. Choose **Title** to return to alphabetical order. Both
-options also work in title-search results. Starting a new search keeps the
-selected order.
+Enter part of its title or an author's name. A search with no results means
+the current library has no published EPUBs with a matching title or author.
+Open the catalog menu and choose **Sort** → **Recently added** to see the
+newest copies published to the library first. Choose **Title** to return to
+alphabetical order. Both options also work in title-search results. Starting
+a new search keeps the selected order.
 
 To browse curated collections, use **Add catalog** again and enter
 **Collections URL** with the same username and password. If you already
@@ -97,14 +97,26 @@ points to the navigation feed.
 
 `GET /opds` serves an OPDS 1.2 Atom acquisition feed for one library, with up to
 50 copies per page and a `next` link when another page is available. Each entry
-has a copy ID, the book's authors, and an acquisition link to
+has a copy ID, the book's authors, the book's description when one is curated,
+and an acquisition link to
 `/opds/epubs/{id}`. Author elements carry the author-role names in the
 library's author order (sort name, then ID), so devices show who wrote the
 book; books without author records list none. Acquisitions
 serve `application/epub+zip` and support byte ranges. Both routes support HEAD.
 Feed titles and acquisition filenames carry a copy ID so devices can
 distinguish editions and separate downloads that share a title.
-The feed and downloads are private and disable HTTP caching. Credentials are
+The feed's `updated` timestamp is the newest publication time across the
+whole filtered catalog or collection, so a copy that lands on a later page
+still bumps it. Feeds, the OpenSearch description and covers send an `ETag` derived from their exact
+bytes, the feeds also send a `Last-Modified` header, and all of them honor `If-None-Match`
+and `If-Modified-Since` with a `304 Not Modified` answer; responses are
+`Cache-Control: private, no-cache`, so a client may store them but must
+revalidate before each use. The `Last-Modified` comparison uses whole-second
+HTTP-date precision, so a device that must observe a curator's title or
+description edit immediately should revalidate with the ETag it stored —
+the ETag changes with every byte of the response — while `Last-Modified`
+follows publication and collection-edit times. Downloads stay uncacheable and are sent with
+`Cache-Control: private, no-store`. Credentials are
 sent via HTTP Basic authentication with username `lit-ledger` and the generated
 password. The server checks current library access on each request.
 
@@ -123,8 +135,11 @@ it on a later pass. Refresh the OPDS catalog after the files have been checked.
 The feed's `search` link points to `/opds/search.xml`, an OpenSearch
 description that supports GET and HEAD with the same credential. The URL
 template sends `q` to the acquisition feed. The feed matches literal text
-within titles, including punctuation, and trims surrounding whitespace.
-Case matching follows the database's rules, which ignore ASCII case in
+within titles and author-role names, including punctuation, and trims
+surrounding whitespace. An author matches under either the displayed name
+or its sort spelling, in any ASCII letter case; editors and other roles do
+not match. Case matching follows the database's rules, which ignore ASCII
+case in
 default configurations. A nonempty query can contain up to 1,024 bytes after
 trimming. An empty query returns all published EPUB copies in the current
 collection or, from the full catalog, all published EPUB copies in the

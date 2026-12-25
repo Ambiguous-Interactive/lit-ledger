@@ -65,7 +65,7 @@ func TestOPDSRepositoryContract(t *testing.T) {
 			t.Fatal(err)
 		}
 		baseline, err := credentials.ListCollections(ctx, access, 51, 0)
-		if err != nil || len(baseline) != 1 || baseline[0].ID != starterID {
+		if err != nil || len(baseline.Collections) != 1 || baseline.Collections[0].ID != starterID {
 			t.Fatalf("collection baseline = %+v, want starter ID %d: %v", baseline, starterID, err)
 		}
 		collectionID, err := collections.Create(ctx, &models.Collection{LibraryID: libraryID, Name: "OPDS shelf"})
@@ -94,6 +94,7 @@ func TestOPDSRepositoryContract(t *testing.T) {
 		}
 		for _, fixture := range []struct {
 			title       string
+			description string
 			publishedAt int64
 			coverPath   string
 			authors     []struct {
@@ -101,7 +102,7 @@ func TestOPDSRepositoryContract(t *testing.T) {
 			}
 		}{
 			{
-				coveredTitle, 1700000000000, "Images/Front Cover.png",
+				coveredTitle, "A curated description for the covered copy.", 1700000000000, "Images/Front Cover.png",
 				[]struct {
 					name, sortName, role string
 				}{
@@ -110,11 +111,11 @@ func TestOPDSRepositoryContract(t *testing.T) {
 					{"Skip Me", "Skip Me", "editor"},
 				},
 			},
-			{lowercaseTitle, 1700000001000, "", nil},
-			{otherTitle, 1700000001000, "", nil},
+			{lowercaseTitle, "", 1700000001000, "", nil},
+			{otherTitle, "", 1700000001000, "", nil},
 		} {
 			title := fixture.title
-			bookID, err := NewBookRepository(database).Create(ctx, &models.Book{Title: title, Source: "manual", LibraryID: libraryID})
+			bookID, err := NewBookRepository(database).Create(ctx, &models.Book{Title: title, Description: fixture.description, Source: "manual", LibraryID: libraryID})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -143,7 +144,7 @@ func TestOPDSRepositoryContract(t *testing.T) {
 			}
 			copies[title] = assetID
 		}
-		if page, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{TitleQuery: titleQuery}, 51, 0); err != nil ||
+		if page, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{TextQuery: titleQuery}, 51, 0); err != nil ||
 			len(page.Entries) != 1 || page.Entries[0].AssetID != copies[coveredTitle] || !page.Entries[0].HasCover {
 			t.Fatalf("literal title search returned %v, %v", page.Entries, err)
 		}
@@ -180,6 +181,40 @@ func TestOPDSRepositoryContract(t *testing.T) {
 		if got := byAsset[copies[lowercaseTitle]].Authors; len(got) != 0 {
 			t.Errorf("authorless copy authors = %v, want none", got)
 		}
+		// The query matches titles and author-role names (display or sort
+		// spelling, any case) but never other roles or foreign libraries.
+		if got := byAsset[copies[coveredTitle]].Description; got != "A curated description for the covered copy." {
+			t.Errorf("covered copy description = %q, want the curated text", got)
+		}
+		if got := byAsset[copies[lowercaseTitle]].Description; got != "" {
+			t.Errorf("descriptionless copy description = %q, want empty", got)
+		}
+		for _, tc := range []struct {
+			query     string
+			wantAsset string
+		}{
+			{"le guin", copies[coveredTitle]},
+			{"BANKS, IAIN", copies[coveredTitle]},
+			{" ursula k. le guin ", copies[coveredTitle]},
+			{lowercaseTitle, copies[lowercaseTitle]},
+			{"Skip Me", ""},
+		} {
+			trimmed := strings.TrimSpace(tc.query)
+			page, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{TextQuery: trimmed}, 51, 0)
+			if err != nil || (tc.wantAsset == "" && len(page.Entries) != 0) ||
+				(tc.wantAsset != "" && (len(page.Entries) != 1 || page.Entries[0].AssetID != tc.wantAsset)) {
+				t.Errorf("search %q returned %+v, %v, want %q", tc.query, page.Entries, err, tc.wantAsset)
+			}
+		}
+		// The feed timestamp covers the whole filtered catalog, not the page.
+		if page, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{TextQuery: "no such work anywhere"}, 51, 0); err != nil ||
+			len(page.Entries) != 0 || !page.FeedUpdated.Time.IsZero() {
+			t.Errorf("empty filtered page returned %+v feed time %v: %v", page.Entries, page.FeedUpdated.Time, err)
+		}
+		if page, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{CollectionID: collectionID}, 51, 0); err != nil ||
+			page.FeedUpdated.Time.UnixMilli() != 1700000000000 {
+			t.Errorf("collection feed updated = %v, want the collection's newest publication: %v", page.FeedUpdated.Time, err)
+		}
 		// One book backing more entries than one query batch (500
 		// placeholders) must read its authors once: the copies straddle
 		// batches, and a per-batch read would append the names twice.
@@ -215,12 +250,43 @@ func TestOPDSRepositoryContract(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		batchPage, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{TitleQuery: batchBookTitle}, maxBatchQueryParams+50, 0)
+		batchPage, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{TextQuery: batchBookTitle}, maxBatchQueryParams+50, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(batchPage.Entries) != maxBatchQueryParams+20 {
 			t.Fatalf("batch-straddle page returned %d entries, want %d", len(batchPage.Entries), maxBatchQueryParams+20)
+		}
+		// The newest batch copy is on a later page of the unfiltered catalog,
+		// yet both the filtered page and a two-copy page carry its timestamp.
+		newestBatch := int64(1700100000000 + maxBatchQueryParams + 19)
+		for name, probed := range map[string]OPDSAcquisitionPage{
+			"filtered": batchPage,
+		} {
+			if probed.FeedUpdated.Time.UnixMilli() != newestBatch {
+				t.Errorf("%s feed updated = %v, want %d", name, probed.FeedUpdated.Time, newestBatch)
+			}
+		}
+		if tinyPage, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{}, 2, 0); err != nil ||
+			tinyPage.FeedUpdated.Time.UnixMilli() != newestBatch {
+			t.Errorf("two-copy page feed updated = %v, want %d: %v", tinyPage.FeedUpdated.Time, newestBatch, err)
+		}
+		allCollections, err := credentials.ListCollections(ctx, access, 51, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var newestCollection models.UnixTime
+		for _, collection := range allCollections.Collections {
+			if collection.UpdatedAt.Time.After(newestCollection.Time) {
+				newestCollection = collection.UpdatedAt
+			}
+		}
+		if !allCollections.FeedUpdated.Time.Equal(newestCollection.Time) {
+			t.Errorf("navigation feed updated = %v, want the newest collection edit %v", allCollections.FeedUpdated.Time, newestCollection.Time)
+		}
+		if firstCollectionPage, err := credentials.ListCollections(ctx, access, 1, 0); err != nil ||
+			!firstCollectionPage.FeedUpdated.Time.Equal(newestCollection.Time) {
+			t.Errorf("one-collection navigation page feed updated = %v, want %v: %v", firstCollectionPage.FeedUpdated.Time, newestCollection.Time, err)
 		}
 		for _, entry := range batchPage.Entries {
 			if !slices.Equal(entry.Authors, []string{"Batch Author"}) {
@@ -228,9 +294,9 @@ func TestOPDSRepositoryContract(t *testing.T) {
 			}
 		}
 		for offset, id := range []int64{archivedID, collectionID} {
-			pageOffset := len(baseline) + offset
+			pageOffset := len(baseline.Collections) + offset
 			if rows, err := credentials.ListCollections(ctx, access, 1, pageOffset); err != nil ||
-				len(rows) != 1 || rows[0].ID != id {
+				len(rows.Collections) != 1 || rows.Collections[0].ID != id {
 				t.Errorf("collection at offset %d = %+v, want ID %d: %v", pageOffset, rows, id, err)
 			}
 		}
@@ -319,10 +385,10 @@ func TestOPDSRepositoryContract(t *testing.T) {
 		if err := memberships.Upsert(ctx, &revoked); err != nil {
 			t.Fatal(err)
 		}
-		if page, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{TitleQuery: titleQuery}, 51, 0); !errors.Is(err, ErrNotFound) || len(page.Entries) != 0 {
+		if page, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{TextQuery: titleQuery}, 51, 0); !errors.Is(err, ErrNotFound) || len(page.Entries) != 0 {
 			t.Errorf("catalog with a stale library grant returned %v, %v, want not found", page.Entries, err)
 		}
-		if rows, err := credentials.ListCollections(ctx, access, 51, 0); !errors.Is(err, ErrNotFound) || len(rows) != 0 {
+		if rows, err := credentials.ListCollections(ctx, access, 51, 0); !errors.Is(err, ErrNotFound) || len(rows.Collections) != 0 {
 			t.Errorf("collections with a stale library grant returned %+v, %v, want not found", rows, err)
 		}
 		if _, err := uploads.GetOPDSPublishedEPUBMedia(ctx, assetID, access); !errors.Is(err, ErrNotFound) {
@@ -349,7 +415,7 @@ func TestOPDSRepositoryContract(t *testing.T) {
 		if _, err := credentials.SaveKOReaderPosition(ctx, koReader, document, "stale-update", "stale-content", position); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("updating progress with a revoked credential returned %v, want not found", err)
 		}
-		if page, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{TitleQuery: titleQuery}, 51, 0); !errors.Is(err, ErrNotFound) || len(page.Entries) != 0 {
+		if page, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{TextQuery: titleQuery}, 51, 0); !errors.Is(err, ErrNotFound) || len(page.Entries) != 0 {
 			t.Errorf("catalog with a stale credential returned %v, %v, want not found", page.Entries, err)
 		}
 		for _, eventType := range []string{models.AuditEventOPDSCredentialIssued, models.AuditEventOPDSCredentialRevoked} {

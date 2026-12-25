@@ -3,6 +3,8 @@ package api
 import (
 	"cmp"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -36,6 +38,10 @@ const (
 	opdsPageSize        = 50
 	opdsFilenameBytes   = 240
 	opdsShortTitleBytes = 160
+	// opdsRevalidateCachePolicy lets a private client store OPDS feeds and
+	// covers but requires revalidation before every use, so conditional
+	// requests save the bytes without ever serving stale content.
+	opdsRevalidateCachePolicy = "private, no-cache"
 )
 
 type opdsHandler struct {
@@ -238,10 +244,11 @@ func (h opdsHandler) Browse(c *echo.Context) error {
 		return handleOPDSAuthError(c, err)
 	}
 	_, offset := parsePagination(c)
-	collections, err := h.repo.ListCollections(c.Request().Context(), access, opdsPageSize+1, offset)
+	page, err := h.repo.ListCollections(c.Request().Context(), access, opdsPageSize+1, offset)
 	if err != nil {
 		return handleOPDSAuthError(c, err)
 	}
+	collections := page.Collections
 	pageURL := func(offset int) string {
 		if offset == 0 {
 			return opdsBrowsePath
@@ -249,7 +256,6 @@ func (h opdsHandler) Browse(c *echo.Context) error {
 		return opdsBrowsePath + "?offset=" + strconv.Itoa(offset)
 	}
 	id := fmt.Sprintf("urn:lit-ledger:opds:%d:browse", access.LibraryID)
-	updated := time.Unix(0, 0)
 	feed := opdsFeed{
 		ID: id, Title: access.LibraryName,
 		Links: []opdsLink{
@@ -264,15 +270,12 @@ func (h opdsHandler) Browse(c *echo.Context) error {
 	}
 	if offset == 0 {
 		feed.Entries = append(feed.Entries, opdsEntry{
-			ID: id + ":all", Title: "All EPUBs", Updated: updated.UTC().Format(time.RFC3339),
+			ID: id + ":all", Title: "All EPUBs", Updated: time.Unix(0, 0).UTC().Format(time.RFC3339),
 			Links:   []opdsLink{{Rel: "subsection", Href: opdsCatalogPath, Type: opdsFeedMediaType}},
 			Content: &opdsTextContent{Type: "text", Text: "Browse every published EPUB in this library."},
 		})
 	}
 	for _, collection := range collections {
-		if collection.UpdatedAt.Time.After(updated) {
-			updated = collection.UpdatedAt.Time
-		}
 		feed.Entries = append(feed.Entries, opdsEntry{
 			ID: id + ":" + strconv.FormatInt(collection.ID, 10), Title: "Collection: " + collection.Name,
 			Updated: collection.UpdatedAt.Time.UTC().Format(time.RFC3339),
@@ -280,10 +283,10 @@ func (h opdsHandler) Browse(c *echo.Context) error {
 			Content: &opdsTextContent{Type: "text", Text: "Browse published EPUBs in this collection."},
 		})
 	}
-	return writeOPDSFeed(c, feed, updated, opdsBrowseMediaType)
+	return writeOPDSFeed(c, feed, opdsFeedUpdated(page.FeedUpdated), opdsBrowseMediaType)
 }
 
-// SearchDescription advertises title search to an authenticated reading device.
+// SearchDescription advertises title and author search to an authenticated reading device.
 func (h opdsHandler) SearchDescription(c *echo.Context) error {
 	if _, err := h.authenticate(c); err != nil {
 		return handleOPDSAuthError(c, err)
@@ -307,7 +310,7 @@ func (h opdsHandler) SearchDescription(c *echo.Context) error {
 	// Only the configured origin may supply an absolute destination for Basic credentials.
 	document, err := xml.Marshal(opdsSearchDescription{
 		ShortName:   "Lit Ledger",
-		Description: "Find published EPUBs by title in your library.",
+		Description: "Find published EPUBs by title or author in your library.",
 		URL: opdsSearchURL{
 			Type:     opdsFeedMediaType,
 			Template: template,
@@ -316,7 +319,7 @@ func (h opdsHandler) SearchDescription(c *echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
-	return writeOPDSBody(c, opdsSearchMediaType, append([]byte(xml.Header), document...))
+	return writeOPDSBody(c, opdsSearchMediaType, append([]byte(xml.Header), document...), time.Time{})
 }
 
 func opdsPageURL(offset int, titleQuery, sort string, collectionID int64) string {
@@ -373,8 +376,8 @@ func (h opdsHandler) Catalog(c *echo.Context) error {
 	if err != nil {
 		return handleError(c, &services.ValidationError{Message: "query parameters must be URL-encoded"})
 	}
-	titleQuery := strings.TrimSpace(params.Get("q"))
-	if len(titleQuery) > opdsSearchMaxBytes || !utf8.ValidString(titleQuery) || strings.ContainsRune(titleQuery, 0) {
+	textQuery := strings.TrimSpace(params.Get("q"))
+	if len(textQuery) > opdsSearchMaxBytes || !utf8.ValidString(textQuery) || strings.ContainsRune(textQuery, 0) {
 		return handleError(c, &services.ValidationError{Field: "q", Message: "must be valid UTF-8 text of at most 1024 bytes without null characters"})
 	}
 	sort, err := opdsSortParam(params)
@@ -388,7 +391,7 @@ func (h opdsHandler) Catalog(c *echo.Context) error {
 	recentlyAdded := sort == opdsRecentSort
 	_, offset := parsePagination(c)
 	page, err := h.repo.ListEPUBs(c.Request().Context(), access, db.OPDSAcquisitionFilter{
-		CollectionID: collectionID, TitleQuery: titleQuery, RecentlyAdded: recentlyAdded,
+		CollectionID: collectionID, TextQuery: textQuery, RecentlyAdded: recentlyAdded,
 	}, opdsPageSize+1, offset)
 	if errors.Is(err, db.ErrOPDSCollectionNotFound) {
 		return handleError(c, db.ErrNotFound)
@@ -401,43 +404,52 @@ func (h opdsHandler) Catalog(c *echo.Context) error {
 		Title:     access.LibraryName,
 		XMLNSOPDS: "http://opds-spec.org/2010/catalog",
 		Links: []opdsLink{
-			{Rel: "self", Href: opdsPageURL(offset, titleQuery, sort, collectionID), Type: opdsFeedMediaType},
+			{Rel: "self", Href: opdsPageURL(offset, textQuery, sort, collectionID), Type: opdsFeedMediaType},
 			{Rel: "start", Href: opdsBrowsePath, Type: opdsBrowseMediaType},
 			{Rel: "search", Href: opdsSearchPath + opdsQuery(0, "", sort, collectionID), Type: opdsSearchMediaType},
-			{Rel: opdsFacetRel, Href: opdsPageURL(0, titleQuery, "", collectionID), Type: opdsFeedMediaType, Title: "Title", FacetGroup: "Sort", ActiveFacet: !recentlyAdded},
-			{Rel: opdsFacetRel, Href: opdsPageURL(0, titleQuery, opdsRecentSort, collectionID), Type: opdsFeedMediaType, Title: "Recently added", FacetGroup: "Sort", ActiveFacet: recentlyAdded},
+			{Rel: opdsFacetRel, Href: opdsPageURL(0, textQuery, "", collectionID), Type: opdsFeedMediaType, Title: "Title", FacetGroup: "Sort", ActiveFacet: !recentlyAdded},
+			{Rel: opdsFacetRel, Href: opdsPageURL(0, textQuery, opdsRecentSort, collectionID), Type: opdsFeedMediaType, Title: "Recently added", FacetGroup: "Sort", ActiveFacet: recentlyAdded},
 		},
 	}
 	if collectionID != 0 {
 		feed.ID += ":collection:" + strconv.FormatInt(collectionID, 10)
 		feed.Title = page.CollectionName
 	}
-	if titleQuery != "" {
-		feed.ID += ":search:" + url.PathEscape(titleQuery)
+	if textQuery != "" {
+		feed.ID += ":search:" + url.PathEscape(textQuery)
 	}
 	items := page.Entries
 	if len(items) > opdsPageSize {
-		feed.Links = append(feed.Links, opdsLink{Rel: "next", Href: opdsPageURL(offset+opdsPageSize, titleQuery, sort, collectionID), Type: opdsFeedMediaType})
+		feed.Links = append(feed.Links, opdsLink{Rel: "next", Href: opdsPageURL(offset+opdsPageSize, textQuery, sort, collectionID), Type: opdsFeedMediaType})
 		items = items[:opdsPageSize]
 	}
-	updated := time.Unix(0, 0)
 	for _, item := range items {
-		if item.PublishedAt.Time.After(updated) {
-			updated = item.PublishedAt.Time
-		}
 		copyPath := "/opds/epubs/" + item.AssetID
 		links := []opdsLink{{Rel: opdsAcquisitionRel, Href: copyPath, Type: "application/epub+zip"}}
 		if item.HasCover {
 			links = append(links, opdsLink{Rel: opdsImageRel, Href: copyPath + "/cover", Type: opdsCoverMediaType})
 		}
-		feed.Entries = append(feed.Entries, opdsEntry{
+		entry := opdsEntry{
 			ID: "urn:uuid:" + item.AssetID, Title: opdsEntryTitle(item.Title, item.AssetID),
 			Authors: opdsEntryAuthors(item.Authors),
 			Updated: item.PublishedAt.Time.UTC().Format(time.RFC3339),
 			Links:   links,
-		})
+		}
+		if item.Description != "" {
+			entry.Content = &opdsTextContent{Type: "text", Text: item.Description}
+		}
+		feed.Entries = append(feed.Entries, entry)
 	}
-	return writeOPDSFeed(c, feed, updated, opdsFeedMediaType)
+	return writeOPDSFeed(c, feed, opdsFeedUpdated(page.FeedUpdated), opdsFeedMediaType)
+}
+
+// opdsFeedUpdated returns the feed's updated timestamp, keeping the epoch
+// placeholder for an empty catalog.
+func opdsFeedUpdated(feedUpdated models.UnixTime) time.Time {
+	if feedUpdated.Time.IsZero() {
+		return time.Unix(0, 0)
+	}
+	return feedUpdated.Time
 }
 
 func writeOPDSFeed(c *echo.Context, feed opdsFeed, updated time.Time, mediaType string) error {
@@ -447,18 +459,69 @@ func writeOPDSFeed(c *echo.Context, feed opdsFeed, updated time.Time, mediaType 
 	if err != nil {
 		return handleError(c, err)
 	}
-	return writeOPDSBody(c, mediaType, append([]byte(xml.Header), document...))
+	return writeOPDSBody(c, mediaType, append([]byte(xml.Header), document...), updated)
 }
 
-func writeOPDSBody(c *echo.Context, mediaType string, body []byte) error {
+// writeOPDSBody writes an OPDS feed or cover with a strong ETag derived from
+// the exact bytes, so a conditional request can revalidate with a 304 instead
+// of reading the body again.
+func writeOPDSBody(c *echo.Context, mediaType string, body []byte, lastModified time.Time) error {
 	header := c.Response().Header()
 	header.Set(echo.HeaderXContentTypeOptions, "nosniff")
+	etag := opdsBodyETag(body)
+	header.Set("ETag", etag)
+	header.Set(echo.HeaderCacheControl, opdsRevalidateCachePolicy)
+	if !lastModified.IsZero() {
+		header.Set(echo.HeaderLastModified, lastModified.UTC().Format(http.TimeFormat))
+	}
+	if opdsNotModified(c.Request(), etag, lastModified) {
+		header.Del(echo.HeaderContentLength)
+		return c.NoContent(http.StatusNotModified)
+	}
 	header.Set(echo.HeaderContentLength, strconv.Itoa(len(body)))
 	if c.Request().Method == http.MethodHead {
 		header.Set(echo.HeaderContentType, mediaType)
 		return c.NoContent(http.StatusOK)
 	}
 	return c.Blob(http.StatusOK, mediaType, body)
+}
+
+// opdsBodyETag derives a strong ETag from the exact response bytes, so a 304
+// can only be answered for a byte-identical representation.
+func opdsBodyETag(body []byte) string {
+	sum := sha256.Sum256(body)
+	return `"` + hex.EncodeToString(sum[:]) + `"`
+}
+
+// opdsNotModified applies the request's conditional validators to the current
+// representation. If-None-Match takes precedence over If-Modified-Since; a
+// non-matching If-None-Match forces the body. Last-Modified is an HTTP date,
+// so the comparison truncates the stored timestamp to whole seconds.
+func opdsNotModified(req *http.Request, etag string, lastModified time.Time) bool {
+	ifNoneMatch := req.Header.Get("If-None-Match")
+	if ifNoneMatch != "" {
+		return opdsIfNoneMatchSatisfied(ifNoneMatch, etag)
+	}
+	if lastModified.IsZero() {
+		return false
+	}
+	since, err := http.ParseTime(req.Header.Get("If-Modified-Since"))
+	if err != nil {
+		return false
+	}
+	return !lastModified.Truncate(time.Second).After(since)
+}
+
+// opdsIfNoneMatchSatisfied reports whether any listed entity tag matches the
+// current representation's ETag under RFC 9110 weak comparison.
+func opdsIfNoneMatchSatisfied(ifNoneMatch, etag string) bool {
+	for candidate := range strings.SplitSeq(ifNoneMatch, ",") {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "*" || strings.TrimPrefix(candidate, "W/") == etag {
+			return true
+		}
+	}
+	return false
 }
 
 func opdsEPUBFilename(title string, assetID uuid.UUID) (string, string) {
@@ -527,5 +590,5 @@ func (h opdsHandler) Cover(c *echo.Context) error {
 	if err != nil {
 		return handleUploadError(c, err)
 	}
-	return writeOPDSBody(c, opdsCoverMediaType, body)
+	return writeOPDSBody(c, opdsCoverMediaType, body, time.Time{})
 }
