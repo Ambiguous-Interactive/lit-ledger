@@ -194,9 +194,10 @@ func TestOPDSCoverFollowsPublishedCopyAccess(t *testing.T) {
 	res := doRequestRaw(t, e, http.MethodGet, cover, "", "", read)
 	img, err := jpeg.Decode(bytes.NewReader(res.Body.Bytes()))
 	if err != nil || res.Code != http.StatusOK || img.Bounds().Dx() != 16 || img.Bounds().Dy() != 24 ||
-		res.Header().Get("Content-Type") != "image/jpeg" || res.Header().Get("Cache-Control") != "private, no-store" ||
-		res.Header().Get("X-Content-Type-Options") != "nosniff" {
-		t.Fatalf("cover response status = %d, error = %v, headers = %v", res.Code, err, res.Header())
+		res.Header().Get("Content-Type") != "image/jpeg" || res.Header().Get("Cache-Control") != "private, no-cache" ||
+		res.Header().Get("X-Content-Type-Options") != "nosniff" || res.Header().Get("ETag") == "" ||
+		res.Header().Get("Last-Modified") != "" {
+		t.Fatalf("cover response status = %d, error = %v, headers = %v, want an ETag and no Last-Modified", res.Code, err, res.Header())
 	}
 	r, g, b, _ := img.At(0, 0).RGBA()
 	if r < 0xe800 || g < 0xe800 || b < 0xe800 {
@@ -208,13 +209,18 @@ func TestOPDSCoverFollowsPublishedCopyAccess(t *testing.T) {
 	}
 	head := doRequestRaw(t, e, http.MethodHead, cover, "", "", read)
 	if head.Code != http.StatusOK || head.Body.Len() != 0 || head.Header().Get("Content-Type") != "image/jpeg" ||
-		head.Header().Get("Cache-Control") != "private, no-store" ||
+		head.Header().Get("Cache-Control") != "private, no-cache" || head.Header().Get("ETag") != res.Header().Get("ETag") ||
 		head.Header().Get("Content-Length") != fmt.Sprint(res.Body.Len()) || head.Header().Get("Content-Length") != res.Header().Get("Content-Length") {
 		t.Fatalf("cover HEAD = %d, %s", head.Code, head.Body)
 	}
+	revalidating := map[string]string{"Authorization": read["Authorization"], "If-None-Match": res.Header().Get("ETag")}
+	if got := doRequestRaw(t, e, http.MethodGet, cover, "", "", revalidating); got.Code != http.StatusNotModified ||
+		got.Body.Len() != 0 || got.Header().Get("ETag") != res.Header().Get("ETag") {
+		t.Fatalf("cover revalidation = %d, headers = %v, want a 304 with the same ETag", got.Code, got.Header())
+	}
 	withRange := map[string]string{"Authorization": read["Authorization"], "Range": "bytes=1000000-"}
 	if got := doRequestRaw(t, e, http.MethodGet, cover, "", "", withRange); got.Code != http.StatusOK ||
-		got.Header().Get("Cache-Control") != "private, no-store" || !bytes.Equal(got.Body.Bytes(), res.Body.Bytes()) {
+		got.Header().Get("Cache-Control") != "private, no-cache" || !bytes.Equal(got.Body.Bytes(), res.Body.Bytes()) {
 		t.Fatalf("cover request with Range = %d, headers = %v, expected the full private cover", got.Code, got.Header())
 	}
 	for _, q := range []struct {

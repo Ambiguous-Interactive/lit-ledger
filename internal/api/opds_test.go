@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Ambiguous-Interactive/lit-ledger/internal/api"
@@ -170,7 +171,8 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 	seedOPDSEntryAuthor(work, "Poe & Co. <Authors>", "Poe, Poe &")
 	seedOPDSEntryAuthor(work, "Ann Leckie", "Leckie, Ann")
 	workAuthors := []string{"Ann Leckie", "Poe & Co. <Authors>"}
-	normalizedWork := seedBookAuthzBook(t, database, models.Book{Title: normalizedTitle, Source: "manual", LibraryID: first.ID})
+	const normalizedDescription = "A curated blurb with <tags> & entities for the reader."
+	normalizedWork := seedBookAuthzBook(t, database, models.Book{Title: normalizedTitle, Description: normalizedDescription, Source: "manual", LibraryID: first.ID})
 	longWork := seedBookAuthzBook(t, database, models.Book{Title: longTitle, Source: "manual", LibraryID: first.ID})
 	otherWork := seedBookAuthzBook(t, database, models.Book{Title: "Second library EPUB", Source: "manual", LibraryID: second.ID})
 	pendingWork := seedBookAuthzBook(t, database, models.Book{Title: "Pending EPUB", Source: "manual", LibraryID: first.ID})
@@ -184,7 +186,9 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 		id          string
 		publishedAt int64
 	}{
-		{longAssetID, 1700000001000},
+		// Sub-second precision: the feed's Last-Modified is a whole-second
+		// HTTP date, and revalidating against it must still answer 304.
+		{longAssetID, 1700000001999},
 		{otherAssetID, 1700000002000},
 		{normalizedAssetID, 1700000003000},
 		{foreignID, 1700000004000},
@@ -197,7 +201,8 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 	download := func(id string) string { return catalog + "/epubs/" + id }
 	feed := doRequestRaw(t, e, http.MethodGet, catalog, "", "", basic)
 	if feed.Code != http.StatusOK || !strings.Contains(feed.Header().Get("Content-Type"), "kind=acquisition") ||
-		feed.Header().Get("Cache-Control") != "private, no-store" {
+		feed.Header().Get("Cache-Control") != "private, no-cache" || feed.Header().Get("ETag") == "" ||
+		feed.Header().Get("Last-Modified") == "" {
 		t.Fatalf("catalog returned %d, headers %v: %s", feed.Code, feed.Header(), feed.Body)
 	}
 	type catalogLink struct {
@@ -227,13 +232,18 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 	type expectedCopy struct {
 		id, title, label, stem, asciiStem, bytes string
 		authors                                  []string
+		description                              string
 	}
+	// Sorted below by title then copy ID: the long title ("100%2F! …")
+	// sorts before "A & B …", so copies[1:3] are the two copies of work —
+	// the only ones carrying authors — and copies[3] is the normalized
+	// copy with the description.
 	copies := []expectedCopy{
 		{id: assetID, title: title, label: title + " - " + assetID, stem: title, asciiStem: normalizedTitle, bytes: epub, authors: workAuthors},
 		{id: otherAssetID, title: title, label: title + " - " + otherAssetID, stem: title, asciiStem: normalizedTitle, bytes: otherEPUB, authors: workAuthors},
 		{
 			id: normalizedAssetID, title: normalizedTitle, label: normalizedTitle + " - " + normalizedAssetID,
-			stem: normalizedTitle, asciiStem: normalizedTitle, bytes: otherEPUB,
+			stem: normalizedTitle, asciiStem: normalizedTitle, bytes: otherEPUB, description: normalizedDescription,
 		},
 		{
 			id: longAssetID, title: longTitle, label: longAssetID + " - " + longTitle,
@@ -257,7 +267,11 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 		}
 		for i, copy := range wanted {
 			entry := page.Entries[i]
-			if entry.Title != copy.label || len(entry.Links) != 1 {
+			wantType := ""
+			if copy.description != "" {
+				wantType = "text"
+			}
+			if entry.Title != copy.label || len(entry.Links) != 1 || entry.Content.Type != wantType || entry.Content.Text != copy.description {
 				t.Fatalf("unexpected catalog entry for %s: %+v", copy.id, entry)
 			}
 			authors := make([]string, len(entry.Authors))
@@ -274,6 +288,142 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 		}
 	}
 	expectEntries(feed.Body.Bytes(), copies)
+
+	// Search matches author-role names in any spelling, so a device search
+	// for an author finds the same copies the catalog lists them under.
+	for _, tc := range []struct {
+		query string
+		want  []expectedCopy
+	}{
+		{"Leckie", copies[1:3]},
+		{"leckie, ann", copies[1:3]},
+		{"Poe & Co.", copies[1:3]},
+		{"Banks", nil},
+	} {
+		expectEntries([]byte(check(http.MethodGet, catalog+"?q="+url.QueryEscape(tc.query), "", basic, http.StatusOK)), tc.want)
+	}
+	// Conditional requests revalidate the feed by bytes: a matching ETag or
+	// the feed's Last-Modified answer 304, anything else gets the body.
+	catalogETag := feed.Header().Get("ETag")
+	lastModified := feed.Header().Get("Last-Modified")
+	auth := map[string]string{"Authorization": basic["Authorization"]}
+	// A query that matches nothing leaves the feed at the documented epoch
+	// placeholder, distinct from a real catalog timestamp, and carries no
+	// Last-Modified: removals cannot advance a maximum, so date-based
+	// revalidation must not 304 a scope that just emptied.
+	empty := doRequestRaw(t, e, http.MethodGet, catalog+"?q=%25_", "", "", basic)
+	if empty.Code != http.StatusOK || !strings.Contains(empty.Body.String(), "<updated>1970-01-01T00:00:00Z</updated>") ||
+		empty.Header().Get("Last-Modified") != "" {
+		t.Fatalf("empty filtered catalog returned %d, headers %v, want the epoch feed timestamp and no Last-Modified: %s", empty.Code, empty.Header(), empty.Body)
+	}
+	datedEmpty := maps.Clone(auth)
+	datedEmpty["If-Modified-Since"] = lastModified
+	if got := doRequestRaw(t, e, http.MethodGet, catalog+"?q=%25_", "", "", datedEmpty); got.Code != http.StatusOK ||
+		len(got.Body.Bytes()) == 0 {
+		t.Fatalf("revalidation of an emptied scope returned %d, want the current empty feed body", got.Code)
+	}
+	for name, headers := range map[string]map[string]string{
+		"matching etag": {"If-None-Match": catalogETag},
+		"weak etag":     {"If-None-Match": "W/" + catalogETag},
+		"etag list":     {"If-None-Match": `"beef", ` + catalogETag},
+		"etag star":     {"If-None-Match": "*"},
+		// A raw DQUOTE terminates an opaque tag (no escape mechanism), so
+		// this list is a backslash-tag plus the current ETag.
+		"backslash-terminated tag": {"If-None-Match": "\"a\\\"," + catalogETag},
+		"current last-modified":    {"If-Modified-Since": lastModified},
+	} {
+		t.Run("revalidates with "+name, func(t *testing.T) {
+			conditional := maps.Clone(auth)
+			maps.Copy(conditional, headers)
+			notModified := doRequestRaw(t, e, http.MethodGet, catalog, "", "", conditional)
+			if notModified.Code != http.StatusNotModified || notModified.Body.Len() != 0 ||
+				notModified.Header().Get("ETag") != catalogETag || notModified.Header().Get("Cache-Control") != "private, no-cache" ||
+				notModified.Header().Get("Content-Length") != "" {
+				t.Fatalf("catalog with %s returned %d, headers %v", name, notModified.Code, notModified.Header())
+			}
+		})
+	}
+	for name, headers := range map[string]map[string]string{
+		"stale etag":    {"If-None-Match": `"deadbeef"`},
+		"older date":    {"If-Modified-Since": "Mon, 02 Jan 2006 15:04:05 GMT"},
+		"broken date":   {"If-Modified-Since": "not a date"},
+		"mismatch only": {"If-Modified-Since": lastModified, "If-None-Match": `"deadbeef"`},
+		// Commas and asterisks inside a quoted opaque tag are not list
+		// separators, so this single tag must not match as a wildcard.
+		"quoted wildcard": {"If-None-Match": `"a,*,` + catalogETag[1:]},
+	} {
+		t.Run("serves the body with "+name, func(t *testing.T) {
+			conditional := maps.Clone(auth)
+			maps.Copy(conditional, headers)
+			modified := doRequestRaw(t, e, http.MethodGet, catalog, "", "", conditional)
+			if modified.Code != http.StatusOK || modified.Body.Len() != len(feed.Body.Bytes()) {
+				t.Fatalf("catalog with %s returned %d, %d body bytes", name, modified.Code, modified.Body.Len())
+			}
+		})
+	}
+	headCatalog := doRequestRaw(t, e, http.MethodHead, catalog, "", "", auth)
+	if headCatalog.Code != http.StatusOK || headCatalog.Body.Len() != 0 ||
+		headCatalog.Header().Get("ETag") != catalogETag ||
+		headCatalog.Header().Get("Content-Length") != fmt.Sprint(feed.Body.Len()) {
+		t.Fatalf("unexpected catalog HEAD response: %v", headCatalog.Result())
+	}
+	headConditional := maps.Clone(auth)
+	headConditional["If-None-Match"] = catalogETag
+	if got := doRequestRaw(t, e, http.MethodHead, catalog, "", "", headConditional); got.Code != http.StatusNotModified {
+		t.Fatalf("catalog HEAD with the stored ETag returned %d, want 304", got.Code)
+	}
+	// The ETag pins the exact bytes: a curated edit flips it and the stale
+	// validator gets the changed body, restoring the description (and the
+	// book's edit time, which feeds the timestamp) restores the validator
+	// byte-for-byte, while the search description carries no Last-Modified.
+	var originalUpdatedAt models.UnixTime
+	if err := database.Reader().QueryRowContext(t.Context(),
+		database.Dialect().RewritePlaceholders(`SELECT updated_at FROM books WHERE title = ?`), normalizedTitle).
+		Scan(&originalUpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	// A book edit moves the feed's Last-Modified, so date-based revalidation
+	// observes curator edits too, not just new publications.
+	originalModified, parseErr := http.ParseTime(lastModified)
+	if parseErr != nil {
+		t.Fatalf("catalog Last-Modified %q is not an HTTP date: %v", lastModified, parseErr)
+	}
+	bumpedUpdatedAt := models.FromUnixMilli(originalModified.Add(time.Hour).UnixMilli())
+	if _, err := database.Writer().ExecContext(t.Context(),
+		database.Dialect().RewritePlaceholders(`UPDATE books SET description = ?, updated_at = ? WHERE title = ?`),
+		"Edited after the first fetch.", bumpedUpdatedAt, normalizedTitle); err != nil {
+		t.Fatal(err)
+	}
+	changed := doRequestRaw(t, e, http.MethodGet, catalog, "", "", auth)
+	if changed.Code != http.StatusOK || changed.Header().Get("ETag") == catalogETag {
+		t.Fatalf("catalog after a description edit = %d with the old ETag %q", changed.Code, changed.Header().Get("ETag"))
+	}
+	changedModified, err := http.ParseTime(changed.Header().Get("Last-Modified"))
+	if err != nil || !changedModified.After(originalModified) {
+		t.Fatalf("description edit left Last-Modified at %v, want it after %v (headers %v)", changedModified, originalModified, changed.Header())
+	}
+	stale := maps.Clone(auth)
+	stale["If-None-Match"] = catalogETag
+	if got := doRequestRaw(t, e, http.MethodGet, catalog, "", "", stale); got.Code != http.StatusOK ||
+		got.Header().Get("ETag") == catalogETag || !strings.Contains(got.Body.String(), "Edited after the first fetch.") {
+		t.Fatalf("revalidation with a stale ETag returned %d, headers %v", got.Code, got.Header())
+	}
+	if _, err := database.Writer().ExecContext(t.Context(),
+		database.Dialect().RewritePlaceholders(`UPDATE books SET description = ?, updated_at = ? WHERE title = ?`),
+		normalizedDescription, originalUpdatedAt, normalizedTitle); err != nil {
+		t.Fatal(err)
+	}
+	restored := doRequestRaw(t, e, http.MethodGet, catalog, "", "", auth)
+	if restored.Code != http.StatusOK || restored.Header().Get("ETag") != catalogETag {
+		t.Fatalf("catalog after restoring the description = %d with ETag %q, want the original %q", restored.Code, restored.Header().Get("ETag"), catalogETag)
+	}
+	if got := doRequestRaw(t, e, http.MethodGet, catalog, "", "", stale); got.Code != http.StatusNotModified {
+		t.Fatalf("revalidation with the original ETag after restore returned %d, want 304", got.Code)
+	}
+	searchResponse := doRequestRaw(t, e, http.MethodGet, searchDescription, "", "", auth)
+	if searchResponse.Code != http.StatusOK || searchResponse.Header().Get("Last-Modified") != "" || searchResponse.Header().Get("ETag") == "" {
+		t.Fatalf("search description validators = %d, headers %v, want an ETag and no Last-Modified", searchResponse.Code, searchResponse.Header())
+	}
 
 	const browse = "/opds/browse"
 	collections := db.NewCollectionRepository(database)
@@ -298,7 +448,7 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 	check(http.MethodGet, browse, "", nil, http.StatusUnauthorized)
 	navigation := doRequestRaw(t, e, http.MethodGet, browse, "", "", basic)
 	if navigation.Code != http.StatusOK || !strings.Contains(navigation.Header().Get("Content-Type"), "kind=navigation") ||
-		navigation.Header().Get("Cache-Control") != "private, no-store" {
+		navigation.Header().Get("Cache-Control") != "private, no-cache" || navigation.Header().Get("ETag") == "" {
 		t.Fatalf("navigation returned %d, headers %v: %s", navigation.Code, navigation.Header(), navigation.Body)
 	}
 	var browsePage acquisitionPage
@@ -472,7 +622,7 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 	}
 	expectDeniedCatalog := func(reason string, access db.OPDSAccess) {
 		t.Helper()
-		if page, err := repository.ListEPUBs(t.Context(), access, db.OPDSAcquisitionFilter{TitleQuery: "Reader", RecentlyAdded: true}, 51, 0); !errors.Is(err, db.ErrNotFound) || len(page.Entries) != 0 {
+		if page, err := repository.ListEPUBs(t.Context(), access, db.OPDSAcquisitionFilter{TextQuery: "Reader", RecentlyAdded: true}, 51, 0); !errors.Is(err, db.ErrNotFound) || len(page.Entries) != 0 {
 			t.Errorf("catalog using %s returned %d copies and %v, want not found", reason, len(page.Entries), err)
 		}
 	}
@@ -553,7 +703,7 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 		description := doRequestRaw(t, e, http.MethodGet, requestOrigin+searchDescription, "", "", descriptionHeaders)
 		head := doRequestRaw(t, e, http.MethodHead, requestOrigin+searchDescription, "", "", descriptionHeaders)
 		if description.Code != http.StatusOK || description.Header().Get("Content-Type") != descriptionType ||
-			description.Header().Get("Cache-Control") != "private, no-store" ||
+			description.Header().Get("Cache-Control") != "private, no-cache" ||
 			head.Code != http.StatusOK || head.Body.Len() != 0 ||
 			head.Header().Get("Content-Length") != fmt.Sprint(description.Body.Len()) {
 			t.Fatalf("unexpected OpenSearch GET/HEAD responses: %v / %v", description.Result(), head.Result())
