@@ -2865,6 +2865,7 @@ function Settings() {
                                 <TableHead>Updated</TableHead>
                                 <TableHead>Unchanged</TableHead>
                                 <TableHead>Conflicted</TableHead>
+                                <TableHead>Metadata</TableHead>
                                 <TableHead>Started</TableHead>
                                 <TableHead>Completed</TableHead>
                               </TableRow>
@@ -2893,6 +2894,9 @@ function Settings() {
                                   <TableCell>{log.booksSkipped}</TableCell>
                                   <TableCell>
                                     {log.titleConflicts?.length ?? 0}
+                                  </TableCell>
+                                  <TableCell>
+                                    {log.fieldConflicts?.length ?? 0}
                                   </TableCell>
                                   <TableCell className="text-muted-foreground">
                                     {formatDate(log.startedAt)}

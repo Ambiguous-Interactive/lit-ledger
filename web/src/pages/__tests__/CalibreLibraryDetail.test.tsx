@@ -101,6 +101,63 @@ describe("CalibreLibraryDetail", () => {
     ).toBeInTheDocument();
   });
 
+  it("shows metadata field conflicts with both sides named", async () => {
+    seed(7);
+    server.use(
+      http.get("/api/calibre/libraries/7", () =>
+        HttpResponse.json({
+          data: {
+            id: 7,
+            ownerLibraryId: 1,
+            name: "Primary",
+            libraryPath: "/data/cal",
+            isActive: true,
+            currentFieldConflicts: [
+              {
+                calibreBookId: 12,
+                bookId: 21,
+                field: "description",
+                sourceValue: "Calibre rewrote it",
+                catalogValue: "Curator wrote this",
+              },
+              {
+                calibreBookId: 12,
+                bookId: 21,
+                field: "seriesPosition",
+                sourceValue: "7",
+                catalogValue: "",
+              },
+            ],
+            createdAt: "2024-01-01T00:00:00Z",
+            updatedAt: "2024-01-01T00:00:00Z",
+          },
+        }),
+      ),
+      http.get("/api/calibre/libraries/7/sync/history", () =>
+        HttpResponse.json({
+          data: [],
+          meta: { total: 0, limit: 0, offset: 0 },
+        }),
+      ),
+    );
+
+    renderWithProviders(<CalibreLibraryDetail />, {
+      initialEntries: ["/calibre/libraries/7"],
+      routePath: "/calibre/libraries/:id",
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: "Metadata conflicts" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Description")).toBeInTheDocument();
+    expect(screen.getByText("Series position")).toBeInTheDocument();
+    expect(screen.getByText("Calibre rewrote it")).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Curator wrote this" }),
+    ).toHaveAttribute("href", "/books/21/edit");
+    expect(screen.getByText("(empty)")).toBeInTheDocument();
+  });
+
   it("exposes library-specific names on status badges", async () => {
     server.use(
       http.get("/api/calibre/libraries/9", () =>

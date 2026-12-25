@@ -522,7 +522,7 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 		formats := []CalibreFormatAsset{{
 			Format: "epub", EditionFormat: "epub", Path: "moved/book.epub", Hash: strings.Repeat("6", 64), Size: 123,
 		}}
-		if _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, library.LibraryPath, book.Title, uuid, cover, formats); err != nil {
+		if _, _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, library.LibraryPath, book.Title, uuid, cover, formats, CalibreSourceFields{}); err != nil {
 			t.Fatal(err)
 		}
 		if err := repo.WithdrawMappedAssets(ctx, mapping.ID, library.LibraryPath); err != nil {
@@ -547,7 +547,7 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 		if err != nil || !managed || len(locations) != 0 {
 			t.Fatalf("cover recovery published unverified formats: %+v, managed=%v, err=%v", locations, managed, err)
 		}
-		if _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, library.LibraryPath, book.Title, uuid, cover, formats); err != nil {
+		if _, _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, library.LibraryPath, book.Title, uuid, cover, formats, CalibreSourceFields{}); err != nil {
 			t.Fatal(err)
 		}
 		locations, managed, err = repo.ListMediaLocations(ctx, bookID, "epub", "", "", 0)
@@ -679,7 +679,7 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 		}
 		format := CalibreFormatAsset{Format: "epub", EditionFormat: "epub", Path: "new/renamed.epub", Hash: newHash, Size: 100}
 		for _, wantChanged := range []bool{true, false} {
-			_, changed, err := repo.RefreshMappedBook(ctx, mapping.ID, assetLibrary.LibraryPath, book.Title, mapping.SourceBookUUID, "new/cover.jpg", []CalibreFormatAsset{format})
+			_, _, changed, err := repo.RefreshMappedBook(ctx, mapping.ID, assetLibrary.LibraryPath, book.Title, mapping.SourceBookUUID, "new/cover.jpg", []CalibreFormatAsset{format}, CalibreSourceFields{})
 			if err != nil || changed != wantChanged {
 				t.Fatalf("asset refresh changed = %v, err = %v, want changed = %v", changed, err, wantChanged)
 			}
@@ -711,7 +711,7 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 		if err := repo.UpdateLibrary(ctx, assetLibrary); err != nil {
 			t.Fatal(err)
 		}
-		_, changed, err := repo.RefreshMappedBook(ctx, mapping.ID, assetLibrary.LibraryPath, book.Title, mapping.SourceBookUUID, "", nil)
+		_, _, changed, err := repo.RefreshMappedBook(ctx, mapping.ID, assetLibrary.LibraryPath, book.Title, mapping.SourceBookUUID, "", nil, CalibreSourceFields{})
 		if err != nil || !changed {
 			t.Fatalf("inactive-library asset refresh changed = %v, err = %v", changed, err)
 		}
@@ -735,7 +735,7 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 		newTitle := book.Title + " corrected"
 		invalid := format
 		invalid.Hash = "invalid"
-		_, _, err = repo.RefreshMappedBook(ctx, mapping.ID, assetLibrary.LibraryPath, newTitle, mapping.SourceBookUUID, "returned/cover.jpg", []CalibreFormatAsset{invalid})
+		_, _, _, err = repo.RefreshMappedBook(ctx, mapping.ID, assetLibrary.LibraryPath, newTitle, mapping.SourceBookUUID, "returned/cover.jpg", []CalibreFormatAsset{invalid}, CalibreSourceFields{})
 		if err == nil {
 			t.Fatal("expected failure from invalid format hash")
 		}
@@ -744,7 +744,7 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 		}
 
 		format.Path = "returned/renamed.epub"
-		title, changed, err := repo.RefreshMappedBook(ctx, mapping.ID, assetLibrary.LibraryPath, newTitle, mapping.SourceBookUUID, "returned/cover.jpg", []CalibreFormatAsset{format})
+		title, _, changed, err := repo.RefreshMappedBook(ctx, mapping.ID, assetLibrary.LibraryPath, newTitle, mapping.SourceBookUUID, "returned/cover.jpg", []CalibreFormatAsset{format}, CalibreSourceFields{})
 		if err != nil || !changed || !title.Updated {
 			t.Fatalf("restoring assets and changing title returned %+v, changed=%v, err=%v", title, changed, err)
 		}
@@ -790,8 +790,8 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 			t.Fatal(err)
 		}
 		format := CalibreFormatAsset{Format: "pdf", EditionFormat: "pdf", Path: "tracked/book.pdf", Hash: strings.Repeat("b1", 32), Size: 100}
-		if _, _, err := repo.RefreshMappedBook(ctx, trackedMapping.ID, trackedSource.LibraryPath, calibreContractBookTitlePrefix+"Mixed asset locations",
-			trackedMapping.SourceBookUUID, "", []CalibreFormatAsset{format}); err != nil {
+		if _, _, _, err := repo.RefreshMappedBook(ctx, trackedMapping.ID, trackedSource.LibraryPath, calibreContractBookTitlePrefix+"Mixed asset locations",
+			trackedMapping.SourceBookUUID, "", []CalibreFormatAsset{format}, CalibreSourceFields{}); err != nil {
 			t.Fatal(err)
 		}
 
@@ -838,7 +838,7 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			changedTitle, changedAssets, err := repo.RefreshMappedBook(ctx, mapping.ID, beta.LibraryPath, title, newUUID, "", []CalibreFormatAsset{format})
+			changedTitle, _, changedAssets, err := repo.RefreshMappedBook(ctx, mapping.ID, beta.LibraryPath, title, newUUID, "", []CalibreFormatAsset{format}, CalibreSourceFields{})
 			if err != nil || changedTitle.Updated {
 				t.Fatalf("%s history returned title %+v, err=%v", tc.status, changedTitle, err)
 			}

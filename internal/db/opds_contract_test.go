@@ -550,14 +550,14 @@ func testLegacyOPDSCoverQueue(t *testing.T, uploads *UploadSessionRepository, ac
 	stale := media
 	stale.SHA256 = strings.Repeat("f", 64)
 	paths := EPUBCoverPaths{Extended: "legacy cover.webp"}
-	if err := uploads.FinishEPUBCoverIndex(ctx, covered, stale, paths); err != nil {
+	if err := uploads.FinishEPUBCoverIndex(ctx, covered, stale, paths, ""); err != nil {
 		t.Fatal(err)
 	}
 	assertPending(covered, coverless)
-	if err := uploads.FinishEPUBCoverIndex(ctx, covered, media, paths); err != nil {
+	if err := uploads.FinishEPUBCoverIndex(ctx, covered, media, paths, "fedcba0123456789fedcba0123456789fedcba0123456789fedcba0123456789"); err != nil {
 		t.Fatal(err)
 	}
-	if err := uploads.FinishEPUBCoverIndex(ctx, covered, media, EPUBCoverPaths{Legacy: "stale result.jpg"}); err != nil {
+	if err := uploads.FinishEPUBCoverIndex(ctx, covered, media, EPUBCoverPaths{Legacy: "stale result.jpg"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	assertPending(coverless)
@@ -584,7 +584,7 @@ func testLegacyOPDSCoverQueue(t *testing.T, uploads *UploadSessionRepository, ac
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := uploads.FinishEPUBCoverIndex(ctx, coverless, media, EPUBCoverPaths{}); err != nil {
+	if err := uploads.FinishEPUBCoverIndex(ctx, coverless, media, EPUBCoverPaths{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	assertPending()

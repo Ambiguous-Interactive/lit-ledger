@@ -118,7 +118,12 @@ revalidate before each use. The `Last-Modified` comparison uses whole-second
 HTTP-date precision, and the timestamp does not follow author-role or
 collection-membership changes; a device that must observe those immediately
 should revalidate with the ETag it stored —
-the ETag changes with every byte of the response. Downloads stay uncacheable and are sent with
+the ETag changes with every byte of the response. The server indexes each
+served cover's digest where the bytes are first produced, so a cover
+revalidation that matches is answered from that one indexed row without
+opening the stored EPUB again — on object-storage deployments, the repeat
+read that would otherwise be billed per catalog refresh simply does not
+happen. Downloads stay uncacheable and are sent with
 `Cache-Control: private, no-store`. Credentials are
 sent via HTTP Basic authentication with username `lit-ledger` and the generated
 password. The server checks current library access on each request.

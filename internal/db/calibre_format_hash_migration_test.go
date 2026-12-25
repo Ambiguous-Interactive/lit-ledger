@@ -48,6 +48,18 @@ func testCalibreFormatHashUpgrade(t *testing.T, dialectName string) {
 			t.Fatal(err)
 		}
 	}
+	// Seeding runs current-binary repository writes against the pre-upgrade
+	// schema. Later migrations whose columns those writes name are applied
+	// here through the recorded runner, so the state this test simulates
+	// stays exactly "the hash lookup has not run yet" while the seeding
+	// inserts keep working.
+	for _, name := range names {
+		if strings.HasSuffix(name, "_calibre_field_refresh.sql") {
+			if err := runMigrationWithDialect(ctx, database.Writer(), d, dir, name); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	repo := NewCalibreRepository(database)
 	books := NewBookRepository(database)
 	owner := &models.Library{Name: "Calibre upgrade"}
@@ -82,7 +94,7 @@ func testCalibreFormatHashUpgrade(t *testing.T, dialectName string) {
 			{Format: "azw3", EditionFormat: "other", Path: "copy.azw3", Hash: assetHash, Size: 1},
 			{Format: "epub", EditionFormat: "epub", Path: "copy.epub", Hash: digest, Size: 1},
 		}
-		if _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, root, label, label, "", assets); err != nil {
+		if _, _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, root, label, label, "", assets, CalibreSourceFields{}); err != nil {
 			t.Fatal(err)
 		}
 		logID, err := repo.CreateSyncLog(ctx, &models.CalibreSyncLog{LibraryID: lib.ID, Status: "completed"})
@@ -101,7 +113,7 @@ func testCalibreFormatHashUpgrade(t *testing.T, dialectName string) {
 			// The newer attempt already overwrote the file row. Its digest
 			// can make the old observation look corroborated.
 			assets[0].Hash = anchor
-			if _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, root, label, label, "", assets); err != nil {
+			if _, _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, root, label, label, "", assets, CalibreSourceFields{}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -120,7 +132,7 @@ func testCalibreFormatHashUpgrade(t *testing.T, dialectName string) {
 		}
 		if options.missing {
 			// Keep the UUID and root but mark the representative format unavailable.
-			if _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, root, label, label, "", assets[1:]); err != nil {
+			if _, _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, root, label, label, "", assets[1:], CalibreSourceFields{}); err != nil {
 				t.Fatal(err)
 			}
 		}

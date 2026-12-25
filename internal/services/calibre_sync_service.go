@@ -296,6 +296,10 @@ func (s *CalibreSyncService) GetLibrary(ctx context.Context, id int64) (*models.
 	if err != nil {
 		return nil, err
 	}
+	library.CurrentFieldConflicts, err = s.calibreRepo.CurrentFieldConflicts(ctx, id)
+	if err != nil {
+		return nil, err
+	}
 	return library, nil
 }
 
@@ -342,6 +346,10 @@ func (s *CalibreSyncService) UpdateLibrarySettings(ctx context.Context, id int64
 	}
 	s.publishLibraryEvent(ctx, eventbus.ActionUpdated, id)
 	library.CurrentTitleConflicts, err = s.calibreRepo.CurrentTitleConflicts(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	library.CurrentFieldConflicts, err = s.calibreRepo.CurrentFieldConflicts(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -709,6 +717,7 @@ func (s *CalibreSyncService) doSync(ctx context.Context, run *calibreSyncRun) (*
 		var observation calibreImportObservation
 		var importErr error
 		var isbn, sourceKey string
+		var mappedFields db.CalibreSourceFields
 		if mapping == nil {
 			observation, importErr = s.observeCalibreImport(ctx, cb, reader, formats)
 			isbn = observation.isbn
@@ -722,6 +731,14 @@ func (s *CalibreSyncService) doSync(ctx context.Context, run *calibreSyncRun) (*
 				if authors, err := reader.GetBookAuthors(ctx, cb.ID); err == nil {
 					sourceKey = calibreSourceWorkKey(sourceRoot, cb, authors, cb.PubDate.Format(time.DateOnly))
 				}
+			}
+			// The same sidecar enrichment an import observes feeds field
+			// ownership: a mapped book whose fields the curator never touched
+			// follows the source, and the rest record conflicts.
+			if mappedObservation, mappedErr := s.observeCalibreImport(ctx, cb, reader, formats); mappedErr != nil {
+				s.logger.Warn("calibre sync: field ownership skipped without a readable source", "calibreBookID", cb.ID, "error", mappedErr)
+			} else {
+				mappedFields = calibreSourceFields(cb, mappedObservation)
 			}
 		}
 		canonicalHash, additional := calibreFileMatchHashes(formatHashes)
@@ -794,14 +811,15 @@ func (s *CalibreSyncService) doSync(ctx context.Context, run *calibreSyncRun) (*
 				})
 			}
 			if mapping != nil {
-				title, assetsUpdated, err := s.refreshMappedBook(ctx, mapping, root.Name(), cb, cover, assets)
+				refresh, err := s.refreshMappedBook(ctx, mapping, root.Name(), cb, cover, assets, mappedFields)
 				if err != nil {
 					return fmt.Errorf("refreshing mapped Calibre book %d: %w", cb.ID, err)
 				}
-				if title.Conflict != nil {
-					syncLog.TitleConflicts = append(syncLog.TitleConflicts, *title.Conflict)
+				if refresh.title.Conflict != nil {
+					syncLog.TitleConflicts = append(syncLog.TitleConflicts, *refresh.title.Conflict)
 				}
-				sameBook = title.Conflict == nil || !title.Conflict.SourceIdentityChanged
+				syncLog.FieldConflicts = append(syncLog.FieldConflicts, refresh.fieldConflicts...)
+				sameBook = refresh.title.Conflict == nil || !refresh.title.Conflict.SourceIdentityChanged
 				verifiedFileSource = verifiedFileSource || (mayBindUUID && sameBook)
 				var isbnAdded bool
 				if sameBook && isbn != "" {
@@ -812,9 +830,9 @@ func (s *CalibreSyncService) doSync(ctx context.Context, run *calibreSyncRun) (*
 					}
 				}
 				switch {
-				case title.Updated || (sameBook && assetsUpdated) || isbnAdded:
+				case refresh.title.Updated || refresh.fieldsUpdated || (sameBook && refresh.assetsUpdated) || isbnAdded:
 					syncLog.BooksUpdated++
-				case title.Conflict == nil && err == nil:
+				case refresh.title.Conflict == nil && err == nil:
 					syncLog.BooksSkipped++
 				}
 				return err
@@ -827,7 +845,7 @@ func (s *CalibreSyncService) doSync(ctx context.Context, run *calibreSyncRun) (*
 				return nil
 			}
 			if cb.UUID != "" {
-				if _, _, err := s.calibreRepo.RefreshMappedBook(ctx, mapping.ID, root.Name(), cb.Title, cb.UUID, cover, assets); err != nil {
+				if _, _, _, err := s.calibreRepo.RefreshMappedBook(ctx, mapping.ID, root.Name(), cb.Title, cb.UUID, cover, assets, mappedFields); err != nil {
 					return fmt.Errorf("recording assets for Calibre book %d: %w", cb.ID, err)
 				}
 			}
@@ -880,15 +898,51 @@ func (s *CalibreSyncService) doSync(ctx context.Context, run *calibreSyncRun) (*
 	return snapshot, nil
 }
 
-func (s *CalibreSyncService) refreshMappedBook(ctx context.Context, mapping *models.CalibreBookMapping, root string, source *calibre.CalibreBook, cover string, assets []db.CalibreFormatAsset) (db.CalibreTitleRefresh, bool, error) {
+// calibreMappedRefresh carries one mapped-book refresh's outcomes into the
+// sync log accounting.
+type calibreMappedRefresh struct {
+	title          db.CalibreTitleRefresh
+	fieldConflicts []models.CalibreFieldConflict
+	fieldsUpdated  bool
+	assetsUpdated  bool
+}
+
+// calibreSourceFields reads the ownership-comparable source fields off an
+// observed Calibre book and its sidecar enrichment.
+func calibreSourceFields(cb *calibre.CalibreBook, observation calibreImportObservation) db.CalibreSourceFields {
+	fields := db.CalibreSourceFields{
+		Observed:    true,
+		Description: cb.Description,
+		Language:    cb.Language,
+		Publisher:   cb.Publisher,
+		Authors:     make([]db.CalibreSourceAuthor, 0, len(observation.authors)),
+	}
+	for _, author := range observation.authors {
+		fields.Authors = append(fields.Authors, db.CalibreSourceAuthor{Name: author.Name, Sort: author.Sort})
+	}
+	if cb.Rating != nil {
+		rating := *cb.Rating
+		fields.Rating = &rating
+	}
+	if cb.Series != nil && strings.TrimSpace(cb.Series.Name) != "" {
+		fields.Series = cb.Series.Name
+		fields.SeriesSort = cb.Series.Sort
+		position := cb.SeriesIndex
+		fields.SeriesPosition = &position
+	}
+	return fields
+}
+
+func (s *CalibreSyncService) refreshMappedBook(ctx context.Context, mapping *models.CalibreBookMapping, root string, source *calibre.CalibreBook, cover string, assets []db.CalibreFormatAsset, fields db.CalibreSourceFields) (calibreMappedRefresh, error) {
 	if mapping.SourceBookUUID != "" || source.UUID != "" {
-		return s.calibreRepo.RefreshMappedBook(ctx, mapping.ID, root, source.Title, source.UUID, cover, assets)
+		title, fieldConflicts, assetsUpdated, err := s.calibreRepo.RefreshMappedBook(ctx, mapping.ID, root, source.Title, source.UUID, cover, assets, fields)
+		return calibreMappedRefresh{title: title, fieldConflicts: fieldConflicts, assetsUpdated: assetsUpdated}, err
 	}
 	if mapping.SourceTitleBaseline != nil && *mapping.SourceTitleBaseline == source.Title {
-		return db.CalibreTitleRefresh{}, false, nil
+		return calibreMappedRefresh{}, nil
 	}
 	title, err := s.calibreRepo.RefreshMappedTitle(ctx, mapping.ID, source.Title, source.UUID)
-	return title, false, err
+	return calibreMappedRefresh{title: title}, err
 }
 
 func mappedAssetPaths(root *os.Root, source *calibre.CalibreBook, formats map[string]calibreFormatRecord) (string, []db.CalibreFormatAsset) {
@@ -1534,6 +1588,14 @@ func (s *CalibreSyncService) importBook(
 		LastSyncAt:          models.Now(),
 		SourceTitleBaseline: &cb.Title,
 		SourceBookUUID:      cb.UUID,
+	}
+	// Seeding the field baseline at import gives every imported book field
+	// ownership from day one: the first re-sync refreshes or conflicts against
+	// real observed values instead of adopting blindly.
+	if baseline, err := db.MarshalCalibreFieldsBaseline(calibreSourceFields(cb, observation)); err == nil {
+		mapping.SourceFieldsBaseline = &baseline
+	} else {
+		s.logger.Warn("calibre sync: field baseline not seeded", "calibreBookID", cb.ID, "error", err)
 	}
 	if cb.UUID == "" && result.existingSource {
 		// An archived legacy key can recover its catalog mapping after ID

@@ -16,6 +16,7 @@ import (
 	"image/png"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -222,6 +223,49 @@ func TestOPDSCoverFollowsPublishedCopyAccess(t *testing.T) {
 	if got := doRequestRaw(t, e, http.MethodGet, cover, "", "", withRange); got.Code != http.StatusOK ||
 		got.Header().Get("Cache-Control") != "private, no-cache" || !bytes.Equal(got.Body.Bytes(), res.Body.Bytes()) {
 		t.Fatalf("cover request with Range = %d, headers = %v, expected the full private cover", got.Code, got.Header())
+	}
+	// A matching If-None-Match validates from the indexed served-cover
+	// digest: with the stored EPUB renamed away, the 304 still answers while
+	// an unconditional GET proves the bytes are really gone — the storage
+	// read and decode the digest saves are the whole difference.
+	storedObject := filepath.Join(mediaRoot, "library-asset-"+with+".epub")
+	if err := os.Rename(storedObject, storedObject+".away"); err != nil {
+		t.Fatal(err)
+	}
+	if got := doRequestRaw(t, e, http.MethodGet, cover, "", "", revalidating); got.Code != http.StatusNotModified ||
+		got.Header().Get("ETag") != res.Header().Get("ETag") || got.Body.Len() != 0 {
+		t.Fatalf("digest revalidation without the stored EPUB = %d, headers %v, want a 304 from the indexed digest", got.Code, got.Header())
+	}
+	if got := doRequestRaw(t, e, http.MethodGet, cover, "", "", read); got.Code != http.StatusNotFound {
+		t.Fatalf("unconditional cover with the stored EPUB removed = %d, want 404", got.Code)
+	}
+	if err := os.Rename(storedObject+".away", storedObject); err != nil {
+		t.Fatal(err)
+	}
+	// A row an older binary wrote without a digest backfills from its first
+	// full read, and the backfilled digest equals the served body's ETag.
+	if _, err := database.Writer().ExecContext(t.Context(),
+		`UPDATE storage_assets SET epub_cover_sha256 = NULL WHERE id = ?`, with); err != nil {
+		t.Fatal(err)
+	}
+	refetched := doRequestRaw(t, e, http.MethodGet, cover, "", "", read)
+	if refetched.Code != http.StatusOK || !bytes.Equal(refetched.Body.Bytes(), res.Body.Bytes()) ||
+		refetched.Header().Get("ETag") != res.Header().Get("ETag") {
+		t.Fatalf("cover refetch after clearing the digest = %d, want byte-identical bytes and the same ETag", refetched.Code)
+	}
+	var backfilled *string
+	if err := database.Reader().QueryRowContext(t.Context(),
+		`SELECT epub_cover_sha256 FROM storage_assets WHERE id = ?`, with).Scan(&backfilled); err != nil ||
+		backfilled == nil || *backfilled != strings.Trim(res.Header().Get("ETag"), `"`) {
+		t.Fatalf("backfilled digest = %v, error = %v, want the served digest %q", backfilled, err, strings.Trim(res.Header().Get("ETag"), `"`))
+	}
+	if got := doRequestRaw(t, e, http.MethodGet, cover, "", "", revalidating); got.Code != http.StatusNotModified {
+		t.Fatalf("revalidation after the backfill = %d, want the digest fast path", got.Code)
+	}
+	stale := map[string]string{"Authorization": read["Authorization"], "If-None-Match": `"0000000000000000000000000000000000000000000000000000000000000000"`}
+	if got := doRequestRaw(t, e, http.MethodGet, cover, "", "", stale); got.Code != http.StatusOK ||
+		!bytes.Equal(got.Body.Bytes(), res.Body.Bytes()) {
+		t.Fatalf("cover revalidation with a stale ETag = %d, want the byte-identical JPEG", got.Code)
 	}
 	for _, q := range []struct {
 		path    string

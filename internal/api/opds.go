@@ -472,24 +472,36 @@ func writeOPDSFeed(c *echo.Context, feed opdsFeed, feedUpdated models.UnixTime, 
 // the exact bytes, so a conditional request can revalidate with a 304 instead
 // of reading the body again.
 func writeOPDSBody(c *echo.Context, mediaType string, body []byte, lastModified time.Time) error {
+	handled, err := opdsRevalidateHeaders(c, opdsBodyETag(body), lastModified)
+	if handled || err != nil {
+		return err
+	}
 	header := c.Response().Header()
-	header.Set(echo.HeaderXContentTypeOptions, "nosniff")
-	etag := opdsBodyETag(body)
-	header.Set("ETag", etag)
-	header.Set(echo.HeaderCacheControl, opdsRevalidateCachePolicy)
-	if !lastModified.IsZero() {
-		header.Set(echo.HeaderLastModified, lastModified.UTC().Format(http.TimeFormat))
-	}
-	if opdsNotModified(c.Request(), etag, lastModified) {
-		header.Del(echo.HeaderContentLength)
-		return c.NoContent(http.StatusNotModified)
-	}
 	header.Set(echo.HeaderContentLength, strconv.Itoa(len(body)))
 	if c.Request().Method == http.MethodHead {
 		header.Set(echo.HeaderContentType, mediaType)
 		return c.NoContent(http.StatusOK)
 	}
 	return c.Blob(http.StatusOK, mediaType, body)
+}
+
+// opdsRevalidateHeaders stamps the shared conditional-GET headers and, when
+// the request's validators match, answers 304 without a body. The persisted
+// served-cover digest lets the cover endpoint call this before it pays the
+// storage read; a false result falls through to the body write.
+func opdsRevalidateHeaders(c *echo.Context, etag string, lastModified time.Time) (bool, error) {
+	header := c.Response().Header()
+	header.Set(echo.HeaderXContentTypeOptions, "nosniff")
+	header.Set("ETag", etag)
+	header.Set(echo.HeaderCacheControl, opdsRevalidateCachePolicy)
+	if !lastModified.IsZero() {
+		header.Set(echo.HeaderLastModified, lastModified.UTC().Format(http.TimeFormat))
+	}
+	if !opdsNotModified(c.Request(), etag, lastModified) {
+		return false, nil
+	}
+	header.Del(echo.HeaderContentLength)
+	return true, c.NoContent(http.StatusNotModified)
 }
 
 // opdsBodyETag derives a strong ETag from the exact response bytes, so a 304
@@ -621,6 +633,16 @@ func (h opdsHandler) Cover(c *echo.Context) error {
 	id, err := parseOPDSID(c.Param("id"))
 	if err != nil {
 		return handleError(c, err)
+	}
+	// The persisted served-cover digest answers a matching If-None-Match
+	// from one indexed row read, skipping the EPUB open and JPEG re-encode
+	// that a full read pays on every catalog refresh.
+	if digest, eligible, err := h.uploads.service.OPDSCoverETag(c.Request().Context(), access, id); err != nil {
+		return handleUploadError(c, err)
+	} else if eligible {
+		if handled, err := opdsRevalidateHeaders(c, `"`+digest+`"`, time.Time{}); handled || err != nil {
+			return err
+		}
 	}
 	body, err := h.uploads.service.ReadOPDSEPUBCover(c.Request().Context(), access, id)
 	if err != nil {

@@ -41,25 +41,32 @@ func (s *UploadService) indexPublishedEPUBCover(ctx context.Context, id string) 
 	if err != nil {
 		return err
 	}
-	return s.sessions.FinishEPUBCoverIndex(ctx, id, media, coverPaths)
+	return s.sessions.FinishEPUBCoverIndex(ctx, id, media, coverPaths.paths, coverPaths.sha256)
 }
 
-func (s *UploadService) readLegacyEPUBCover(ctx context.Context, media db.PublishedEPUBMedia) (db.EPUBCoverPaths, error) {
+// epubCoverIndexResult carries the paths and served-JPEG digest from one
+// legacy-cover pass, so the finish write lands both atomically.
+type epubCoverIndexResult struct {
+	paths  db.EPUBCoverPaths
+	sha256 string
+}
+
+func (s *UploadService) readLegacyEPUBCover(ctx context.Context, media db.PublishedEPUBMedia) (epubCoverIndexResult, error) {
 	file, media, err := s.openPublishedEPUBMedia(ctx, media, nil)
 	if err != nil {
-		return db.EPUBCoverPaths{}, fmt.Errorf("opening library EPUB: %w", err)
+		return epubCoverIndexResult{}, fmt.Errorf("opening library EPUB: %w", err)
 	}
 	defer func() { _ = file.Close() }()
 	if err := verifyPublishedEPUB(ctx, file, media, io.Discard); err != nil {
-		return db.EPUBCoverPaths{}, err
+		return epubCoverIndexResult{}, err
 	}
 	if err := s.coverWork.Acquire(ctx, 1); err != nil {
-		return db.EPUBCoverPaths{}, err
+		return epubCoverIndexResult{}, err
 	}
 	defer s.coverWork.Release(1)
-	coverPaths, err := publishedEPUBCoverPaths(ctx, file, media.SizeBytes)
+	paths, art, err := publishedEPUBCoverArt(ctx, file, media.SizeBytes)
 	if err != nil {
-		return db.EPUBCoverPaths{}, fmt.Errorf("reading embedded cover: %w", err)
+		return epubCoverIndexResult{}, fmt.Errorf("reading embedded cover: %w", err)
 	}
-	return coverPaths, nil
+	return epubCoverIndexResult{paths: paths, sha256: servedCoverDigest(art)}, nil
 }
