@@ -298,6 +298,10 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 		{"Leckie", copies[1:3]},
 		{"leckie, ann", copies[1:3]},
 		{"Poe & Co.", copies[1:3]},
+		// Curated descriptions match too, punctuation included, any case.
+		{"curated blurb", copies[3:4]},
+		{"CURATED BLURB", copies[3:4]},
+		{"<tags> & entities", copies[3:4]},
 		{"Banks", nil},
 	} {
 		expectEntries([]byte(check(http.MethodGet, catalog+"?q="+url.QueryEscape(tc.query), "", basic, http.StatusOK)), tc.want)

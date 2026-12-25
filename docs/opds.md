@@ -67,8 +67,10 @@ as already synchronized, even when their exact locators differ.
 ## Browse and search
 
 To find an EPUB, open the catalog menu in KOReader and select **Search**.
-Enter part of its title or an author's name. A search with no results means
-the current library has no published EPUBs with a matching title or author.
+Enter part of its title, an author's name, or words from its curated
+description. A search with no results means
+the current library has no published EPUBs with a matching title, author, or
+description.
 Open the catalog menu and choose **Sort** → **Recently added** to see the
 newest copies published to the library first. Choose **Title** to return to
 alphabetical order. Both options also work in title-search results. Starting
@@ -79,8 +81,9 @@ To browse curated collections, use **Add catalog** again and enter
 have an OPDS credential, append `/browse` to its `/opds` URL to get the
 Collections URL.
 Select **All EPUBs** to open the full catalog, or select a collection to see
-its published EPUB copies. Search within a collection matches titles in that
-collection. A collection can be empty if none of its books has a published
+its published EPUB copies. Search within a collection matches titles,
+authors, and descriptions in that collection. A collection can be empty if
+none of its books has a published
 EPUB.
 
 ## Protocol
@@ -116,9 +119,13 @@ carry a `Last-Modified` and therefore honor `If-Modified-Since`. Responses are
 `Cache-Control: private, no-cache`, so a client may store them but must
 revalidate before each use. The `Last-Modified` comparison uses whole-second
 HTTP-date precision, and the timestamp does not follow author-role or
-collection-membership changes; a device that must observe those immediately
-should revalidate with the ETag it stored —
-the ETag changes with every byte of the response. The server indexes each
+collection-membership changes, nor membership changes inside search results
+— a title, author, or description edit can move a copy into or out of the
+matches without moving the feed's timestamp. A device that must observe
+those immediately should revalidate with the ETag it stored —
+the ETag changes with every byte of the response, so a copy whose presence
+in the results changed never revalidates as unchanged when the client sends
+`If-None-Match`. The server indexes each
 served cover's digest where the bytes are first produced, so a cover
 revalidation that matches is answered from that one indexed row without
 opening the stored EPUB again — on object-storage deployments, the repeat
@@ -143,7 +150,8 @@ it on a later pass. Refresh the OPDS catalog after the files have been checked.
 The feed's `search` link points to `/opds/search.xml`, an OpenSearch
 description that supports GET and HEAD with the same credential. The URL
 template sends `q` to the acquisition feed. The feed matches literal text
-within titles and author-role names, including punctuation, and trims
+within titles, author-role names, and curated descriptions, including
+punctuation, and trims
 surrounding whitespace. An author matches under either the displayed name
 or its sort spelling, in any ASCII letter case; editors and other roles do
 not match. Case matching follows the database's rules, which ignore ASCII

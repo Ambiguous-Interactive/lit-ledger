@@ -127,6 +127,13 @@ describe("CalibreLibraryDetail", () => {
                 sourceValue: "7",
                 catalogValue: "",
               },
+              {
+                calibreBookId: 12,
+                bookId: 21,
+                field: "tags",
+                sourceValue: "classic\x00space opera",
+                catalogValue: "classic",
+              },
             ],
             createdAt: "2024-01-01T00:00:00Z",
             updatedAt: "2024-01-01T00:00:00Z",
@@ -151,6 +158,7 @@ describe("CalibreLibraryDetail", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("Description")).toBeInTheDocument();
     expect(screen.getByText("Series position")).toBeInTheDocument();
+    expect(screen.getByText("Tags")).toBeInTheDocument();
     expect(screen.getByText("Calibre rewrote it")).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: "Curator wrote this" }),

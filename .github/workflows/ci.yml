@@ -1117,13 +1117,7 @@ jobs:
 
       - name: Record export provenance
         if: ${{ env.LIT_LEDGER_PUBLIC_EXPORT != '1' }}
-        run: |
-          {
-            echo '## Public export provenance'
-            echo '```json'
-            cat "$RUNNER_TEMP/export/.public-export.json"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+        run: scripts/record-export-provenance.sh "$RUNNER_TEMP/export"
 
   supervisor-integration:
     name: Supervisor Compose Integration

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/Ambiguous-Interactive/lit-ledger/internal/models"
@@ -85,6 +86,48 @@ func TestCalibreMappedFieldOwnershipContract(t *testing.T) {
 			rows, err := database.Reader().QueryContext(ctx,
 				database.Dialect().RewritePlaceholders(`SELECT a.name FROM book_authors ba JOIN authors a ON a.id = ba.author_id
 				 WHERE ba.book_id = ? AND ba.role = 'author' ORDER BY a.name`), bookID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			var names []string
+			for rows.Next() {
+				var name string
+				if err := rows.Scan(&name); err != nil {
+					t.Fatal(err)
+				}
+				names = append(names, name)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			return names
+		}
+		linkTags := func(t *testing.T, bookID int64, names ...string) {
+			t.Helper()
+			for _, name := range names {
+				var tagID int64
+				//#nosec G701 -- fixed fixture SQL with a bound tag value
+				if err := database.Writer().QueryRowContext(ctx,
+					database.Dialect().RewritePlaceholders(`INSERT INTO tags (name) VALUES (?) RETURNING id`), name).Scan(&tagID); err != nil {
+					//#nosec G701 -- fixed fixture SQL with a bound tag name
+					if err := database.Writer().QueryRowContext(ctx, database.Dialect().RewritePlaceholders(`SELECT id FROM tags WHERE name = ?`), name).Scan(&tagID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				//#nosec G701 -- fixed fixture SQL with bound link values
+				if _, err := database.Writer().ExecContext(ctx,
+					database.Dialect().RewritePlaceholders(`INSERT INTO book_tags (book_id, tag_id) VALUES (?, ?)`), bookID, tagID); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		tagsOf := func(t *testing.T, bookID int64) []string {
+			t.Helper()
+			//#nosec G701 -- fixed fixture SQL with a bound book ID
+			rows, err := database.Reader().QueryContext(ctx,
+				database.Dialect().RewritePlaceholders(`SELECT t.name FROM book_tags bt JOIN tags t ON t.id = bt.tag_id
+				 WHERE bt.book_id = ? ORDER BY t.name`), bookID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -240,6 +283,121 @@ func TestCalibreMappedFieldOwnershipContract(t *testing.T) {
 			if err := database.Reader().QueryRowContext(ctx,
 				`SELECT sort_name FROM authors WHERE name = 'New Person'`).Scan(&sortName); err != nil || sortName == nil || *sortName != "New Person" {
 				t.Fatalf("new author sort name = %v, err %v, want the source spelling", sortName, err)
+			}
+		})
+
+		t.Run("tag identity survives a reorder and grows with new names", func(t *testing.T) {
+			baseline := `{"tags":["Sci-Fi","Imported"]}`
+			book, mapping := newMappedBook(t, "Reordered tags", &baseline, nil)
+			linkTags(t, book.ID, "Imported", "Sci-Fi")
+			fields := observed()
+			fields.Tags = []string{"Space Opera", "Sci-Fi", "Imported"}
+			if _, conflicts, _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, source.LibraryPath, book.Title, mapping.SourceBookUUID, "", nil, fields); err != nil || len(conflicts) != 0 {
+				t.Fatalf("reorder refresh = conflicts %+v, err %v, want a clean tag update", conflicts, err)
+			}
+			names := tagsOf(t, book.ID)
+			if len(names) != 3 || names[0] != "Imported" || names[2] != "Space Opera" {
+				t.Fatalf("tags = %v, want the reordered set plus the new tag", names)
+			}
+		})
+
+		t.Run("follows a source removal and an observed empty set", func(t *testing.T) {
+			baseline := `{"tags":["Stale","Older"]}`
+			book, mapping := newMappedBook(t, "Removed tags", &baseline, nil)
+			linkTags(t, book.ID, "Stale", "Older")
+			fields := observed()
+			fields.Tags = []string{"Stale"}
+			if _, conflicts, _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, source.LibraryPath, book.Title, mapping.SourceBookUUID, "", nil, fields); err != nil || len(conflicts) != 0 {
+				t.Fatalf("removal refresh = conflicts %+v, err %v, want the removal applied", conflicts, err)
+			}
+			if names := tagsOf(t, book.ID); len(names) != 1 || names[0] != "Stale" {
+				t.Fatalf("tags = %v, want only the surviving source tag", names)
+			}
+			fields.Tags = []string{}
+			if _, conflicts, _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, source.LibraryPath, book.Title, mapping.SourceBookUUID, "", nil, fields); err != nil || len(conflicts) != 0 {
+				t.Fatalf("empty-set refresh = conflicts %+v, err %v, want the links cleared", conflicts, err)
+			}
+			if names := tagsOf(t, book.ID); len(names) != 0 {
+				t.Fatalf("tags = %v, want an observed empty source set to clear the links", names)
+			}
+		})
+
+		t.Run("keeps curator-added tags without a conflict", func(t *testing.T) {
+			baseline := `{"tags":["Imported"]}`
+			book, mapping := newMappedBook(t, "Curated tags", &baseline, nil)
+			linkTags(t, book.ID, "Imported", "Curator Pick")
+			fields := observed()
+			fields.Tags = []string{"Imported"}
+			title, conflicts, fieldsUpdated, _, err := repo.RefreshMappedBook(ctx, mapping.ID, source.LibraryPath, book.Title, mapping.SourceBookUUID, "", nil, fields)
+			if err != nil || len(conflicts) != 0 || title.Updated || fieldsUpdated {
+				t.Fatalf("curator-only tags = conflicts %+v, updated %t/%t, err %v, want a quiet sync", conflicts, title.Updated, fieldsUpdated, err)
+			}
+			if names := tagsOf(t, book.ID); len(names) != 2 || names[0] != "Curator Pick" || names[1] != "Imported" {
+				t.Fatalf("tags = %v, want the curator's tag kept", names)
+			}
+		})
+
+		t.Run("conflicts when both sides edit tags", func(t *testing.T) {
+			baseline := `{"tags":["Imported"]}`
+			book, mapping := newMappedBook(t, "Tag conflict", &baseline, nil)
+			linkTags(t, book.ID, "Imported", "Curator Pick")
+			fields := observed()
+			fields.Tags = []string{"Imported", "Source Pick"}
+			_, conflicts, _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, source.LibraryPath, book.Title, mapping.SourceBookUUID, "", nil, fields)
+			if err != nil || len(conflicts) != 1 {
+				t.Fatalf("tag conflict refresh = conflicts %+v, err %v, want exactly the tags conflict", conflicts, err)
+			}
+			if conflicts[0].Field != models.CalibreFieldTags ||
+				conflicts[0].SourceValue != "Imported\x00Source Pick" || conflicts[0].CatalogValue != "Curator Pick\x00Imported" {
+				t.Fatalf("conflict = %+v, want the sorted set strings on both sides", conflicts[0])
+			}
+			if names := tagsOf(t, book.ID); len(names) != 2 {
+				t.Fatalf("tags = %v, want the conflicted links kept", names)
+			}
+			// The stored baseline survives a conflict so the conflict keeps
+			// reporting until the librarian reconciles the two sides.
+			var baselineJSON string
+			//#nosec G701 -- fixed fixture SQL with a bound mapping ID
+			if err := database.Reader().QueryRowContext(ctx,
+				database.Dialect().RewritePlaceholders(`SELECT source_fields_baseline FROM calibre_book_mappings WHERE id = ?`), mapping.ID).Scan(&baselineJSON); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(baselineJSON, `"tags":["Imported"]`) {
+				t.Fatalf("baseline = %q, want the conflicted tags value preserved", baselineJSON)
+			}
+		})
+
+		t.Run("reports an observed-empty set against a tags-less baseline instead of clearing", func(t *testing.T) {
+			// A document without a tags key (a recovery path that seeded
+			// the baseline while the tag read had failed, or any legacy
+			// mapping) has no tags baseline: an observed empty source set
+			// then REPORTS the difference like any legacy field instead
+			// of silently clearing the links.
+			baseline := `{"language":"en"}`
+			book, mapping := newMappedBook(t, "Tags-less baseline", &baseline, nil)
+			linkTags(t, book.ID, "Imported")
+			fields := observed()
+			fields.Tags = []string{}
+			_, conflicts, _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, source.LibraryPath, book.Title, mapping.SourceBookUUID, "", nil, fields)
+			if err != nil || len(conflicts) != 1 || conflicts[0].Field != models.CalibreFieldTags {
+				t.Fatalf("empty set vs tags-less baseline = conflicts %+v, err %v, want one tags conflict", conflicts, err)
+			}
+			if names := tagsOf(t, book.ID); len(names) != 1 || names[0] != "Imported" {
+				t.Fatalf("tags = %v, want the conflicted links kept", names)
+			}
+		})
+
+		t.Run("skips tag ownership when the source tags were not observed", func(t *testing.T) {
+			baseline := `{"tags":["Imported"]}`
+			book, mapping := newMappedBook(t, "Unobserved tags", &baseline, nil)
+			linkTags(t, book.ID, "Imported")
+			fields := observed()
+			fields.Tags = nil
+			if _, conflicts, _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, source.LibraryPath, book.Title, mapping.SourceBookUUID, "", nil, fields); err != nil || len(conflicts) != 0 {
+				t.Fatalf("nil-tags refresh = conflicts %+v, err %v, want tags skipped without a removal conflict", conflicts, err)
+			}
+			if names := tagsOf(t, book.ID); len(names) != 1 || names[0] != "Imported" {
+				t.Fatalf("tags = %v, want the failed read to leave the links alone", names)
 			}
 		})
 
