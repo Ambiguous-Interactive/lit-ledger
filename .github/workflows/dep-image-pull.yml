@@ -11,6 +11,8 @@ on:
       - "docker/**"
       - "internal/supervisor/dockerspecs.go"
       - "scripts/check-dep-images.sh"
+      - "scripts/check-mcp-versions.mjs"
+      - "scripts/mcp/versions.json"
       - ".github/workflows/dep-image-pull.yml"
   workflow_dispatch:
 
@@ -40,3 +42,6 @@ jobs:
 
       - name: Probe pinned dep image tags
         run: bash scripts/check-dep-images.sh
+
+      - name: MCP tool version freshness
+        run: npm run check:mcp-versions

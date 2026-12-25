@@ -22,4 +22,11 @@ else
 	bash "${workspace_root}/.devcontainer/on-create.sh" --ai-clis-only --allow-offline-fallback
 fi
 
+# Regenerate the managed MCP client configs (.mcp.json, .codex/config.toml,
+# opencode.json) and refresh the interactive-shell env hook. Secret values
+# stay in the gitignored .env.local; configs carry env-var names only.
+if ! bash "${workspace_root}/scripts/mcp-hydrate.sh"; then
+	echo ">> MCP hydration failed; MCP configs may be stale. Run: npm run mcp:configure" >&2
+fi
+
 echo ">> post-start.sh complete."

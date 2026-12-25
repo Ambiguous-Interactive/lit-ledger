@@ -9,10 +9,18 @@ readonly DEVCONTAINER_JSON=".devcontainer/devcontainer.json"
 readonly DEVCONTAINER_LOCK=".devcontainer/devcontainer-lock.json"
 readonly DEVCONTAINER_DOCKERFILE=".devcontainer/Dockerfile"
 readonly DEVCONTAINER_GITHUB_MCP_INSTALLER=".devcontainer/install-github-mcp.sh"
+readonly DEVCONTAINER_UV_INSTALLER=".devcontainer/install-uv.sh"
 readonly DEVCONTAINER_ON_CREATE=".devcontainer/on-create.sh"
 readonly DEVCONTAINER_POST_CREATE=".devcontainer/post-create.sh"
 readonly DEVCONTAINER_POST_START=".devcontainer/post-start.sh"
 readonly DEVCONTAINER_VSCODIUM_LAUNCHER="scripts/devcontainer-vscodium.sh"
+readonly MCP_HYDRATOR="scripts/mcp-hydrate.sh"
+readonly MCP_ENV_EXPORTER="scripts/mcp/env-export.sh"
+readonly MCP_CONFIGURE="scripts/mcp/configure.mjs"
+readonly MCP_SERVERS="scripts/mcp/servers.mjs"
+readonly MCP_VERSIONS="scripts/mcp/versions.json"
+readonly MCP_SECRETS_CHECK="scripts/check-mcp-secrets.sh"
+readonly ENV_EXAMPLE=".env.example"
 
 assert_ai_cli_restart_behavior() {
 	local fixture_dir=""
@@ -2173,6 +2181,16 @@ assert_pattern_in_file '^COPY install-github-mcp\.sh /tmp/install-github-mcp\.sh
 	"devcontainer must copy the native GitHub MCP installer into the build" "$DEVCONTAINER_DOCKERFILE"
 assert_pattern_in_file '^RUN bash /tmp/install-github-mcp\.sh( |$)' \
 	"devcontainer must install the native GitHub MCP server at build time" "$DEVCONTAINER_DOCKERFILE"
+assert_pattern_in_file '^COPY install-uv\.sh /tmp/install-uv\.sh$' \
+	"devcontainer must copy the pinned uv installer into the build" "$DEVCONTAINER_DOCKERFILE"
+assert_pattern_in_file '^RUN bash /tmp/install-uv\.sh( |$)' \
+	"devcontainer must install uv/uvx for the Python-based MCP servers at build time" "$DEVCONTAINER_DOCKERFILE"
+assert_pattern_in_file '^readonly version=' \
+	"the uv installer must pin a concrete version" "$DEVCONTAINER_UV_INSTALLER"
+assert_pattern_in_file 'checksum=' \
+	"the uv installer must verify a SHA256 checksum" "$DEVCONTAINER_UV_INSTALLER"
+assert_pattern_in_file '^# >>> lit-ledger mcp github >>>$' \
+	"Codex GitHub MCP must live in a managed marker block" ".codex/config.toml"
 assert_pattern_in_file '^\[mcp_servers\.github\]$' \
 	"Codex must register GitHub MCP in the project config" ".codex/config.toml"
 assert_pattern_in_file '^command = "github-mcp-server"$' \
@@ -2181,6 +2199,61 @@ assert_pattern_in_file '^args = \["stdio", "--toolsets", "default,actions"\]$' \
 	"Codex must start GitHub MCP over stdio with GitHub Actions tools available" ".codex/config.toml"
 assert_pattern_in_file '^env_vars = \["GITHUB_PERSONAL_ACCESS_TOKEN"\]$' \
 	"Codex must pass the GitHub MCP token by environment variable name" ".codex/config.toml"
+assert_absent_pattern_in_file 'Z_AI_API_KEY *= "[^"{]' \
+	"generated Codex configs must carry the Z.AI key by env name only" ".codex/config.toml"
+
+contract_assert_file_exists "$MCP_HYDRATOR" "the MCP hydrator must exist"
+contract_assert_file_exists "$MCP_ENV_EXPORTER" "the MCP shell env exporter must exist"
+contract_assert_file_exists "$MCP_CONFIGURE" "the MCP config generator must exist"
+contract_assert_file_exists "$MCP_SERVERS" "the MCP server catalog must exist"
+contract_assert_file_exists "$MCP_VERSIONS" "the MCP version pin manifest must exist"
+contract_assert_file_exists "$MCP_SECRETS_CHECK" "the MCP secret-leak verifier must exist"
+contract_assert_file_exists "$ENV_EXAMPLE" "the tracked env template must exist"
+contract_assert_file_exists ".mcp.json" "Claude Code must get a managed project MCP config"
+contract_assert_file_exists "opencode.json" "OpenCode must get a managed project MCP config"
+
+assert_pattern_in_file '\$\{Z_AI_API_KEY\}' \
+	"Claude Code must resolve the Z.AI key from the environment" ".mcp.json"
+assert_pattern_in_file '\{env:Z_AI_API_KEY\}' \
+	"OpenCode must resolve the Z.AI key from the environment" "opencode.json"
+assert_absent_pattern_in_file '"Z_AI_API_KEY": "[^"$]{]' \
+	"the committed Claude MCP config must not embed a literal Z.AI key" ".mcp.json"
+assert_absent_pattern_in_file '"Z_AI_API_KEY": "[^"{]' \
+	"the committed OpenCode MCP config must not embed a literal Z.AI key" "opencode.json"
+assert_pattern_in_file 'scripts/mcp-hydrate\.sh' \
+	"post-start must regenerate the managed MCP configs" "$DEVCONTAINER_POST_START"
+assert_pattern_in_file 'LIT_LEDGER_MCP_SKIP_CONFIGURE' \
+	"the MCP hydrator must honor the skip gate" "$MCP_HYDRATOR"
+assert_pattern_in_file 'GITHUB_PERSONAL_ACCESS_TOKEN=\*' \
+	"the env exporter must allowlist the GitHub credential variable name" "$MCP_ENV_EXPORTER"
+assert_pattern_in_file 'Z_AI_API_KEY=\*' \
+	"the env exporter must allowlist the Z.AI credential variable name" "$MCP_ENV_EXPORTER"
+assert_pattern_in_file 'set \+x' \
+	"the secret-leak verifier must disable xtrace so values cannot leak through shell logs" "$MCP_SECRETS_CHECK"
+
+# Offline lockstep: versions.json must pin exactly what the devcontainer
+# installers hard-pin (the registry comparison lives in check-mcp-versions).
+lockstep_node="
+	const fs = require('node:fs');
+	const versions = JSON.parse(fs.readFileSync('scripts/mcp/versions.json', 'utf8'));
+	const pin = (file) => /^readonly version=(.+)$/mu.exec(fs.readFileSync(file, 'utf8'))[1].replace(/[\x22\x27]/g, '');
+	const drift = [];
+	if (pin('.devcontainer/install-github-mcp.sh') !== versions['github-mcp-server']) drift.push('github-mcp-server');
+	if (pin('.devcontainer/install-uv.sh') !== versions['uv']) drift.push('uv');
+	if (drift.length > 0) { console.error(drift.join(', ')); process.exit(1); }
+"
+if (cd "$SCRIPT_DIR/.." && node -e "$lockstep_node" >/dev/null 2>&1); then
+	:
+else
+	contract_record_failure "versions.json pins must match the devcontainer installer pins (github-mcp-server, uv)" "scripts/mcp/versions.json" "lockstep" "run npm run check:mcp-versions"
+fi
+
+if node "$MCP_CONFIGURE" check >/dev/null 2>&1; then
+	:
+else
+	contract_record_failure "committed MCP client configs drifted from the generator — run npm run mcp:configure" ".mcp.json" "drift" "node scripts/mcp/configure.mjs check"
+fi
+
 assert_ai_cli_restart_behavior
 
 contract_finish

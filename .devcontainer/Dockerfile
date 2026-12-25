@@ -80,6 +80,11 @@ RUN set -eu; \
 COPY install-github-mcp.sh /tmp/install-github-mcp.sh
 RUN bash /tmp/install-github-mcp.sh && rm -f /tmp/install-github-mcp.sh
 
+# uv/uvx run the Python-based MCP servers (mcp-server-git, awslabs.*); the
+# pinned checksummed installer mirrors install-github-mcp.sh.
+COPY install-uv.sh /tmp/install-uv.sh
+RUN bash /tmp/install-uv.sh && rm -f /tmp/install-uv.sh
+
 # Keep user-installed npm CLIs and their configuration outside root-owned
 # system prefixes. Lifecycle scripts reinforce these permissions after named
 # volumes are mounted, but the base directories must also be correct before

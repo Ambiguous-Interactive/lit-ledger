@@ -120,3 +120,5 @@ ModuleAnalysisCache-*
 .claude/projects/
 .claude/history/
 logs-*
+# Playwright MCP browser profiles (machine-local artifacts of @playwright/mcp)
+.playwright-mcp/
