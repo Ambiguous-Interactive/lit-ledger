@@ -86,7 +86,7 @@ func TestEPUBCoverDigestPersistGuardAndScope(t *testing.T) {
 		seedCoverState(t, embeddedID, "cover.jpeg", false)
 		//#nosec G701 -- fixed fixture SQL with bound digest values
 		if _, err := database.Writer().ExecContext(ctx,
-			`UPDATE storage_assets SET epub_cover_sha256 = ? WHERE id = ?`,
+			database.Dialect().RewritePlaceholders(`UPDATE storage_assets SET epub_cover_sha256 = ? WHERE id = ?`),
 			epubCoverSHAContractDigest, embeddedID); err != nil {
 			t.Fatal(err)
 		}
@@ -99,7 +99,7 @@ func TestEPUBCoverDigestPersistGuardAndScope(t *testing.T) {
 			t.Helper()
 			var digest *string
 			if err := database.Reader().QueryRowContext(ctx,
-				`SELECT epub_cover_sha256 FROM storage_assets WHERE id = ?`, assetID).Scan(&digest); err != nil {
+				database.Dialect().RewritePlaceholders(`SELECT epub_cover_sha256 FROM storage_assets WHERE id = ?`), assetID).Scan(&digest); err != nil {
 				t.Fatal(err)
 			}
 			if digest == nil {

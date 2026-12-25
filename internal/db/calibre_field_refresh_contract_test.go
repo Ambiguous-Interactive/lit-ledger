@@ -57,13 +57,13 @@ func TestCalibreMappedFieldOwnershipContract(t *testing.T) {
 			for _, name := range names {
 				var authorID int64
 				if err := database.Writer().QueryRowContext(ctx,
-					`INSERT INTO authors (name, sort_name) VALUES (?, ?) RETURNING id`, name, name).Scan(&authorID); err != nil {
-					if err := database.Writer().QueryRowContext(ctx, `SELECT id FROM authors WHERE name = ?`, name).Scan(&authorID); err != nil {
+					database.Dialect().RewritePlaceholders(`INSERT INTO authors (name, sort_name) VALUES (?, ?) RETURNING id`), name, name).Scan(&authorID); err != nil {
+					if err := database.Writer().QueryRowContext(ctx, database.Dialect().RewritePlaceholders(`SELECT id FROM authors WHERE name = ?`), name).Scan(&authorID); err != nil {
 						t.Fatal(err)
 					}
 				}
 				if _, err := database.Writer().ExecContext(ctx,
-					`INSERT INTO book_authors (book_id, author_id, role) VALUES (?, ?, 'author')`, bookID, authorID); err != nil {
+					database.Dialect().RewritePlaceholders(`INSERT INTO book_authors (book_id, author_id, role) VALUES (?, ?, 'author')`), bookID, authorID); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -79,8 +79,8 @@ func TestCalibreMappedFieldOwnershipContract(t *testing.T) {
 		authorsOf := func(t *testing.T, bookID int64) []string {
 			t.Helper()
 			rows, err := database.Reader().QueryContext(ctx,
-				`SELECT a.name FROM book_authors ba JOIN authors a ON a.id = ba.author_id
-				 WHERE ba.book_id = ? AND ba.role = 'author' ORDER BY a.name`, bookID)
+				database.Dialect().RewritePlaceholders(`SELECT a.name FROM book_authors ba JOIN authors a ON a.id = ba.author_id
+				 WHERE ba.book_id = ? AND ba.role = 'author' ORDER BY a.name`), bookID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -206,7 +206,7 @@ func TestCalibreMappedFieldOwnershipContract(t *testing.T) {
 			}
 			var baseline string
 			if err := database.Reader().QueryRowContext(ctx,
-				`SELECT source_fields_baseline FROM calibre_book_mappings WHERE id = ?`, mapping.ID).Scan(&baseline); err != nil || baseline == "" {
+				database.Dialect().RewritePlaceholders(`SELECT source_fields_baseline FROM calibre_book_mappings WHERE id = ?`), mapping.ID).Scan(&baseline); err != nil || baseline == "" {
 				t.Fatalf("adopted baseline = %q, err %v, want the observed JSON", baseline, err)
 			}
 		})
