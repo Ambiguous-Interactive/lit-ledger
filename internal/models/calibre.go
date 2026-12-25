@@ -16,6 +16,7 @@ type CalibreLibrary struct {
 	CreatedAt             UnixTime               `json:"createdAt"`
 	UpdatedAt             UnixTime               `json:"updatedAt"`
 	CurrentTitleConflicts []CalibreTitleConflict `json:"currentTitleConflicts,omitempty"`
+	CurrentFieldConflicts []CalibreFieldConflict `json:"currentFieldConflicts,omitempty"`
 }
 
 // CalibreSyncLog records the result of a sync operation.
@@ -30,6 +31,7 @@ type CalibreSyncLog struct {
 	StartedAt      UnixTime               `json:"startedAt"`
 	CompletedAt    *UnixTime              `json:"completedAt,omitempty"`
 	TitleConflicts []CalibreTitleConflict `json:"titleConflicts,omitempty"`
+	FieldConflicts []CalibreFieldConflict `json:"fieldConflicts,omitempty"`
 }
 
 // CalibreTitleConflict records the two titles observed for a mapping during a sync.
@@ -41,15 +43,40 @@ type CalibreTitleConflict struct {
 	SourceIdentityChanged bool   `json:"sourceIdentityChanged,omitempty"`
 }
 
+// Calibre field keys, the shared spelling between the mapping baseline's JSON
+// and the sync log's conflict records.
+const (
+	CalibreFieldAuthors        = "authors"
+	CalibreFieldRating         = "rating"
+	CalibreFieldLanguage       = "language"
+	CalibreFieldPublisher      = "publisher"
+	CalibreFieldSeries         = "series"
+	CalibreFieldSeriesPosition = "seriesPosition"
+	CalibreFieldDescription    = "description"
+)
+
+// CalibreFieldConflict records one metadata field where the Calibre source
+// and the curated catalog disagree after a mapped-book refresh. SourceValue
+// and CatalogValue carry the two sides as display strings, so the librarian
+// can reconcile the field from the sync surface alone.
+type CalibreFieldConflict struct {
+	CalibreBookID int64  `json:"calibreBookId"`
+	BookID        int64  `json:"bookId"`
+	Field         string `json:"field"`
+	SourceValue   string `json:"sourceValue"`
+	CatalogValue  string `json:"catalogValue"`
+}
+
 // CalibreBookMapping tracks the correspondence between Calibre book IDs and our book IDs.
 type CalibreBookMapping struct {
-	ID                  int64    `json:"id"`
-	LibraryID           int64    `json:"libraryId"`
-	CalibreBookID       int64    `json:"calibreBookId"`
-	BookID              int64    `json:"bookId"`
-	LastSyncAt          UnixTime `json:"lastSyncAt"`
-	SourceTitleBaseline *string  `json:"-"`
-	SourceBookUUID      string   `json:"-"`
+	ID                   int64    `json:"id"`
+	LibraryID            int64    `json:"libraryId"`
+	CalibreBookID        int64    `json:"calibreBookId"`
+	BookID               int64    `json:"bookId"`
+	LastSyncAt           UnixTime `json:"lastSyncAt"`
+	SourceTitleBaseline  *string  `json:"-"`
+	SourceFieldsBaseline *string  `json:"-"`
+	SourceBookUUID       string   `json:"-"`
 }
 
 // CalibreBookPresence is an append-only record that a given Calibre book was

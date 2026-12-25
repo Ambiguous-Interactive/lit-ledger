@@ -115,11 +115,11 @@ func TestCalibreCopySplitKeepsTheOriginalReaderState(t *testing.T) {
 				Hash: fmt.Sprintf("%x", sha256.Sum256([]byte("withdrawn MOBI"))), Size: 30,
 			})
 		}
-		if _, _, err := repo.RefreshMappedBook(ctx, mappingID, root, title, uuid, "", assets); err != nil {
+		if _, _, _, _, err := repo.RefreshMappedBook(ctx, mappingID, root, title, uuid, "", assets, db.CalibreSourceFields{}); err != nil {
 			t.Fatal(err)
 		}
 		if name == "novel" {
-			if _, _, err := repo.RefreshMappedBook(ctx, mappingID, root, title, uuid, "", assets[:len(assets)-1]); err != nil {
+			if _, _, _, _, err := repo.RefreshMappedBook(ctx, mappingID, root, title, uuid, "", assets[:len(assets)-1], db.CalibreSourceFields{}); err != nil {
 				t.Fatal(err)
 			}
 		}

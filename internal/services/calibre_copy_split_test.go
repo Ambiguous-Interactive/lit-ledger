@@ -36,10 +36,10 @@ func TestCalibreCopySplitConcurrentConfirmationsReturnOneBook(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := repo.RefreshMappedBook(ctx, mappingID, novel.LibraryPath, original.Title, selected.SourceBookUUID, "", []db.CalibreFormatAsset{{
+	if _, _, _, _, err := repo.RefreshMappedBook(ctx, mappingID, novel.LibraryPath, original.Title, selected.SourceBookUUID, "", []db.CalibreFormatAsset{{
 		Format: "epub", EditionFormat: "epub", Path: novelPath,
 		Hash: fmt.Sprintf("%x", sha256.Sum256([]byte("novel EPUB"))), Size: int64(len("novel EPUB")),
-	}}); err != nil {
+	}}, db.CalibreSourceFields{}); err != nil {
 		t.Fatal(err)
 	}
 

@@ -77,7 +77,8 @@ func TestPublishedEPUBCoverPath(t *testing.T) {
 			}
 			source := bytes.NewReader(data.Bytes())
 			want := db.EPUBCoverPaths{Legacy: tc.want}
-			if got, err := publishedEPUBCoverPaths(t.Context(), source, source.Size()); err != nil || got != want {
+			got, _, err := publishedEPUBCoverArt(t.Context(), source, source.Size())
+			if err != nil || got != want {
 				t.Fatalf("archive cover = %+v, error = %v, want %+v", got, err, want)
 			}
 			metadata, ok, err := inspectEPUBPackage(t.Context(), source, source.Size())
@@ -92,15 +93,15 @@ func TestPublishedEPUBCoverReportsNativeReadFailure(t *testing.T) {
 	t.Parallel()
 
 	temporary := errors.New("verified library object temporarily unreadable")
-	if got, err := publishedEPUBCoverPaths(t.Context(), epubReadFailure{temporary}, 100); got != (db.EPUBCoverPaths{}) || !errors.Is(err, temporary) {
+	if got, _, err := publishedEPUBCoverArt(t.Context(), epubReadFailure{temporary}, 100); got != (db.EPUBCoverPaths{}) || !errors.Is(err, temporary) {
 		t.Fatalf("read failure result = %+v, %v", got, err)
 	}
-	if got, err := publishedEPUBCoverPaths(t.Context(), epubReadFailure{io.EOF}, 100); got != (db.EPUBCoverPaths{}) || err != nil {
+	if got, _, err := publishedEPUBCoverArt(t.Context(), epubReadFailure{io.EOF}, 100); got != (db.EPUBCoverPaths{}) || err != nil {
 		t.Fatalf("incomplete format result = %+v, %v", got, err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := publishedEPUBCoverPaths(ctx, epubReadFailure{temporary}, 100); !errors.Is(err, context.Canceled) {
+	if _, _, err := publishedEPUBCoverArt(ctx, epubReadFailure{temporary}, 100); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled inspection error = %v", err)
 	}
 }

@@ -32,12 +32,17 @@ type calibreMappedBook struct {
 }
 
 type calibreRefreshResult struct {
-	title         CalibreTitleRefresh
-	assetsChanged bool
+	title          CalibreTitleRefresh
+	fieldConflicts []models.CalibreFieldConflict
+	fieldsUpdated  bool
+	assetsChanged  bool
 }
 
-// RefreshMappedBook commits title and asset changes together for one observation.
-func (r *CalibreRepository) RefreshMappedBook(ctx context.Context, mappingID int64, root, observedTitle, observedUUID, cover string, formats []CalibreFormatAsset) (CalibreTitleRefresh, bool, error) {
+// RefreshMappedBook commits title, field and asset changes together for one
+// observation. The observed source fields ride along when the sync could
+// read them; field ownership then refreshes what the curator never touched
+// and records the rest as conflicts.
+func (r *CalibreRepository) RefreshMappedBook(ctx context.Context, mappingID int64, root, observedTitle, observedUUID, cover string, formats []CalibreFormatAsset, fields CalibreSourceFields) (CalibreTitleRefresh, []models.CalibreFieldConflict, bool, bool, error) {
 	result, err := withSerializableTx(ctx, r.db.Writer(), "Calibre book refresh", func(tx *sql.Tx) (calibreRefreshResult, error) {
 		var state calibreMappedBook
 		query := r.rewrite(`SELECT m.library_id, b.id, m.calibre_book_id, b.title, m.source_title_baseline, m.source_book_uuid,
@@ -72,10 +77,18 @@ func (r *CalibreRepository) RefreshMappedBook(ctx context.Context, mappingID int
 		if err != nil || observedUUID == "" {
 			return calibreRefreshResult{title: title}, err
 		}
+		fieldConflicts, fieldsUpdated := []models.CalibreFieldConflict{}, false
+		if fields.Observed {
+			fieldRefresh, err := r.refreshMappedFields(ctx, tx, mappingID, state.bookID, state.calibreID, fields, state.uuid != "" && state.uuid == observedUUID)
+			if err != nil {
+				return calibreRefreshResult{title: title}, err
+			}
+			fieldConflicts, fieldsUpdated = fieldRefresh.Conflicts, fieldRefresh.Updated
+		}
 		changed, err := r.refreshMappedAssets(ctx, tx, mappingID, root, state, cover, formats)
-		return calibreRefreshResult{title: title, assetsChanged: changed}, err
+		return calibreRefreshResult{title: title, fieldConflicts: fieldConflicts, fieldsUpdated: fieldsUpdated, assetsChanged: changed}, err
 	})
-	return result.title, result.assetsChanged, err
+	return result.title, result.fieldConflicts, result.fieldsUpdated, result.assetsChanged, err
 }
 
 func (r *CalibreRepository) verifyMappedSource(ctx context.Context, tx *sql.Tx, state calibreMappedBook, observedUUID string, formats []CalibreFormatAsset) (bool, error) {

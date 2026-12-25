@@ -33,10 +33,13 @@ func (title calibreMappedTitle) conflict(source string, identityChanged bool) Ca
 }
 
 // RefreshMappedTitle updates a catalog title only when the source changed and
-// the catalog still matches the baseline. Sync uses RefreshMappedBook to verify
-// the source UUID and commit the title together with its assets.
-func (r *CalibreRepository) RefreshMappedTitle(ctx context.Context, mappingID int64, sourceTitle, sourceUUID string) (CalibreTitleRefresh, error) {
-	return withSerializableTx(ctx, r.db.Writer(), "Calibre title refresh", func(tx *sql.Tx) (CalibreTitleRefresh, error) {
+// the catalog still matches the baseline. It is the legacy path for mappings
+// without a source UUID: identity cannot be confirmed there, so fields adopt
+// equal values, keep curator drift without a write, and report the rest. Sync
+// uses RefreshMappedBook to verify the source UUID and commit the title
+// together with its fields and assets.
+func (r *CalibreRepository) RefreshMappedTitle(ctx context.Context, mappingID int64, sourceTitle, sourceUUID string, fields CalibreSourceFields) (CalibreTitleRefresh, []models.CalibreFieldConflict, bool, error) {
+	result, err := withSerializableTx(ctx, r.db.Writer(), "Calibre title refresh", func(tx *sql.Tx) (calibreLegacyRefresh, error) {
 		var title calibreMappedTitle
 		query := r.rewrite(`
 			SELECT b.id, m.calibre_book_id, b.title, m.source_title_baseline, m.source_book_uuid
@@ -46,10 +49,24 @@ func (r *CalibreRepository) RefreshMappedTitle(ctx context.Context, mappingID in
 			WHERE m.id = ?`)
 		//#nosec G701 -- mapping ID is passed as a bound parameter
 		if err := tx.QueryRowContext(ctx, query, mappingID).Scan(&title.bookID, &title.calibreID, &title.catalog, &title.baseline, &title.uuid); err != nil {
-			return CalibreTitleRefresh{}, fmt.Errorf("reading Calibre title baseline for mapping %d: %w", mappingID, err)
+			return calibreLegacyRefresh{}, fmt.Errorf("reading Calibre title baseline for mapping %d: %w", mappingID, err)
 		}
-		return r.refreshMappedTitle(ctx, tx, mappingID, title, sourceTitle, sourceUUID)
+		refresh, err := r.refreshMappedTitle(ctx, tx, mappingID, title, sourceTitle, sourceUUID)
+		if err != nil {
+			return calibreLegacyRefresh{title: refresh}, err
+		}
+		fieldRefresh, err := r.refreshMappedFields(ctx, tx, mappingID, title.bookID, title.calibreID, fields, false)
+		return calibreLegacyRefresh{title: refresh, fieldConflicts: fieldRefresh.Conflicts, fieldsUpdated: fieldRefresh.Updated}, err
 	})
+	return result.title, result.fieldConflicts, result.fieldsUpdated, err
+}
+
+// calibreLegacyRefresh carries the title-and-field outcome of the
+// UUID-less refresh path into the sync log accounting.
+type calibreLegacyRefresh struct {
+	title          CalibreTitleRefresh
+	fieldConflicts []models.CalibreFieldConflict
+	fieldsUpdated  bool
 }
 
 func (r *CalibreRepository) refreshMappedTitle(ctx context.Context, tx *sql.Tx, mappingID int64, title calibreMappedTitle, sourceTitle, sourceUUID string) (CalibreTitleRefresh, error) {

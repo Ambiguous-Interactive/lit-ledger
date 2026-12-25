@@ -280,6 +280,71 @@ function TitleConflicts({
   );
 }
 
+const calibreFieldLabels: Record<string, string> = {
+  authors: "Authors",
+  rating: "Rating",
+  description: "Description",
+  language: "Language",
+  publisher: "Publisher",
+  series: "Series",
+  seriesPosition: "Series position",
+};
+
+function FieldConflicts({
+  conflicts,
+}: {
+  conflicts: NonNullable<CalibreLibrary["currentFieldConflicts"]>;
+}) {
+  return (
+    <Card>
+      <CardHeader>
+        <h2 className="font-semibold">Metadata conflicts</h2>
+      </CardHeader>
+      <CardContent className="space-y-2">
+        <p className="text-sm text-muted-foreground">
+          Calibre changed these fields after import while a curated edit exists
+          here. Compare the two values, then edit the book in Lit Ledger or
+          Calibre so both sides agree — a conflict stays listed until the next
+          sync sees the same value on both sides.
+        </p>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Field</TableHead>
+              <TableHead>Calibre value</TableHead>
+              <TableHead>Lit Ledger value</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {conflicts.map((conflict) => (
+              <TableRow key={`${conflict.calibreBookId}-${conflict.field}`}>
+                <TableCell className="whitespace-normal break-words">
+                  {calibreFieldLabels[conflict.field] ?? conflict.field}
+                </TableCell>
+                <TableCell className="whitespace-normal break-words">
+                  {conflict.sourceValue.trim()
+                    ? conflict.sourceValue
+                    : "(empty)"}
+                </TableCell>
+                <TableCell className="whitespace-normal break-words">
+                  <Link
+                    className="underline"
+                    to={`/books/${conflict.bookId}/edit`}
+                  >
+                    {conflict.catalogValue.trim()
+                      ? conflict.catalogValue
+                      : "(empty)"}
+                  </Link>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </CardContent>
+    </Card>
+  );
+}
+
 function SyncHistoryTable({ rows }: { rows: CalibreSyncLog[] }) {
   return (
     <Table>
@@ -291,6 +356,7 @@ function SyncHistoryTable({ rows }: { rows: CalibreSyncLog[] }) {
           <TableHead className="text-right">Updated</TableHead>
           <TableHead className="text-right">Unchanged</TableHead>
           <TableHead className="text-right">Conflicted</TableHead>
+          <TableHead className="text-right">Metadata conflicts</TableHead>
           <TableHead>Error</TableHead>
         </TableRow>
       </TableHeader>
@@ -319,6 +385,9 @@ function SyncHistoryTable({ rows }: { rows: CalibreSyncLog[] }) {
             <TableCell className="text-right">{row.booksSkipped}</TableCell>
             <TableCell className="text-right">
               {row.titleConflicts?.length ?? 0}
+            </TableCell>
+            <TableCell className="text-right">
+              {row.fieldConflicts?.length ?? 0}
             </TableCell>
             <TableCell className="max-w-xs truncate text-xs text-destructive">
               {row.errorMessage ?? ""}
@@ -860,6 +929,10 @@ function CalibreLibraryDetail() {
 
       {!!library?.data.currentTitleConflicts?.length && (
         <TitleConflicts conflicts={library.data.currentTitleConflicts} />
+      )}
+
+      {!!library?.data.currentFieldConflicts?.length && (
+        <FieldConflicts conflicts={library.data.currentFieldConflicts} />
       )}
 
       <Tabs

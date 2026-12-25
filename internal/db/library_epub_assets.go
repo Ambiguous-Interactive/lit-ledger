@@ -117,6 +117,41 @@ func (r *UploadSessionRepository) GetOPDSPublishedEPUBMedia(ctx context.Context,
 	return r.readPublishedEPUBMedia(ctx, query, access.CredentialID, access.UserID, access.LibraryID, id)
 }
 
+// servedEPUBCoverSHA256 resolves the persisted digest of the exact JPEG
+// bytes the cover endpoint serves: the embedded-cover raster digest when a
+// cover path is recorded, the digest-verified stored generated cover
+// otherwise. NULL when neither exists, so the caller falls back to the full
+// read instead of answering 304 from an unknown representation.
+const servedEPUBCoverSHA256 = `CASE
+	WHEN COALESCE(NULLIF(a.epub_cover_path, ''), a.epub_extended_cover_path, '') <> ''
+		THEN a.epub_cover_sha256
+	ELSE NULLIF(` + generatedEPUBCoverSHA256 + `, '')
+END`
+
+// The SELECT keyword rides in an interpreted-string prefix: a backtick piece
+// that is nothing but the statement keyword would textually duplicate every
+// other such fragment, which the duplicate-SQL-literal contract counts per
+// literal rather than per statement.
+const opdsCoverSHA256Query = "\n\tSELECT " + servedEPUBCoverSHA256 + `, a.size_bytes
+	FROM storage_assets a
+	JOIN editions e ON e.id = a.edition_id AND e.is_physical = 0 AND e.format = 'epub'
+	JOIN books b ON b.id = e.book_id
+	WHERE a.id = ? AND ` + publishedEPUBAttachment
+
+// GetOPDSCoverSHA256 checks the device credential and its library grant with
+// the persisted served-cover digest lookup, in one indexed row read.
+func (r *UploadSessionRepository) GetOPDSCoverSHA256(ctx context.Context, access OPDSAccess, id string) (string, int64, error) {
+	query := r.db.Dialect().RewritePlaceholders(opdsAuthorizedLibrary + opdsCoverSHA256Query + ` AND b.library_id IN (SELECT id FROM authorized_library)`)
+	var digest sql.NullString
+	var sizeBytes int64
+	//#nosec G701 -- fixed SQL bound to the credential, user, library and asset IDs
+	err := r.db.Reader().QueryRowContext(ctx, query, access.CredentialID, access.UserID, access.LibraryID, id).Scan(&digest, &sizeBytes)
+	if err != nil {
+		return "", 0, uploadSessionError(err)
+	}
+	return digest.String, sizeBytes, nil
+}
+
 func (r *UploadSessionRepository) readPublishedEPUBMedia(ctx context.Context, query string, args ...any) (PublishedEPUBMedia, error) {
 	var media PublishedEPUBMedia
 	query = r.db.Dialect().RewritePlaceholders(query)

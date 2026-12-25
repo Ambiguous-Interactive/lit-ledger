@@ -323,7 +323,7 @@ func TestCalibreRepositoryDeleteRollsBackSourceArchive(t *testing.T) {
 			if _, err := repo.CreateBookMapping(ctx, mapping); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, library.LibraryPath, title, uuid, "", nil); err != nil {
+			if _, _, _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, library.LibraryPath, title, uuid, "", nil, CalibreSourceFields{}); err != nil {
 				t.Fatal(err)
 			}
 			//#nosec G701 -- DDL comes from the fixed test cases above

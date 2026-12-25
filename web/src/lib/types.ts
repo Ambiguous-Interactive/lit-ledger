@@ -523,6 +523,7 @@ export interface CalibreLibrary {
   isActive: boolean;
   lastSyncAt?: string;
   currentTitleConflicts?: CalibreTitleConflict[];
+  currentFieldConflicts?: CalibreFieldConflict[];
   createdAt: string;
   updatedAt: string;
 }
@@ -535,6 +536,14 @@ interface CalibreTitleConflict {
   sourceIdentityChanged?: boolean;
 }
 
+interface CalibreFieldConflict {
+  calibreBookId: number;
+  bookId: number;
+  field: string;
+  sourceValue: string;
+  catalogValue: string;
+}
+
 export interface CalibreSyncLog {
   id: number;
   libraryId: number;
@@ -543,6 +552,7 @@ export interface CalibreSyncLog {
   booksUpdated: number;
   booksSkipped: number;
   titleConflicts?: CalibreTitleConflict[];
+  fieldConflicts?: CalibreFieldConflict[];
   errorMessage?: string;
   startedAt: string;
   completedAt?: string;

@@ -57,7 +57,7 @@ func TestLibraryThingMergePreservesMovedCalibreCover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, changed, err := calibre.RefreshMappedBook(ctx, mapping.ID, library.LibraryPath, book.Title, uuid, movedCover, nil); err != nil || !changed {
+	if _, _, _, changed, err := calibre.RefreshMappedBook(ctx, mapping.ID, library.LibraryPath, book.Title, uuid, movedCover, nil, db.CalibreSourceFields{}); err != nil || !changed {
 		t.Fatalf("move selected cover changed = %t, err = %v", changed, err)
 	}
 
