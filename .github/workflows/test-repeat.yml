@@ -68,6 +68,11 @@ jobs:
           go-version-file: go.mod
 
       - name: Run repeated test
+        shell: bash
+        # Pin bash: the default shell on windows-latest is PowerShell, which
+        # leaves "$TEST_REPEAT_*" empty and lands in the script's usage
+        # error (found by the first windows-latest dispatch of this lane).
+        #
         # Dispatch inputs reach the shell through environment variables —
         # never interpolated into the command line — so a pattern like
         # `$(reboot)` arrives as data, not as a substitution for the script
