@@ -495,22 +495,28 @@ func opdsBodyETag(body []byte) string {
 }
 
 // opdsNotModified applies the request's conditional validators to the current
-// representation. If-None-Match takes precedence over If-Modified-Since; a
-// non-matching If-None-Match forces the body. Last-Modified is an HTTP date,
-// so the comparison truncates the stored timestamp to whole seconds.
+// representation. If-None-Match takes precedence over If-Modified-Since and
+// is checked across every repeated header line; a non-matching If-None-Match
+// forces the body. Last-Modified is an HTTP date, so the comparison truncates
+// the stored timestamp to whole seconds.
 func opdsNotModified(req *http.Request, etag string, lastModified time.Time) bool {
-	ifNoneMatch := req.Header.Get("If-None-Match")
-	if ifNoneMatch != "" {
-		return opdsIfNoneMatchSatisfied(ifNoneMatch, etag)
+	if lines := req.Header.Values("If-None-Match"); len(lines) > 0 {
+		for _, line := range lines {
+			if opdsIfNoneMatchSatisfied(line, etag) {
+				return true
+			}
+		}
+		return false
 	}
 	if lastModified.IsZero() {
 		return false
 	}
-	since, err := http.ParseTime(req.Header.Get("If-Modified-Since"))
-	if err != nil {
-		return false
+	for _, line := range req.Header.Values("If-Modified-Since") {
+		if since, err := http.ParseTime(line); err == nil && !lastModified.Truncate(time.Second).After(since) {
+			return true
+		}
 	}
-	return !lastModified.Truncate(time.Second).After(since)
+	return false
 }
 
 // opdsIfNoneMatchSatisfied reports whether any listed entity tag matches the
