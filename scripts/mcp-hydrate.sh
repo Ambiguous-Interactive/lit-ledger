@@ -69,6 +69,14 @@ install_bashrc_hook() {
 }
 
 main() {
+	# Load the machine-local MCP env (selectors, credentials, the skip flag)
+	# into this shell BEFORE anything else, so .env.local opt-outs work even in
+	# the non-interactive post-start run. The loader exports allowlisted names
+	# only and never prints values.
+	# shellcheck source=scripts/mcp/env-export.sh
+	source "${workspace_root}/scripts/mcp/env-export.sh"
+	lit_ledger_mcp_load_env
+
 	if is_truthy "${LIT_LEDGER_MCP_SKIP_CONFIGURE:-}"; then
 		echo ">> MCP hydration skipped (LIT_LEDGER_MCP_SKIP_CONFIGURE is set)."
 		return 0

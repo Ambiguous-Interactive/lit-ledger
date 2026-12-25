@@ -20,6 +20,7 @@ import {
 } from "./clients.mjs";
 import {
   plannedServers,
+  RETIRED_SERVER_NAMES,
   resolveSelection,
   SELECTOR_GROUPS,
   serverById,
@@ -98,14 +99,14 @@ test("claude entries carry literal env values but never secret values", () => {
   assert.ok(!(entry.env.Z_AI_API_KEY === FAKE_KEY));
 });
 
-test("opencode entries substitute {env:VAR} and skip default-bearing vars", () => {
+test("opencode entries match the mcp.servers encoded schema", () => {
   const entry = opencodeEntry(serverById("zai_vision"));
   assert.equal(entry.type, "local");
   assert.deepEqual(entry.command.slice(0, 2), ["npx", "-y"]);
   assert.equal(entry.environment.Z_AI_API_KEY, "{env:Z_AI_API_KEY}");
   assert.ok(!("Z_AI_MODE" in entry.environment), "an empty {env:Z_AI_MODE} would shadow an inherited value");
-  assert.equal(entry.enabled, true);
-  assert.equal(typeof entry.timeout, "number");
+  assert.ok(!("enabled" in entry), "the encoded mcp.servers schema has no enabled key (only disabled)");
+  assert.ok(!("timeout" in entry), "the encoded mcp.servers schema has no scalar timeout");
   const docs = opencodeEntry(serverById("aws_docs"));
   assert.deepEqual(docs.environment, { FASTMCP_LOG_LEVEL: "ERROR" });
 });
@@ -138,7 +139,7 @@ test("codex merge is idempotent and preserves foreign content", () => {
   assert.equal([...once.matchAll(/# >>> lit-ledger mcp /gu)].length, servers.length);
 });
 
-test("codex merge strips stale managed regions and refuses orphan markers", () => {
+test("codex merge strips stale managed regions and refuses broken markers", () => {
   const stale = `${MANAGED_BEGIN("removed_server")}\n[mcp_servers.removed_server]\ncommand = "gone"\n${MANAGED_END("removed_server")}\n\n`;
   const merged = mergeCodexToml(stale, [serverById("github")]);
   assert.ok(!merged.includes("removed_server"));
@@ -148,8 +149,71 @@ test("codex merge strips stale managed regions and refuses orphan markers", () =
   );
   assert.throws(
     () => mergeCodexToml(`${MANAGED_BEGIN("github")}\n`, [serverById("github")]),
-    /Unbalanced managed MCP marker/,
+    /Unterminated managed MCP region/,
   );
+});
+
+test("codex merge refuses mismatched and nested marker pairs", () => {
+  // A lost END must not let a BEGIN swallow the next block.
+  const mismatched = [
+    MANAGED_BEGIN("github"),
+    "[mcp_servers.github]",
+    'command = "github-mcp-server"',
+    MANAGED_END("git"),
+    MANAGED_BEGIN("git"),
+    "[mcp_servers.git]",
+    MANAGED_END("git"),
+    "",
+  ].join("\n");
+  assert.throws(() => mergeCodexToml(mismatched, [serverById("github")]), /Mismatched managed MCP markers/);
+  const nested = [
+    MANAGED_BEGIN("github"),
+    MANAGED_BEGIN("git"),
+    MANAGED_END("git"),
+    MANAGED_END("github"),
+    "",
+  ].join("\n");
+  assert.throws(() => mergeCodexToml(nested, [serverById("github")]), /Nested managed MCP region/);
+});
+
+test("codex merge rejects unmarked tables for managed names", () => {
+  const foreign = "# user header\n\n[mcp_servers.github]\ncommand = \"github-mcp-server\"\n\n[other]\nkey = \"value\"\n";
+  assert.throws(
+    () => mergeCodexToml(foreign, [serverById("github")]),
+    /unmarked \[mcp_servers\.github\] table/,
+  );
+  // Unrelated tables are not managed names and stay fine.
+  const unrelated = "[other]\nkey = \"value\"\n";
+  const merged = mergeCodexToml(unrelated, [serverById("github")]);
+  assert.ok(merged.includes('[other]'));
+  assert.ok(merged.includes('[mcp_servers.github]'));
+});
+
+test("json writers drop deselected and retired servers but keep user entries", () => {
+  const project = tempProject();
+  try {
+    writeClients(plannedServers({}), { projectPath: project });
+    const subset = plannedServers({ DEV_MCP_SERVERS: "none", AWS_MCP_SERVERS: "none" });
+    const plannedNames = new Set(subset.map((server) => server.name));
+    const removeNames = [...SERVER_NAMES, ...RETIRED_SERVER_NAMES].filter((name) => !plannedNames.has(name));
+    writeClients(subset, { projectPath: project, removeNames });
+    const claudeDoc = JSON.parse(fs.readFileSync(path.join(project, ".mcp.json"), "utf8"));
+    assert.ok(claudeDoc.mcpServers.github, "selected servers stay");
+    assert.ok(!("git" in claudeDoc.mcpServers), "deselected servers are removed from claude config");
+    assert.ok(!("playwright" in claudeDoc.mcpServers), "deselected servers are removed from claude config");
+    assert.ok(!("aws_iac" in claudeDoc.mcpServers), "deselected servers are removed from claude config");
+    const opencodeDoc = JSON.parse(fs.readFileSync(path.join(project, "opencode.json"), "utf8"));
+    assert.ok(opencodeDoc.mcp.servers.github, "selected servers stay");
+    assert.ok(!("git" in opencodeDoc.mcp.servers), "deselected servers are removed from opencode config");
+    // A user-defined server survives both the merge and the removal pass.
+    claudeDoc.mcpServers.my_own_tool = { type: "stdio", command: "echo" };
+    fs.writeFileSync(path.join(project, ".mcp.json"), `${JSON.stringify(claudeDoc, null, 2)}\n`);
+    writeClients(subset, { projectPath: project, removeNames });
+    const after = JSON.parse(fs.readFileSync(path.join(project, ".mcp.json"), "utf8"));
+    assert.ok(after.mcpServers.my_own_tool, "user-defined servers survive");
+  } finally {
+    fs.rmSync(project, { recursive: true, force: true });
+  }
 });
 
 test("clientWrites generates parseable configs with no secret values", () => {
@@ -196,6 +260,22 @@ test("writeClients is deterministic and stable across runs", () => {
 
 test("clientWrites refuses to run without a project path", () => {
   assert.throws(() => clientWrites(plannedServers({})), /project path is required/);
+});
+
+test("check compares against the default plan regardless of local selectors", async () => {
+  const project = tempProject();
+  const previous = process.env.DEV_MCP_SERVERS;
+  process.env.DEV_MCP_SERVERS = "none";
+  try {
+    writeClients(plannedServers({}), { projectPath: project });
+    const { main } = await import("./configure.mjs");
+    const code = await main(["check", "--project", project]);
+    assert.equal(code, 0, "committed default-plan configs must pass check even when selectors opt out");
+  } finally {
+    if (previous === undefined) delete process.env.DEV_MCP_SERVERS;
+    else process.env.DEV_MCP_SERVERS = previous;
+    fs.rmSync(project, { recursive: true, force: true });
+  }
 });
 
 test("generated configs never embed a secret even when one sits in the environment", () => {

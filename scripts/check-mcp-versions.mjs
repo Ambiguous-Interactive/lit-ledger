@@ -69,7 +69,11 @@ async function main() {
     try {
       latest = await latestFor(name);
     } catch (error) {
-      console.log(`${name}: registry lookup failed (${error.message}); keeping ${current}`);
+      // A lookup that cannot complete is not a clean bill of health: count
+      // it so a timeout or HTTP 429 fails the run instead of silently
+      // certifying a pin nobody checked.
+      console.log(`${name}: registry lookup failed (${error.message}); pin ${current} is UNVERIFIED`);
+      drift += 1;
       continue;
     }
     if (latest !== current) {

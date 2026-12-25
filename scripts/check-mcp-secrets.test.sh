@@ -51,16 +51,19 @@ else
 fi
 
 # A value copied into a TRACKED file must be caught, with only the variable
-# NAME printed — the value itself must never appear in the output.
+# NAME printed — the value itself must never appear in the output, and the
+# exit status must be nonzero so the gate actually rejects the leak.
 printf 'copied value: %s\n' "abcdef1234567890LONGVALUE" >"$dir/tracked.txt"
 git -C "$dir" add tracked.txt
 git -C "$dir" commit --quiet -m leak
-output="$(LIT_LEDGER_MCP_REPO_ROOT="$dir" LIT_LEDGER_MCP_ENV_FILE="$dir/.env.local" bash "$SECRETS_CHECK" 2>&1 || true)"
-if printf '%s' "$output" | grep -q 'SECRET LEAK: value of token' \
+leak_status=0
+output="$(LIT_LEDGER_MCP_REPO_ROOT="$dir" LIT_LEDGER_MCP_ENV_FILE="$dir/.env.local" bash "$SECRETS_CHECK" 2>&1)" || leak_status=$?
+if [ "$leak_status" -ne 0 ] \
+	&& printf '%s' "$output" | grep -q 'SECRET LEAK: value of token' \
 	&& ! printf '%s' "$output" | grep -q 'abcdef1234567890LONGVALUE'; then
-	report "leak detected with name only, value never printed" "pass"
+	report "leak detected: nonzero exit, name only, value never printed" "pass"
 else
-	report "leak detected with name only, value never printed" "fail"
+	report "leak detected: nonzero exit, name only, value never printed" "fail"
 fi
 rm -rf "$dir"
 
@@ -174,6 +177,23 @@ else
 	report "env-export: Z_AI_MODE defaults to ZAI (got $default_mode)" "fail"
 fi
 rm -f "$fixture_env"
+
+# --- scripts/mcp-hydrate.sh (env-aware skip gate) ----------------------------
+
+# The hydrator loads the allowlisted env file before the skip check, so
+# LIT_LEDGER_MCP_SKIP_CONFIGURE=1 in .env.local must skip hydration (and the
+# bashrc hook install) in a non-interactive post-start run.
+dir="$(fixture_repo)"
+skip_bashrc="$dir/bashrc"
+printf 'LIT_LEDGER_MCP_SKIP_CONFIGURE=1\n' >"$dir/.env.local"
+output="$(LIT_LEDGER_MCP_REPO_ROOT="$dir" LIT_LEDGER_MCP_ENV_FILE="$dir/.env.local" \
+	LIT_LEDGER_MCP_BASHRC="$skip_bashrc" bash "$SCRIPT_DIR/mcp-hydrate.sh" 2>&1 || true)"
+if printf '%s' "$output" | grep -q 'MCP hydration skipped' && [ ! -e "$skip_bashrc" ]; then
+	report "hydrate: .env.local skip flag is honored before hook install" "pass"
+else
+	report "hydrate: .env.local skip flag is honored before hook install" "fail"
+fi
+rm -rf "$dir"
 
 echo "mcp-secrets self-tests: ${PASS} passed, ${FAIL} failed"
 if [ "$FAIL" -gt 0 ]; then

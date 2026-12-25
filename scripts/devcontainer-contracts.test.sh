@@ -2216,7 +2216,7 @@ assert_pattern_in_file '\$\{Z_AI_API_KEY\}' \
 	"Claude Code must resolve the Z.AI key from the environment" ".mcp.json"
 assert_pattern_in_file '\{env:Z_AI_API_KEY\}' \
 	"OpenCode must resolve the Z.AI key from the environment" "opencode.json"
-assert_absent_pattern_in_file '"Z_AI_API_KEY": "[^"$]{]' \
+assert_absent_pattern_in_file '"Z_AI_API_KEY": "[^$]' \
 	"the committed Claude MCP config must not embed a literal Z.AI key" ".mcp.json"
 assert_absent_pattern_in_file '"Z_AI_API_KEY": "[^"{]' \
 	"the committed OpenCode MCP config must not embed a literal Z.AI key" "opencode.json"

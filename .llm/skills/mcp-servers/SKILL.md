@@ -59,15 +59,18 @@ source scripts/mcp/env-export.sh && lit_ledger_mcp_load_env
 - `AWS_PROFILE` / `AWS_REGION` / `AWS_ACCESS_KEY_ID` / … — aws_pricing/aws_iac.
 - Selectors (no secrets): `GITHUB_MCP_SERVERS`, `DEV_MCP_SERVERS`,
   `ZAI_MCP_SERVERS`, `AWS_MCP_SERVERS` — comma subsets, `all` (default), or
-  `none`. Selection never depends on secret presence, so `mcp:configure`
-  output is deterministic and never dirties the tree.
+  `none`. The hydrator and `npm run mcp:configure` honor them (opting out
+  edits the tracked configs — a deliberate, visible change); `check:mcp-config`
+  always compares the committed files against the selector-free default, so
+  the gate measures drift from the canonical catalog, not from local choices.
 
 ## Rules
 
 1. Never add a secret value to a generated config, a test fixture, or this
    repo — credentials travel by env-var NAME in every dialect.
-2. Never read `.env.local` with cat/grep/echo in a session; verify leaks with
-   `npm run check:mcp-secrets`, which prints names and paths only.
+2. Never read `.env.local` with cat/grep/echo in a session; verify with
+   `npm run check:mcp-secrets`, which checks parsed values of at least 12
+   characters against tracked text files and prints names and paths only.
 3. Adding a server: extend `scripts/mcp/servers.mjs` (id, dialect entries,
    envNames), pin its package in `scripts/mcp/versions.json`, run
    `npm run mcp:configure`, and add coverage to

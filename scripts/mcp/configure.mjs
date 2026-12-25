@@ -19,7 +19,7 @@ import { isMainModule } from "../lib/esm-entrypoint.mjs";
 import { cliArgs } from "../lib/cli-argv.mjs";
 
 import { clientWrites, writeClients } from "./clients.mjs";
-import { plannedServers, serverById, SERVER_NAMES, VERSIONS } from "./servers.mjs";
+import { plannedServers, RETIRED_SERVER_NAMES, serverById, SERVER_NAMES, VERSIONS } from "./servers.mjs";
 import { spawnSync } from "node:child_process";
 
 const PROJECT_ROOT = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
@@ -64,23 +64,31 @@ function firstAvailable(command, args, timeoutMs = 15_000) {
   return undefined;
 }
 
-// Read-only, offline, and secret-free: dependency availability plus whether
-// credential vars are present in the CURRENT environment (never their values).
+// Read-only, offline, and secret-free: dependency availability for exactly the
+// servers the current selection needs, plus whether credential vars are
+// present in the CURRENT environment (never their values).
 function probe(current, env = process.env) {
   let failures = 0;
+  const selected = new Set(current.map((server) => server.id ?? server.name));
   const missing = [];
   if (firstAvailable("node", ["--version"])) missing.push("node");
-  const uvxMissing = firstAvailable("uvx", ["--version"]);
-  if (uvxMissing) missing.push(`uvx (install uv ${VERSIONS.uv}: see .devcontainer/install-uv.sh)`);
-  const githubMissing = firstAvailable("github-mcp-server", ["--version"]);
-  if (githubMissing) missing.push("github-mcp-server (rebuild the devcontainer image)");
-  const playwrightPackage = path.join(PROJECT_ROOT, "node_modules", "@playwright", "mcp", "package.json");
-  if (!fs.existsSync(playwrightPackage)) {
-    missing.push(`@playwright/mcp@${VERSIONS["@playwright/mcp"]} (npm ci, or first npx run downloads it)`);
+  if (current.some((server) => server.command === "uvx")) {
+    const uvxMissing = firstAvailable("uvx", ["--version"]);
+    if (uvxMissing) missing.push(`uvx (install uv ${VERSIONS.uv}: see .devcontainer/install-uv.sh)`);
   }
-  const chromiumCache = path.join(process.env.HOME ?? "", ".cache", "ms-playwright");
-  if (!fs.existsSync(chromiumCache)) {
-    missing.push("chromium browser (npx playwright install chromium)");
+  if (selected.has("github")) {
+    const githubMissing = firstAvailable("github-mcp-server", ["--version"]);
+    if (githubMissing) missing.push("github-mcp-server (rebuild the devcontainer image)");
+  }
+  if (selected.has("playwright")) {
+    const playwrightPackage = path.join(PROJECT_ROOT, "node_modules", "@playwright", "mcp", "package.json");
+    if (!fs.existsSync(playwrightPackage)) {
+      missing.push(`@playwright/mcp@${VERSIONS["@playwright/mcp"]} (npm ci, or first npx run downloads it)`);
+    }
+    const chromiumCache = path.join(process.env.HOME ?? "", ".cache", "ms-playwright");
+    if (!fs.existsSync(chromiumCache)) {
+      missing.push("chromium browser (npx playwright install chromium)");
+    }
   }
   for (const message of missing) {
     failures += 1;
@@ -99,8 +107,15 @@ function probe(current, env = process.env) {
   return failures === 0 ? 0 : 1;
 }
 
-function check(current, { projectPath }) {
-  const writes = clientWrites(current, { projectPath });
+// The committed configs are the canonical DEFAULT plan: check always compares
+// against a selector-free environment so a machine that exported opt-outs for
+// list/probe (or configured a subset into its working tree) does not make the
+// gate report phantom drift on untouched files.
+function check({ projectPath }) {
+  const current = plannedServers({});
+  const plannedNames = new Set(current.map((server) => server.name));
+  const removeNames = [...SERVER_NAMES, ...RETIRED_SERVER_NAMES].filter((name) => !plannedNames.has(name));
+  const writes = clientWrites(current, { projectPath, removeNames });
   const drifted = writes
     .filter(([file, expected]) => !fs.existsSync(file) || fs.readFileSync(file, "utf8") !== expected)
     .map(([file]) => path.relative(projectPath, file));
@@ -118,14 +133,23 @@ export async function main(argv = cliArgs()) {
   if (!["configure", "list", "probe", "check"].includes(command)) {
     fail(`Unknown command: ${command} (expected configure|list|probe|check)`);
   }
+  if (command === "check") return check({ projectPath: root });
   const current = plannedServers();
+  const plannedNames = new Set(current.map((server) => server.name));
+  const removeNames = [...SERVER_NAMES, ...RETIRED_SERVER_NAMES].filter((name) => !plannedNames.has(name));
   if (command === "list") return list(current);
   if (command === "probe") return probe(current);
-  if (command === "check") return check(current, { projectPath: root });
 
-  const written = writeClients(current, { projectPath: root });
+  const written = writeClients(current, { projectPath: root, removeNames });
   console.log(`Configured MCP servers: ${current.map((server) => server.name).join(", ")}`);
-  console.log(`Updated: ${written.map((file) => path.relative(root, file)).join(", ")}`);
+  if (removeNames.length > 0) {
+    console.log(`Removed deselected/retired servers: ${removeNames.join(", ")}`);
+  }
+  if (written.length > 0) {
+    console.log(`Updated: ${written.map((file) => path.relative(root, file)).join(", ")}`);
+  } else {
+    console.log("Managed configs are already current.");
+  }
   const github = SERVER_NAMES.includes("github") && current.some((server) => server.name === "github") ? serverById("github") : undefined;
   if (github) {
     const token = process.env.GITHUB_PERSONAL_ACCESS_TOKEN;

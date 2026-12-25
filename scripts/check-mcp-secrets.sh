@@ -7,12 +7,13 @@
 # values themselves are never echoed, so this command is safe to run in a
 # recorded session.
 #
-# Values are compared with fixed-string `git grep -F` against tracked files
-# only; .env.local itself is untracked and therefore never matches. Values
-# shorter than 12 characters are skipped (the gate targets credentials, and
-# short values would false-positive on ordinary words). xtrace is explicitly
-# disabled so `set -x` environments cannot leak a value through the shell's
-# own logs.
+# Values are compared with fixed-string `git grep -F` against tracked text
+# files only; .env.local itself is untracked and therefore never matches.
+# Values shorter than 12 characters are skipped (the gate targets credentials,
+# and short values would false-positive on ordinary words), and a scan that
+# cannot complete fails the run instead of certifying a clean tree. xtrace is
+# explicitly disabled so `set -x` environments cannot leak a value through the
+# shell's own logs.
 # =============================================================================
 set -euo pipefail
 set +x
@@ -51,9 +52,17 @@ while IFS= read -r line || [ -n "$line" ]; do
 		continue
 	fi
 	scanned=$((scanned + 1))
-	if git -C "$workspace_root" grep -I -q -F -- "$value" 2>/dev/null; then
+	git_rc=0
+	git -C "$workspace_root" grep -I -q -F -- "$value" 2>/dev/null || git_rc=$?
+	if [ "$git_rc" -eq 0 ]; then
 		echo "SECRET LEAK: value of ${name} found in tracked file(s):"
 		git -C "$workspace_root" grep -I -l -F -- "$value" 2>/dev/null | head -20
+		failures=$((failures + 1))
+	elif [ "$git_rc" -ne 1 ]; then
+		# git grep resolves 1 = no match; anything else means the scan could
+		# not complete (bad index, IO error) and must fail loudly rather than
+		# report a clean tree. git's own message carries no credential values.
+		echo "check-mcp-secrets: git grep failed (exit ${git_rc}) while scanning for ${name}; refusing to certify a clean tree."
 		failures=$((failures + 1))
 	fi
 done <"$env_file"
