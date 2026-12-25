@@ -303,8 +303,9 @@ function FieldConflicts({
       <CardContent className="space-y-2">
         <p className="text-sm text-muted-foreground">
           Calibre changed these fields after import while a curated edit exists
-          here. Pick a side — edit the book in Lit Ledger to keep yours, or
-          restore the Calibre value below and sync again.
+          here. Compare the two values, then edit the book in Lit Ledger or
+          Calibre so both sides agree — a conflict stays listed until the next
+          sync sees the same value on both sides.
         </p>
         <Table>
           <TableHeader>
