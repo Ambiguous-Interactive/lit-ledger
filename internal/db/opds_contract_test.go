@@ -202,13 +202,15 @@ func TestOPDSRepositoryContract(t *testing.T) {
 		}{
 			{"le guin", copies[coveredTitle]},
 			{"BANKS, IAIN", copies[coveredTitle]},
-			{" ursula k. le guin ", copies[coveredTitle]},
+			{"ursula k. le guin", copies[coveredTitle]},
 			{lowercaseTitle, copies[lowercaseTitle]},
 			{"Skip Me", ""},
 		} {
 			t.Run("search "+tc.query, func(t *testing.T) {
-				trimmed := strings.TrimSpace(tc.query)
-				page, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{TextQuery: trimmed}, 51, 0)
+				// The repository receives the query text the API handler
+				// already trimmed; the padded-query trimming contract is
+				// pinned end-to-end by the API search cases.
+				page, err := credentials.ListEPUBs(ctx, access, OPDSAcquisitionFilter{TextQuery: tc.query}, 51, 0)
 				if err != nil || (tc.wantAsset == "" && len(page.Entries) != 0) ||
 					(tc.wantAsset != "" && (len(page.Entries) != 1 || page.Entries[0].AssetID != tc.wantAsset)) {
 					t.Errorf("search %q returned %+v, %v, want %q", tc.query, page.Entries, err, tc.wantAsset)
