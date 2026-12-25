@@ -284,7 +284,7 @@ func (h opdsHandler) Browse(c *echo.Context) error {
 			Content: &opdsTextContent{Type: "text", Text: "Browse published EPUBs in this collection."},
 		})
 	}
-	return writeOPDSFeed(c, feed, opdsFeedUpdated(page.FeedUpdated), opdsBrowseMediaType)
+	return writeOPDSFeed(c, feed, page.FeedUpdated, opdsBrowseMediaType)
 }
 
 // SearchDescription advertises title and author search to an authenticated reading device.
@@ -441,7 +441,7 @@ func (h opdsHandler) Catalog(c *echo.Context) error {
 		}
 		feed.Entries = append(feed.Entries, entry)
 	}
-	return writeOPDSFeed(c, feed, opdsFeedUpdated(page.FeedUpdated), opdsFeedMediaType)
+	return writeOPDSFeed(c, feed, page.FeedUpdated, opdsFeedMediaType)
 }
 
 // opdsFeedUpdated returns the feed's updated timestamp, keeping the epoch
@@ -453,14 +453,19 @@ func opdsFeedUpdated(feedUpdated models.UnixTime) time.Time {
 	return feedUpdated.Time
 }
 
-func writeOPDSFeed(c *echo.Context, feed opdsFeed, updated time.Time, mediaType string) error {
+// writeOPDSFeed stamps the feed with the scope's updated timestamp. An empty
+// scope keeps the documented epoch placeholder in the Atom updated element
+// and sends no Last-Modified: removals cannot advance a maximum, so
+// date-based revalidation must never answer 304 for a scope that may have
+// just emptied.
+func writeOPDSFeed(c *echo.Context, feed opdsFeed, feedUpdated models.UnixTime, mediaType string) error {
 	feed.Author.Name = "Lit Ledger"
-	feed.Updated = updated.UTC().Format(time.RFC3339)
+	feed.Updated = opdsFeedUpdated(feedUpdated).UTC().Format(time.RFC3339)
 	document, err := xml.Marshal(feed)
 	if err != nil {
 		return handleError(c, err)
 	}
-	return writeOPDSBody(c, mediaType, append([]byte(xml.Header), document...), updated)
+	return writeOPDSBody(c, mediaType, append([]byte(xml.Header), document...), feedUpdated.Time)
 }
 
 // writeOPDSBody writes an OPDS feed or cover with a strong ETag derived from

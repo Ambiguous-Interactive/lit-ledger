@@ -289,13 +289,6 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 	}
 	expectEntries(feed.Body.Bytes(), copies)
 
-	// A query that matches nothing leaves the feed at the documented epoch
-	// placeholder, distinct from a real catalog timestamp.
-	empty := doRequestRaw(t, e, http.MethodGet, catalog+"?q=%25_", "", "", basic)
-	if empty.Code != http.StatusOK || !strings.Contains(empty.Body.String(), "<updated>1970-01-01T00:00:00Z</updated>") {
-		t.Fatalf("empty filtered catalog returned %d, want the epoch feed timestamp: %s", empty.Code, empty.Body)
-	}
-
 	// Search matches author-role names in any spelling, so a device search
 	// for an author finds the same copies the catalog lists them under.
 	for _, tc := range []struct {
@@ -314,6 +307,21 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 	catalogETag := feed.Header().Get("ETag")
 	lastModified := feed.Header().Get("Last-Modified")
 	auth := map[string]string{"Authorization": basic["Authorization"]}
+	// A query that matches nothing leaves the feed at the documented epoch
+	// placeholder, distinct from a real catalog timestamp, and carries no
+	// Last-Modified: removals cannot advance a maximum, so date-based
+	// revalidation must not 304 a scope that just emptied.
+	empty := doRequestRaw(t, e, http.MethodGet, catalog+"?q=%25_", "", "", basic)
+	if empty.Code != http.StatusOK || !strings.Contains(empty.Body.String(), "<updated>1970-01-01T00:00:00Z</updated>") ||
+		empty.Header().Get("Last-Modified") != "" {
+		t.Fatalf("empty filtered catalog returned %d, headers %v, want the epoch feed timestamp and no Last-Modified: %s", empty.Code, empty.Header(), empty.Body)
+	}
+	datedEmpty := maps.Clone(auth)
+	datedEmpty["If-Modified-Since"] = lastModified
+	if got := doRequestRaw(t, e, http.MethodGet, catalog+"?q=%25_", "", "", datedEmpty); got.Code != http.StatusOK ||
+		len(got.Body.Bytes()) == 0 {
+		t.Fatalf("revalidation of an emptied scope returned %d, want the current empty feed body", got.Code)
+	}
 	for name, headers := range map[string]map[string]string{
 		"matching etag": {"If-None-Match": catalogETag},
 		"weak etag":     {"If-None-Match": "W/" + catalogETag},
