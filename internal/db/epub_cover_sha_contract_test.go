@@ -76,7 +76,7 @@ func TestEPUBCoverDigestPersistGuardAndScope(t *testing.T) {
 			if generated {
 				//#nosec G701 -- fixed fixture SQL with bound digest values
 				if _, err := database.Writer().ExecContext(ctx,
-					`INSERT INTO epub_generated_covers (asset_id, sha256) VALUES (?, ?)`,
+					database.Dialect().RewritePlaceholders(`INSERT INTO epub_generated_covers (asset_id, sha256) VALUES (?, ?)`),
 					assetID, epubCoverSHAContractGenerated); err != nil {
 					t.Fatal(err)
 				}
@@ -98,6 +98,7 @@ func TestEPUBCoverDigestPersistGuardAndScope(t *testing.T) {
 		digestOf := func(t *testing.T, assetID string) string {
 			t.Helper()
 			var digest *string
+			//#nosec G701 -- fixed fixture SQL with a bound asset ID
 			if err := database.Reader().QueryRowContext(ctx,
 				database.Dialect().RewritePlaceholders(`SELECT epub_cover_sha256 FROM storage_assets WHERE id = ?`), assetID).Scan(&digest); err != nil {
 				t.Fatal(err)

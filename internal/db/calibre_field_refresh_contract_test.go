@@ -56,12 +56,15 @@ func TestCalibreMappedFieldOwnershipContract(t *testing.T) {
 			t.Helper()
 			for _, name := range names {
 				var authorID int64
+				//#nosec G701 -- fixed fixture SQL with bound author values
 				if err := database.Writer().QueryRowContext(ctx,
 					database.Dialect().RewritePlaceholders(`INSERT INTO authors (name, sort_name) VALUES (?, ?) RETURNING id`), name, name).Scan(&authorID); err != nil {
+					//#nosec G701 -- fixed fixture SQL with a bound author name
 					if err := database.Writer().QueryRowContext(ctx, database.Dialect().RewritePlaceholders(`SELECT id FROM authors WHERE name = ?`), name).Scan(&authorID); err != nil {
 						t.Fatal(err)
 					}
 				}
+				//#nosec G701 -- fixed fixture SQL with bound link values
 				if _, err := database.Writer().ExecContext(ctx,
 					database.Dialect().RewritePlaceholders(`INSERT INTO book_authors (book_id, author_id, role) VALUES (?, ?, 'author')`), bookID, authorID); err != nil {
 					t.Fatal(err)
@@ -78,6 +81,7 @@ func TestCalibreMappedFieldOwnershipContract(t *testing.T) {
 		}
 		authorsOf := func(t *testing.T, bookID int64) []string {
 			t.Helper()
+			//#nosec G701 -- fixed fixture SQL with a bound book ID
 			rows, err := database.Reader().QueryContext(ctx,
 				database.Dialect().RewritePlaceholders(`SELECT a.name FROM book_authors ba JOIN authors a ON a.id = ba.author_id
 				 WHERE ba.book_id = ? AND ba.role = 'author' ORDER BY a.name`), bookID)
@@ -205,6 +209,7 @@ func TestCalibreMappedFieldOwnershipContract(t *testing.T) {
 				t.Fatalf("authors = %v, want the equal-value adoption", names)
 			}
 			var baseline string
+			//#nosec G701 -- fixed fixture SQL with a bound mapping ID
 			if err := database.Reader().QueryRowContext(ctx,
 				database.Dialect().RewritePlaceholders(`SELECT source_fields_baseline FROM calibre_book_mappings WHERE id = ?`), mapping.ID).Scan(&baseline); err != nil || baseline == "" {
 				t.Fatalf("adopted baseline = %q, err %v, want the observed JSON", baseline, err)
