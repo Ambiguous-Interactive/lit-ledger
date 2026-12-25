@@ -234,6 +234,10 @@ func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin str
 		authors                                  []string
 		description                              string
 	}
+	// Sorted below by title then copy ID: the long title ("100%2F! …")
+	// sorts before "A & B …", so copies[1:3] are the two copies of work —
+	// the only ones carrying authors — and copies[3] is the normalized
+	// copy with the description.
 	copies := []expectedCopy{
 		{id: assetID, title: title, label: title + " - " + assetID, stem: title, asciiStem: normalizedTitle, bytes: epub, authors: workAuthors},
 		{id: otherAssetID, title: title, label: title + " - " + otherAssetID, stem: title, asciiStem: normalizedTitle, bytes: otherEPUB, authors: workAuthors},
