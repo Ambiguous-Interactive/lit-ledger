@@ -37,6 +37,8 @@
     "check:mcp-secrets": "bash scripts/check-mcp-secrets.sh",
     "check:mcp-versions": "node scripts/check-mcp-versions.mjs",
     "test:mcp-configure": "node --test scripts/mcp/configure.test.mjs",
+    "aws:login": "bash scripts/aws-login.sh login",
+    "aws:identity": "bash scripts/aws-login.sh --check",
     "check:licenses": "node scripts/check-licenses.mjs",
     "test:licenses": "node --test scripts/check-licenses.test.mjs",
     "scan:secrets": "node scripts/scan-secrets.mjs --tree=HEAD --commits=origin/main..HEAD",

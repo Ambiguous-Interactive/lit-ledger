@@ -47,7 +47,11 @@
     "source=lit-ledger-web-node-modules,target=${containerWorkspaceFolder}/web/node_modules,type=volume",
     "source=lit-ledger-api-client-node-modules,target=${containerWorkspaceFolder}/packages/api-client/node_modules,type=volume",
     "source=lit-ledger-domain-node-modules,target=${containerWorkspaceFolder}/packages/domain/node_modules,type=volume",
-    "source=lit-ledger-mobile-node-modules,target=${containerWorkspaceFolder}/apps/mobile/node_modules,type=volume"
+    "source=lit-ledger-mobile-node-modules,target=${containerWorkspaceFolder}/apps/mobile/node_modules,type=volume",
+    // Persistent AWS SSO state: profile definitions (~/.aws/config written by
+    // `aws configure sso`) and the SSO token cache (~/.aws/sso) survive
+    // container rebuilds, so `npm run aws:login` is the only recurring step.
+    "source=lit-ledger-aws-config,target=/home/vscode/.aws,type=volume"
   ],
   // --------------------------------------------------------------------------
   // Lifecycle commands

@@ -20,6 +20,16 @@ const versions = JSON.parse(fs.readFileSync(new URL("./mcp/versions.json", impor
 const NPM_PACKAGES = ["@playwright/mcp", "@z_ai/mcp-server"];
 const PYPI_PACKAGES = ["mcp-server-git", "awslabs.aws-iac-mcp-server", "awslabs.aws-documentation-mcp-server", "awslabs.aws-pricing-mcp-server"];
 
+// AWS CLI v2 tags share the aws/aws-cli tag stream with v1 and are NOT
+// published as GitHub Releases, so scan the tag list (newest first) and take
+// the newest stable 2.x tag; preview suffixes are excluded.
+async function latestAwsCli() {
+  const doc = await fetchJson("https://api.github.com/repos/aws/aws-cli/tags?per_page=100");
+  const latest = doc.map((tag) => String(tag.name)).find((name) => /^2\.\d+\.\d+$/.test(name));
+  if (!latest) throw new Error("no stable 2.x tag in the first page of aws/aws-cli tags");
+  return latest;
+}
+
 function pinFromInstaller(file) {
   const text = fs.readFileSync(path.join(ROOT, ".devcontainer", file), "utf8");
   const match = /^readonly version=(\S+)$/mu.exec(text);
@@ -50,6 +60,9 @@ async function latestFor(name) {
     const doc = await fetchJson("https://api.github.com/repos/astral-sh/uv/releases/latest");
     return String(doc.tag_name).replace(/^v/, "");
   }
+  if (name === "aws-cli") {
+    return latestAwsCli();
+  }
   throw new Error(`Unknown pin: ${name}`);
 }
 
@@ -57,6 +70,7 @@ async function main() {
   const lockstep = {
     "github-mcp-server": pinFromInstaller("install-github-mcp.sh"),
     uv: pinFromInstaller("install-uv.sh"),
+    "aws-cli": pinFromInstaller("install-aws-cli.sh"),
   };
   let drift = 0;
   for (const [name, current] of Object.entries(versions)) {
