@@ -38,8 +38,10 @@ npm run mcp:configure   # regenerate managed configs + install the shell env hoo
 npm run mcp:list        # print servers the current selection would configure
 npm run mcp:probe       # offline availability + credential-presence check
 npm run check:mcp-config    # exit 1 when committed configs drifted
-npm run check:mcp-secrets   # prove no .env.local value reached a tracked file
+npm run check:mcp-secrets   # check parsed .env.local values (>=12 chars) against tracked text files
 npm run check:mcp-versions  # registry freshness + installer lockstep (network)
+npm run aws:login       # AWS SSO device-code login + identity verification
+npm run aws:identity    # verify the cached AWS identity without logging in
 ```
 
 ## Environment
@@ -56,7 +58,13 @@ source scripts/mcp/env-export.sh && lit_ledger_mcp_load_env
 
 - `GITHUB_PERSONAL_ACCESS_TOKEN` — github server (and gh/git fallback).
 - `Z_AI_API_KEY` (+ `Z_AI_MODE`, this repo sets `ZAI`) — zai_vision.
-- `AWS_PROFILE` / `AWS_REGION` / `AWS_ACCESS_KEY_ID` / … — aws_pricing/aws_iac.
+- **AWS SSO** — `aws_docs` needs nothing; `aws_pricing`/`aws_iac` consume the
+  temporary identity from `npm run aws:login` (forced device-code prompt;
+  `~/.aws` is a persistent volume, so the token survives rebuilds). One-time
+  `aws configure sso`, then set `AWS_PROFILE` (required — a profile linked to
+  the sso session names the account/role the MCP servers resolve);
+  `AWS_SSO_SESSION` is an optional login selector. Static keys are the
+  discouraged fallback.
 - Selectors (no secrets): `GITHUB_MCP_SERVERS`, `DEV_MCP_SERVERS`,
   `ZAI_MCP_SERVERS`, `AWS_MCP_SERVERS` — comma subsets, `all` (default), or
   `none`. The hydrator and `npm run mcp:configure` honor them (opting out

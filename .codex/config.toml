@@ -14,7 +14,7 @@ tool_timeout_sec = 120
 # >>> lit-ledger mcp git >>>
 [mcp_servers.git]
 command = "uvx"
-args = ["mcp-server-git@2026.12.18", "--repository", "."]
+args = ["mcp-server-git@2026.12.25", "--repository", "."]
 startup_timeout_sec = 60
 tool_timeout_sec = 120
 # <<< lit-ledger mcp git <<<

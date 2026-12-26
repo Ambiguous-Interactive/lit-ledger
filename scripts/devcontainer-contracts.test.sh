@@ -2185,6 +2185,14 @@ assert_pattern_in_file '^COPY install-uv\.sh /tmp/install-uv\.sh$' \
 	"devcontainer must copy the pinned uv installer into the build" "$DEVCONTAINER_DOCKERFILE"
 assert_pattern_in_file '^RUN bash /tmp/install-uv\.sh( |$)' \
 	"devcontainer must install uv/uvx for the Python-based MCP servers at build time" "$DEVCONTAINER_DOCKERFILE"
+assert_pattern_in_file '^COPY install-aws-cli\.sh /tmp/install-aws-cli\.sh$' \
+	"devcontainer must copy the pinned AWS CLI installer into the build" "$DEVCONTAINER_DOCKERFILE"
+assert_pattern_in_file '^RUN bash /tmp/install-aws-cli\.sh( |$)' \
+	"devcontainer must install the AWS CLI (aws sso login) at build time" "$DEVCONTAINER_DOCKERFILE"
+assert_pattern_in_file '/home/vscode/\.aws' \
+	"the image must pre-create the AWS SSO state directory the persistent volume mounts over" "$DEVCONTAINER_DOCKERFILE"
+assert_pattern_in_file 'lit-ledger-aws-config,target=/home/vscode/\.aws,type=volume' \
+	"devcontainer must mount ~/.aws on a persistent volume so SSO tokens survive rebuilds" "$DEVCONTAINER_JSON"
 assert_pattern_in_file '^readonly version=' \
 	"the uv installer must pin a concrete version" "$DEVCONTAINER_UV_INSTALLER"
 assert_pattern_in_file 'checksum=' \
@@ -2231,6 +2239,16 @@ assert_pattern_in_file 'Z_AI_API_KEY=\*' \
 assert_pattern_in_file 'set \+x' \
 	"the secret-leak verifier must disable xtrace so values cannot leak through shell logs" "$MCP_SECRETS_CHECK"
 
+contract_assert_file_exists "scripts/aws-login.sh" "the AWS SSO login wrapper must exist"
+assert_pattern_in_file 'sso login --use-device-code' \
+	"the AWS login wrapper must force the device-code flow (loopback callbacks cannot complete in a container)" "scripts/aws-login.sh"
+assert_pattern_in_file 'env-export\.sh' \
+	"the AWS login wrapper must load the allowlisted .env.local names" "scripts/aws-login.sh"
+assert_pattern_in_file '"aws:login": "bash scripts/aws-login\.sh login"' \
+	"package.json must expose npm run aws:login" "package.json"
+assert_pattern_in_file '"aws:identity": "bash scripts/aws-login\.sh --check"' \
+	"package.json must expose npm run aws:identity" "package.json"
+
 # Offline lockstep: versions.json must pin exactly what the devcontainer
 # installers hard-pin (the registry comparison lives in check-mcp-versions).
 lockstep_node="
@@ -2240,12 +2258,13 @@ lockstep_node="
 	const drift = [];
 	if (pin('.devcontainer/install-github-mcp.sh') !== versions['github-mcp-server']) drift.push('github-mcp-server');
 	if (pin('.devcontainer/install-uv.sh') !== versions['uv']) drift.push('uv');
+	if (pin('.devcontainer/install-aws-cli.sh') !== versions['aws-cli']) drift.push('aws-cli');
 	if (drift.length > 0) { console.error(drift.join(', ')); process.exit(1); }
 "
 if (cd "$SCRIPT_DIR/.." && node -e "$lockstep_node" >/dev/null 2>&1); then
 	:
 else
-	contract_record_failure "versions.json pins must match the devcontainer installer pins (github-mcp-server, uv)" "scripts/mcp/versions.json" "lockstep" "run npm run check:mcp-versions"
+	contract_record_failure "versions.json pins must match the devcontainer installer pins (github-mcp-server, uv, aws-cli)" "scripts/mcp/versions.json" "lockstep" "run npm run check:mcp-versions"
 fi
 
 if node "$MCP_CONFIGURE" check >/dev/null 2>&1; then

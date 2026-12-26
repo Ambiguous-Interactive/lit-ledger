@@ -342,6 +342,7 @@ test-scripts-shell:
 	bash scripts/record-export-provenance.test.sh
 	bash scripts/weekly-review/browser-specs.test.sh
 	bash scripts/check-mcp-secrets.test.sh
+	bash scripts/aws-login.test.sh
 
 test-line-endings-contracts: ## Verify tracked text files have LF endings in the git index
 	bash scripts/line-endings-contracts.test.sh

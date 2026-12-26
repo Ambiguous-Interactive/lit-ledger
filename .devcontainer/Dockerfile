@@ -85,16 +85,25 @@ RUN bash /tmp/install-github-mcp.sh && rm -f /tmp/install-github-mcp.sh
 COPY install-uv.sh /tmp/install-uv.sh
 RUN bash /tmp/install-uv.sh && rm -f /tmp/install-uv.sh
 
+# The AWS CLI v2 provides `aws sso login` (the device-code login prompt for the
+# temporary SSO credentials the aws_iac/aws_pricing MCP servers consume); the
+# pinned checksummed installer mirrors install-github-mcp.sh.
+COPY install-aws-cli.sh /tmp/install-aws-cli.sh
+RUN bash /tmp/install-aws-cli.sh && rm -f /tmp/install-aws-cli.sh
+
 # Keep user-installed npm CLIs and their configuration outside root-owned
 # system prefixes. Lifecycle scripts reinforce these permissions after named
 # volumes are mounted, but the base directories must also be correct before
-# VS Code attaches for the first time.
+# VS Code attaches for the first time. /home/vscode/.aws backs the persistent
+# AWS SSO volume: `aws configure sso` profile definitions and the SSO token
+# cache live here and must survive container rebuilds (0700 — credentials).
 RUN install -d -m 0755 -o vscode -g vscode \
     /home/vscode/.local \
     /home/vscode/.local/bin \
     /home/vscode/.npm \
     && install -d -m 0700 -o vscode -g vscode \
-    /home/vscode/.config/lit-ledger
+    /home/vscode/.config/lit-ledger \
+    /home/vscode/.aws
 
 # Remove the broken Yarn apt repository that ships inside the base image via
 # the Oryx SDK manager.  The missing GPG key causes every downstream
