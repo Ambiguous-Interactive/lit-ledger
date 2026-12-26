@@ -2240,8 +2240,8 @@ assert_pattern_in_file 'set \+x' \
 	"the secret-leak verifier must disable xtrace so values cannot leak through shell logs" "$MCP_SECRETS_CHECK"
 
 contract_assert_file_exists "scripts/aws-login.sh" "the AWS SSO login wrapper must exist"
-assert_pattern_in_file 'aws sso login|sso login' \
-	"the AWS login wrapper must drive the SSO device-code login" "scripts/aws-login.sh"
+assert_pattern_in_file 'sso login --use-device-code' \
+	"the AWS login wrapper must force the device-code flow (loopback callbacks cannot complete in a container)" "scripts/aws-login.sh"
 assert_pattern_in_file 'env-export\.sh' \
 	"the AWS login wrapper must load the allowlisted .env.local names" "scripts/aws-login.sh"
 assert_pattern_in_file '"aws:login": "bash scripts/aws-login\.sh login"' \

@@ -59,10 +59,12 @@ source scripts/mcp/env-export.sh && lit_ledger_mcp_load_env
 - `GITHUB_PERSONAL_ACCESS_TOKEN` — github server (and gh/git fallback).
 - `Z_AI_API_KEY` (+ `Z_AI_MODE`, this repo sets `ZAI`) — zai_vision.
 - **AWS SSO** — `aws_docs` needs nothing; `aws_pricing`/`aws_iac` consume the
-  temporary identity from `npm run aws:login` (device-code prompt; `~/.aws`
-  is a persistent volume, so the token survives rebuilds). One-time
-  `aws configure sso`, then set `AWS_SSO_SESSION` (preferred) or
-  `AWS_PROFILE` in `.env.local`; static keys are the discouraged fallback.
+  temporary identity from `npm run aws:login` (forced device-code prompt;
+  `~/.aws` is a persistent volume, so the token survives rebuilds). One-time
+  `aws configure sso`, then set `AWS_PROFILE` (required — a profile linked to
+  the sso session names the account/role the MCP servers resolve);
+  `AWS_SSO_SESSION` is an optional login selector. Static keys are the
+  discouraged fallback.
 - Selectors (no secrets): `GITHUB_MCP_SERVERS`, `DEV_MCP_SERVERS`,
   `ZAI_MCP_SERVERS`, `AWS_MCP_SERVERS` — comma subsets, `all` (default), or
   `none`. The hydrator and `npm run mcp:configure` honor them (opting out
