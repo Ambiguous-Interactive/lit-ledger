@@ -40,6 +40,7 @@ npm run mcp:probe       # offline availability + credential-presence check
 npm run check:mcp-config    # exit 1 when committed configs drifted
 npm run check:mcp-secrets   # check parsed .env.local values (>=12 chars) against tracked text files
 npm run check:mcp-versions  # registry freshness + installer lockstep (network)
+npm run aws:setup       # one-time: create the SSO profile (device-code flow)
 npm run aws:login       # AWS SSO device-code login + identity verification
 npm run aws:identity    # verify the cached AWS identity without logging in
 ```
@@ -61,7 +62,7 @@ source scripts/mcp/env-export.sh && lit_ledger_mcp_load_env
 - **AWS SSO** — `aws_docs` needs nothing; `aws_pricing`/`aws_iac` consume the
   temporary identity from `npm run aws:login` (forced device-code prompt;
   `~/.aws` is a persistent volume, so the token survives rebuilds). One-time
-  `aws configure sso`, then set `AWS_PROFILE` (required — a profile linked to
+  `npm run aws:setup`, then set `AWS_PROFILE` (required — a profile linked to
   the sso session names the account/role the MCP servers resolve);
   `AWS_SSO_SESSION` is an optional login selector. Static keys are the
   discouraged fallback.
