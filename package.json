@@ -38,6 +38,7 @@
     "check:mcp-versions": "node scripts/check-mcp-versions.mjs",
     "test:mcp-configure": "node --test scripts/mcp/configure.test.mjs",
     "aws:login": "bash scripts/aws-login.sh login",
+    "aws:setup": "bash scripts/aws-login.sh setup",
     "aws:identity": "bash scripts/aws-login.sh --check",
     "check:licenses": "node scripts/check-licenses.mjs",
     "test:licenses": "node --test scripts/check-licenses.test.mjs",

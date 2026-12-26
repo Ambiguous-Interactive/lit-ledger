@@ -106,7 +106,7 @@ dir="$(fixture_home)"
 output="$(run_wrapper "$dir" || true)"
 calls="$(cat "$dir/calls.log" 2>/dev/null || true)"
 if printf '%s' "$output" | grep -q 'no AWS profile selected' \
-	&& printf '%s' "$output" | grep -q 'aws configure sso' \
+	&& printf '%s' "$output" | grep -q 'aws:setup' \
 	&& [ -z "$calls" ]; then
 	report "no selection: actionable error without invoking aws" "pass"
 else
@@ -124,6 +124,35 @@ if printf '%s' "$output" | grep -q 'AWS identity verified' \
 	report "--check verifies identity without login" "pass"
 else
 	report "--check verifies identity without login" "fail"
+fi
+rm -rf "$dir"
+
+# setup drives the one-time profile creation through the device-code flow,
+# naming the configured profile, then verifies the fresh identity.
+dir="$(fixture_home)"
+printf 'AWS_PROFILE=lit-ledger\n' >"$dir/.env.local"
+output="$(run_wrapper "$dir" setup)"
+calls="$(cat "$dir/calls.log")"
+if printf '%s' "$calls" | grep -q '^configure sso --use-device-code --profile lit-ledger$' \
+	&& printf '%s' "$output" | grep -q 'AWS identity verified'; then
+	report "setup creates the profile via device code, then verifies" "pass"
+else
+	report "setup creates the profile via device code, then verifies" "fail"
+fi
+rm -rf "$dir"
+
+# setup without a configured profile still uses device code but leaves the
+# identity check refusing, naming AWS_PROFILE as the missing piece.
+dir="$(fixture_home)"
+sts_status=0
+output="$(run_wrapper "$dir" setup)" || sts_status=$?
+calls="$(cat "$dir/calls.log")"
+if printf '%s' "$calls" | grep -q '^configure sso --use-device-code$' \
+	&& printf '%s' "$output" | grep -q 'need AWS_PROFILE' \
+	&& [ "$sts_status" -ne 0 ]; then
+	report "setup without AWS_PROFILE: device code only, identity refuses" "pass"
+else
+	report "setup without AWS_PROFILE: device code only, identity refuses" "fail"
 fi
 rm -rf "$dir"
 

@@ -2242,6 +2242,10 @@ assert_pattern_in_file 'set \+x' \
 contract_assert_file_exists "scripts/aws-login.sh" "the AWS SSO login wrapper must exist"
 assert_pattern_in_file 'sso login --use-device-code' \
 	"the AWS login wrapper must force the device-code flow (loopback callbacks cannot complete in a container)" "scripts/aws-login.sh"
+assert_pattern_in_file 'configure sso --use-device-code' \
+	"the AWS setup path must also force the device-code flow (PKCE default needs a local browser)" "scripts/aws-login.sh"
+assert_pattern_in_file '"aws:setup": "bash scripts/aws-login\.sh setup"' \
+	"package.json must expose npm run aws:setup (one-time profile creation)" "package.json"
 assert_pattern_in_file 'env-export\.sh' \
 	"the AWS login wrapper must load the allowlisted .env.local names" "scripts/aws-login.sh"
 assert_pattern_in_file '"aws:login": "bash scripts/aws-login\.sh login"' \
