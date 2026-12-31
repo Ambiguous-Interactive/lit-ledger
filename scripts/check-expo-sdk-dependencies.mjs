@@ -10,7 +10,6 @@ const sdkPackageTypes = {
   react: "dependencies",
   "react-dom": "dependencies",
   "react-native": "dependencies",
-  typescript: "devDependencies",
 };
 
 try {
@@ -98,7 +97,7 @@ function verifySdkVersionCoverage(eventStream) {
   }
 
   // A partial SDK response can leave Expo with no requirement for a package.
-  // Verify coverage of the mobile runtime and the TypeScript SDK constraint.
+  // Verify coverage of the mobile runtime packages.
   const coverage = events.find(
     (event) => event._e === "doctor:validate_known_versions",
   );
@@ -137,7 +136,6 @@ async function findPublishedSdkMismatches(sdkVersion) {
     react: sdk?.facebookReactVersion,
     "react-dom": sdk?.facebookReactVersion,
     "react-native": sdk?.facebookReactNativeVersion,
-    typescript: sdk?.relatedPackages?.typescript,
   };
   const mismatches = [];
   for (const [packageName, range] of Object.entries(ranges)) {

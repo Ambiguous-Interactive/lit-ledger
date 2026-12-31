@@ -2517,14 +2517,14 @@ test("Expo SDK validation distinguishes version mismatches from incomplete valid
     matrixFixture,
     `import assert from "node:assert/strict";
 const {
-  matrixStatus = 200, range = "~6.0.3", reactRange = "19.3.0",
+  matrixStatus = 200, reactRange = "19.3.0",
   nativeRange = "0.88.1", omitNativeRange
 } = JSON.parse(process.env.EXPO_TEST_RESULT);
 globalThis.fetch = async (url) => {
   assert.equal(url, "https://api.expo.dev/v2/versions/latest");
   return Response.json({
     data: { sdkVersions: { "58.0.0": {
-      relatedPackages: { typescript: range }, facebookReactVersion: reactRange,
+      facebookReactVersion: reactRange,
       ...(!omitNativeRange && { facebookReactNativeVersion: nativeRange }),
     } } },
   }, { status: matrixStatus });
@@ -2562,15 +2562,15 @@ process.exitCode = status;
     upToDate: false,
     dependencies: [
       {
-        packageName: "typescript",
-        expectedVersionOrRange: "~6.0.3",
-        actualVersion: "7.0.2",
+        packageName: "react-native",
+        expectedVersionOrRange: "~0.88.1",
+        actualVersion: "0.1.0",
       },
     ],
   };
   const coverage = {
     _e: "doctor:validate_known_versions",
-    packages: ["react", "react-dom", "react-native", "typescript"],
+    packages: ["react", "react-dom", "react-native"],
   };
   const checking = {
     _e: "doctor:validate_checking_deps",
@@ -2583,14 +2583,15 @@ process.exitCode = status;
     {
       name: "SDK mismatch",
       verdict: mismatch,
-      installedTypeScript: "7.0.2",
+      installed: { "react-native": "0.1.0" },
       status: 1,
       result: 1,
     },
     {
-      name: "published range rejects TypeScript after Expo reports success",
+      name: "published range rejects React after Expo reports success",
       verdict: compatible,
-      installedTypeScript: "7.0.2",
+      installed: { react: "19.4.1" },
+      packageName: "react",
       status: 0,
       result: 1,
     },
@@ -2621,6 +2622,7 @@ process.exitCode = status;
     {
       name: "offline mismatch",
       verdict: mismatch,
+      installed: { "react-native": "0.1.0" },
       warning: "Dependency validation is unreliable in offline-mode",
       status: 1,
       result: 2,
@@ -2642,15 +2644,8 @@ process.exitCode = status;
     {
       name: "incomplete runtime coverage",
       verdict: compatible,
-      events: eventStream({ ...coverage, packages: ["typescript"] }),
+      events: eventStream({ ...coverage, packages: ["react-native"] }),
       status: 0,
-      result: 2,
-    },
-    {
-      name: "matrix with a null TypeScript range",
-      verdict: compatible,
-      status: 0,
-      range: null,
       result: 2,
     },
     {
@@ -2694,13 +2689,11 @@ process.exitCode = status;
   for (const {
     name,
     result,
-    installedTypeScript = "6.0.3",
     installed,
-    packageName = "typescript",
+    packageName = "react-native",
     ...fixture
   } of cases) {
     for (const [name, version] of Object.entries({
-      typescript: installedTypeScript,
       react: "19.3.0",
       "react-dom": "19.3.0",
       "react-native": "0.88.1",
