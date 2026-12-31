@@ -2719,6 +2719,7 @@ github\.actor == 'dependabot\[bot\]'|block-semver-major job must gate on github.
 github\.event\.pull_request\.user\.login == 'dependabot\[bot\]'|block-semver-major job must gate on PR author login == dependabot[bot] to defend against actor spoofing
 github\.event\.pull_request\.head\.repo\.full_name == github\.repository|block-semver-major job must reject forked-head PRs by matching head repo full_name to github.repository
 github\.event\.pull_request\.base\.ref == 'main'|block-semver-major job must restrict automerge handling to PRs targeting main
+github\.event_name == 'pull_request'|block-semver-major job must run on the plain pull_request event: GitHub's default Actions event policy blocks the base-branch trigger variant in public repositories (startup_failure with zero jobs since 2026-12-02)
 github\.event\.pull_request\.draft == false|block-semver-major job must refuse to act on draft PRs
 contains\(github\.event\.pull_request\.labels\.\*\.name, 'automerge'\)|block-semver-major job must require the automerge label before acting on a PR
 !contains\(github\.event\.pull_request\.labels\.\*\.name, 'automerge-blocked'\)|block-semver-major job must refuse to act when automerge-blocked label is present
@@ -2758,6 +2759,14 @@ assert_absent_pattern_in_file 'zero_check_grace_seconds' \
     "dependabot workflow must not reintroduce zero-check grace window" "$DEPENDABOT_WORKFLOW"
 assert_absent_pattern_in_file 'Waiting for checks to appear' \
     "dependabot workflow must not poll waiting for checks to appear" "$DEPENDABOT_WORKFLOW"
+# GitHub's default Actions event policy (2026-12-02) blocks the base-branch
+# pull-request trigger in public repositories: the run ends as
+# startup_failure with zero jobs, so the semver-major gate never executes.
+# The plain pull_request event still runs for same-repo Dependabot branches
+# and grants the job's declared pull-requests: write for the blocked label.
+assert_absent_pattern_in_file 'pull_request_target' \
+    "dependabot workflow must not use the base-branch pull-request trigger variant that GitHub's default Actions event policy blocks in public repositories (startup_failure with zero jobs)" \
+    "$DEPENDABOT_WORKFLOW"
 assert_absent_pattern_in_file 'Timed out waiting for checks' \
     "dependabot workflow must not contain polling timeout diagnostics" "$DEPENDABOT_WORKFLOW"
 assert_absent_pattern_in_file '^[[:space:]]*sleep[[:space:]]+[0-9]+[[:space:]]*$' \

@@ -1,7 +1,14 @@
 name: Dependabot Auto-Merge
 
 on:
-  pull_request_target:
+  # The PR-event job runs on the plain `pull_request` event, NOT on the
+  # base-branch trigger variant: GitHub's default Actions event policy
+  # (2026-12-02) blocks that variant in public repositories, ending every
+  # run as startup_failure with zero jobs. Dependabot branches are
+  # same-repo branches, so the plain event runs with this workflow's
+  # `pull-requests: write` intact, and the job-level fork guard below
+  # still rejects forked heads.
+  pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_run:
     workflows: ["CI"]
@@ -37,7 +44,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: >-
-      github.event_name == 'pull_request_target' &&
+      github.event_name == 'pull_request' &&
       github.actor == 'dependabot[bot]' &&
       github.event.pull_request.user.login == 'dependabot[bot]' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
