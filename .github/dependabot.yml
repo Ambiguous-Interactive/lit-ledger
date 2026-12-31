@@ -60,7 +60,6 @@ updates:
           - "react-native"
           - "react-native-*"
           - "@react-native/*"
-          - "typescript"
         update-types:
           - "major"
           - "minor"
@@ -99,6 +98,7 @@ updates:
         patterns:
           - "eslint"
           - "@eslint/*"
+          - "typescript"
           - "typescript-eslint"
           - "eslint-plugin-*"
           - "oxlint"
@@ -113,6 +113,7 @@ updates:
         exclude-patterns:
           - "eslint"
           - "@eslint/*"
+          - "typescript"
           - "typescript-eslint"
           - "eslint-plugin-*"
           - "oxlint"

@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { existsSync, readdirSync, statSync } from "node:fs";
-import { createRequire } from "node:module";
 import {
   dirname,
   extname,
@@ -15,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import * as ts from "typescript-cli/unstable/ast";
 import { API, SymbolFlags } from "typescript-cli/unstable/sync";
 
+import { createAuditedModuleResolver } from "./lib/mobile-module-resolution.mjs";
 import { isMainModule } from "./lib/esm-entrypoint.mjs";
 
 const defaultRepoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -165,39 +165,16 @@ function analyzeExports(
 }
 
 function createModuleResolver(repoRoot) {
-  // The audit follows physical files, including scripts and paths shadowed by
-  // ambient declarations. Use the mobile workspace's standalone resolver.
-  const mobileRequire = createRequire(
-    new URL("../apps/mobile/package.json", import.meta.url),
-  );
-  const legacyTs = mobileRequire("typescript");
-  const configPath = join(repoRoot, "apps/mobile/tsconfig.json");
-  const configDir = dirname(configPath);
-  const fallbackOptions = legacyTs.convertCompilerOptionsFromJson(
-    auditCompilerOptions,
-    configDir,
-  ).options;
-  const config = legacyTs.readConfigFile(configPath, legacyTs.sys.readFile);
-  const options = config.error
-    ? fallbackOptions
-    : legacyTs.parseJsonConfigFileContent(
-        config.config,
-        legacyTs.sys,
-        configDir,
-        fallbackOptions,
-        configPath,
-      ).options;
-
+  // The audit follows physical files, including aliases shadowed by ambient
+  // declarations. The TypeScript 7 client API exposes no module-resolution
+  // surface, so the audit's bundler-style physical resolution lives in the
+  // repo lib instead of the legacy TypeScript package.
+  const resolveAuditedImport = createAuditedModuleResolver(repoRoot);
   return (importer, moduleSpecifier) => {
     if (!moduleSpecifier || !ts.isStringLiteral(moduleSpecifier)) {
       return undefined;
     }
-    return legacyTs.resolveModuleName(
-      moduleSpecifier.text,
-      importer,
-      options,
-      legacyTs.sys,
-    ).resolvedModule?.resolvedFileName;
+    return resolveAuditedImport(importer, moduleSpecifier.text);
   };
 }
 
