@@ -57,10 +57,34 @@ test("probeModulePath probes TypeScript sources before JavaScript files", () => 
       expected: "src/api.ts",
     },
     {
-      name: "keeps an explicit .js file that exists",
+      name: "prefers the TypeScript substitution over an explicit .js file",
       files: ["src/api.js", "src/api.ts"],
       specifier: "src/api.js",
-      expected: "src/api.js",
+      expected: "src/api.ts",
+    },
+    {
+      name: "reaches a .jsx file from an explicit .js specifier",
+      files: ["src/api.jsx"],
+      specifier: "src/api.js",
+      expected: "src/api.jsx",
+    },
+    {
+      name: "prefers .mts over an explicit .mjs file",
+      files: ["src/api.mjs", "src/api.mts"],
+      specifier: "src/api.mjs",
+      expected: "src/api.mts",
+    },
+    {
+      name: "does not substitute .mts onto a .ts file",
+      files: ["src/api.ts"],
+      specifier: "src/api.mts",
+      expected: undefined,
+    },
+    {
+      name: "does not probe .mjs, .cjs or .json from an extensionless specifier",
+      files: ["src/api.mjs", "src/api.cjs", "src/api.json"],
+      specifier: "src/api",
+      expected: undefined,
     },
     {
       name: "resolves a directory index",
@@ -130,6 +154,180 @@ test("createAuditedModuleResolver leaves bare specifiers to the checker and hono
       join(repoRoot, "apps/mobile/src/auth/api.ts"),
     );
     assert.equal(resolve("ignored-importer", "react-native"), undefined);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("a trailing slash and dot specifiers name directories directly", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-module-resolution-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth.ts",
+      "export const value = 1;\n",
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/index.ts",
+      "export const value = 1;\n",
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/index.ts",
+      "export const value = 1;\n",
+    );
+    const resolve = createAuditedModuleResolver(repoRoot);
+    const importer = join(repoRoot, "apps/mobile/app/index.ts");
+    assert.equal(
+      resolve(importer, "../src/auth/"),
+      join(repoRoot, "apps/mobile/src/auth/index.ts"),
+    );
+    assert.equal(
+      resolve(importer, "../src/auth"),
+      join(repoRoot, "apps/mobile/src/auth.ts"),
+    );
+    assert.equal(
+      resolve(join(repoRoot, "apps/mobile/src/auth/index.ts"), "."),
+      join(repoRoot, "apps/mobile/src/auth/index.ts"),
+    );
+    assert.equal(
+      resolve(join(repoRoot, "apps/mobile/app/index.ts"), ".."),
+      join(repoRoot, "apps/mobile/index.ts"),
+    );
+    assert.equal(
+      resolve(join(repoRoot, "apps/mobile/app/index.ts"), "../src/missing/"),
+      undefined,
+    );
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("createAuditedModuleResolver selects one alias pattern without falling through", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-module-resolution-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/tsconfig.json",
+      JSON.stringify({
+        compilerOptions: {
+          baseUrl: ".",
+          paths: {
+            "@app/*": ["broad/*"],
+            "@app/admin/*": ["missing/*"],
+          },
+        },
+      }),
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/broad/target.ts",
+      "export const value = 1;\n",
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/broad/other.ts",
+      "export const value = 1;\n",
+    );
+    const resolve = createAuditedModuleResolver(repoRoot);
+    assert.equal(
+      resolve(join(repoRoot, "apps/mobile/app/index.ts"), "@app/admin/target"),
+      undefined,
+    );
+    assert.equal(
+      resolve(join(repoRoot, "apps/mobile/app/index.ts"), "@app/other"),
+      join(repoRoot, "apps/mobile/broad/other.ts"),
+    );
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("createAuditedModuleResolver checks exact alias keys before wildcard keys", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-module-resolution-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/tsconfig.json",
+      JSON.stringify({
+        compilerOptions: {
+          baseUrl: ".",
+          paths: {
+            "@api*": ["wild/*"],
+            "@api": ["exact.ts"],
+          },
+        },
+      }),
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/wild/anything.ts",
+      "export const value = 1;\n",
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/exact.ts",
+      "export const value = 1;\n",
+    );
+    const resolve = createAuditedModuleResolver(repoRoot);
+    assert.equal(
+      resolve(join(repoRoot, "apps/mobile/app/index.ts"), "@api"),
+      join(repoRoot, "apps/mobile/exact.ts"),
+    );
+    assert.equal(
+      resolve(join(repoRoot, "apps/mobile/app/index.ts"), "@apianything"),
+      join(repoRoot, "apps/mobile/wild/anything.ts"),
+    );
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("createAuditedModuleResolver merges extends entries and retries .json paths", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-module-resolution-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "configs/first.json",
+      JSON.stringify({
+        compilerOptions: { paths: { "@p/*": ["first/*"] } },
+      }),
+    );
+    writeProjectFile(
+      repoRoot,
+      "configs/second.json",
+      JSON.stringify({
+        compilerOptions: {
+          paths: { "@p/*": ["second/*"], "@q/*": ["q/*"] },
+        },
+      }),
+    );
+    writeProjectFile(
+      repoRoot,
+      "configs/first/t.ts",
+      "export const value = 1;\n",
+    );
+    writeProjectFile(
+      repoRoot,
+      "configs/second/t.ts",
+      "export const value = 1;\n",
+    );
+    writeProjectFile(repoRoot, "configs/q/t.ts", "export const value = 1;\n");
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/tsconfig.json",
+      JSON.stringify({
+        extends: ["../../configs/first.json", "../../configs/second"],
+      }),
+    );
+    const resolve = createAuditedModuleResolver(repoRoot);
+    const importer = join(repoRoot, "apps/mobile/app/index.ts");
+    assert.equal(
+      resolve(importer, "@p/t"),
+      join(repoRoot, "configs/second/t.ts"),
+    );
+    assert.equal(resolve(importer, "@q/t"), join(repoRoot, "configs/q/t.ts"));
   } finally {
     rmSync(repoRoot, { recursive: true, force: true });
   }

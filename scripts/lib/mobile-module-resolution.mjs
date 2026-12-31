@@ -6,17 +6,11 @@ import { parseJsonc } from "./jsonc.mjs";
 // Physical bundler-style resolution for the mobile export audit. The
 // TypeScript 7 client API exposes no module-resolution surface, and the
 // audit must follow physical files (including aliases shadowed by ambient
-// declarations), so the small resolution subset the audit needs lives here.
-const indexlessExtensions = [
-  ".ts",
-  ".tsx",
-  ".d.ts",
-  ".js",
-  ".jsx",
-  ".mjs",
-  ".cjs",
-];
-const indexExtensions = [...indexlessExtensions, ".json"];
+// declarations), so the resolution subset the audit needs lives here. The
+// probing orders mirror TypeScript 6's resolveModuleName behavior, which
+// was verified empirically per case before this port (pairwise fixtures
+// recorded in the audit's test suite).
+const probedExtensions = [".ts", ".tsx", ".d.ts", ".js", ".jsx"];
 const explicitExtensionSuffixes = [
   ".d.mts",
   ".d.cts",
@@ -31,11 +25,14 @@ const explicitExtensionSuffixes = [
   ".jsx",
   ".json",
 ];
-const explicitExtensionSubstitutions = new Map([
-  [".js", [".ts", ".tsx", ".d.ts"]],
-  [".jsx", [".tsx", ".d.ts"]],
-  [".mjs", [".mts", ".d.mts"]],
-  [".cjs", [".cts", ".d.cts"]],
+// An explicit extension searches its TypeScript substitutions before its
+// own literal file, exactly as TypeScript 6 does (an explicit "./api.js"
+// resolves an existing api.ts over api.js).
+const explicitExtensionSearch = new Map([
+  [".js", [".ts", ".tsx", ".d.ts", ".js", ".jsx"]],
+  [".jsx", [".ts", ".tsx", ".d.ts", ".jsx"]],
+  [".mjs", [".mts", ".d.mts", ".mjs"]],
+  [".cjs", [".cts", ".d.cts", ".cjs"]],
 ]);
 
 export function createAuditedModuleResolver(repoRoot) {
@@ -52,10 +49,12 @@ function resolveAuditedImport(config, importer, specifier) {
   if (typeof specifier !== "string" || specifier.length === 0) {
     return undefined;
   }
-  const trimmed = specifier.replace(/\/+$/u, "");
-  if (trimmed.length === 0) {
-    return probeModulePath(specifier.startsWith("/") ? "/" : dirname(importer));
+  // A trailing slash (and ".", "..", "./", "../") names a directory directly:
+  // TypeScript skips file probing and resolves the directory's index.
+  if (specifier === "." || specifier === ".." || specifier.endsWith("/")) {
+    return probeDirectory(resolve(dirname(importer), specifier));
   }
+  const trimmed = specifier.replace(/\/+$/u, "");
   if (trimmed.startsWith("./") || trimmed.startsWith("../")) {
     return probeModulePath(resolve(dirname(importer), trimmed));
   }
@@ -66,8 +65,24 @@ function resolveAuditedImport(config, importer, specifier) {
   return aliased ? probeModulePath(aliased) : undefined;
 }
 
+function probeDirectory(directory) {
+  if (!directory || !isDirectory(directory)) {
+    return undefined;
+  }
+  for (const suffix of probedExtensions) {
+    const candidate = join(directory, `index${suffix}`);
+    if (isFile(candidate)) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
 function resolveAliasTarget(config, specifier) {
   const { baseUrl, patterns } = config;
+  // TypeScript checks exact alias keys before wildcard keys and selects the
+  // single best-matching pattern: the first match in that order probes its
+  // candidates, and a miss does NOT fall through to broader patterns.
   for (const { pattern, prefix, suffix, candidates } of patterns) {
     let remainder;
     if (suffix === undefined) {
@@ -100,6 +115,7 @@ function resolveAliasTarget(config, specifier) {
         return hit;
       }
     }
+    return undefined;
   }
   return undefined;
 }
@@ -107,33 +123,23 @@ function resolveAliasTarget(config, specifier) {
 export function probeModulePath(basePath) {
   const extension = explicitExtensionOf(basePath);
   if (extension) {
-    for (const candidate of [
-      basePath,
-      ...(explicitExtensionSubstitutions.get(extension) ?? []).map(
-        (substitute) => basePath.slice(0, -extension.length) + substitute,
-      ),
+    for (const suffix of explicitExtensionSearch.get(extension) ?? [
+      extension,
     ]) {
+      const candidate = basePath.slice(0, -extension.length) + suffix;
       if (isFile(candidate)) {
         return candidate;
       }
     }
     return undefined;
   }
-  for (const suffix of indexlessExtensions) {
+  for (const suffix of probedExtensions) {
     const candidate = basePath + suffix;
     if (isFile(candidate)) {
       return candidate;
     }
   }
-  if (isDirectory(basePath)) {
-    for (const suffix of indexExtensions) {
-      const candidate = join(basePath, `index${suffix}`);
-      if (isFile(candidate)) {
-        return candidate;
-      }
-    }
-  }
-  return undefined;
+  return probeDirectory(basePath);
 }
 
 function explicitExtensionOf(path) {
@@ -184,6 +190,8 @@ function loadResolutionConfig(configPath, seen) {
     : typeof extendsValue === "string"
       ? [extendsValue]
       : [];
+  // Later extends entries override earlier ones, and each entry keeps the
+  // declaring directory of the options it contributed.
   for (const entry of extendsPaths) {
     if (typeof entry !== "string") {
       continue;
@@ -191,8 +199,13 @@ function loadResolutionConfig(configPath, seen) {
     if (!isAbsolute(entry) && !entry.startsWith(".")) {
       continue;
     }
-    inherited = loadResolutionConfig(resolve(dirname(normalized), entry), seen);
-    break;
+    const entryPath = resolve(dirname(normalized), entry);
+    // TypeScript reads the raw extends path when it is a file and otherwise
+    // retries with .json (a directory at the raw path does not count).
+    inherited = loadResolutionConfig(
+      isFile(entryPath) ? entryPath : `${entryPath}.json`,
+      seen,
+    );
   }
   const options =
     parsed.compilerOptions && typeof parsed.compilerOptions === "object"
@@ -229,6 +242,9 @@ function loadResolutionConfig(configPath, seen) {
   };
 }
 
+// Exact keys sort before wildcard keys; wildcards sort by descending literal
+// prefix length with declaration order breaking ties. TypeScript consults
+// the first matching pattern only.
 function sortPathPatterns(entries) {
   return entries
     .map((entry, order) => {
@@ -236,13 +252,18 @@ function sortPathPatterns(entries) {
       return {
         entry,
         order,
+        wildcard: star !== -1,
         prefixLength: star === -1 ? entry[0].length : star,
       };
     })
-    .sort((a, b) =>
-      a.prefixLength === b.prefixLength
-        ? a.order - b.order
-        : b.prefixLength - a.prefixLength,
-    )
+    .sort((a, b) => {
+      if (a.wildcard !== b.wildcard) {
+        return a.wildcard ? 1 : -1;
+      }
+      if (a.prefixLength !== b.prefixLength) {
+        return b.prefixLength - a.prefixLength;
+      }
+      return a.order - b.order;
+    })
     .map(({ entry }) => entry);
 }
