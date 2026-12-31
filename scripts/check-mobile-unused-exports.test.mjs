@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
   rmSync,
   writeFileSync,
@@ -12,6 +13,169 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { collectUnusedValueExports } from "./check-mobile-unused-exports.mjs";
+import {
+  createAuditedModuleResolver,
+  probeModulePath,
+} from "./lib/mobile-module-resolution.mjs";
+
+test("check-mobile-unused-exports does not load the legacy TypeScript package", () => {
+  const source = readFileSync(
+    new URL("./check-mobile-unused-exports.mjs", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(
+    source,
+    /\bcreateRequire\b|["']typescript["']/,
+    "the audit must resolve modules without the legacy typescript package",
+  );
+});
+
+test("probeModulePath probes TypeScript sources before JavaScript files", () => {
+  const table = [
+    {
+      name: "prefers .ts over .tsx",
+      files: ["src/api.ts", "src/api.tsx"],
+      specifier: "src/api",
+      expected: "src/api.ts",
+    },
+    {
+      name: "prefers .tsx over .d.ts",
+      files: ["src/api.tsx", "src/api.d.ts"],
+      specifier: "src/api",
+      expected: "src/api.tsx",
+    },
+    {
+      name: "resolves a declaration-only module",
+      files: ["src/api.d.ts"],
+      specifier: "src/api",
+      expected: "src/api.d.ts",
+    },
+    {
+      name: "substitutes an explicit .js specifier onto TypeScript sources",
+      files: ["src/api.ts"],
+      specifier: "src/api.js",
+      expected: "src/api.ts",
+    },
+    {
+      name: "keeps an explicit .js file that exists",
+      files: ["src/api.js", "src/api.ts"],
+      specifier: "src/api.js",
+      expected: "src/api.js",
+    },
+    {
+      name: "resolves a directory index",
+      files: ["src/auth/index.ts", "src/auth/api.ts"],
+      specifier: "src/auth",
+      expected: "src/auth/index.ts",
+    },
+    {
+      name: "prefers a file over a directory index",
+      files: ["src/auth.ts", "src/auth/index.ts"],
+      specifier: "src/auth",
+      expected: "src/auth.ts",
+    },
+    {
+      name: "reports unresolved specifiers as undefined",
+      files: [],
+      specifier: "src/missing",
+      expected: undefined,
+    },
+  ];
+  for (const { name, files, specifier, expected } of table) {
+    const repoRoot = mkdtempSync(join(tmpdir(), "mobile-module-resolution-"));
+    try {
+      for (const file of files) {
+        writeProjectFile(repoRoot, file, "export const value = 1;\n");
+      }
+      assert.equal(
+        probeModulePath(join(repoRoot, specifier)),
+        expected ? join(repoRoot, expected) : undefined,
+        name,
+      );
+    } finally {
+      rmSync(repoRoot, { recursive: true, force: true });
+    }
+  }
+});
+
+test("createAuditedModuleResolver leaves bare specifiers to the checker and honors alias precedence", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-module-resolution-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/tsconfig.json",
+      JSON.stringify({
+        compilerOptions: {
+          baseUrl: ".",
+          paths: {
+            "@src/*": ["src/*"],
+            "@src/auth/*": ["src/auth/*"],
+          },
+        },
+      }),
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/api.ts",
+      "export const value = 1;\n",
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      "export const value = 1;\n",
+    );
+    const resolve = createAuditedModuleResolver(repoRoot);
+    assert.equal(
+      resolve(join(repoRoot, "apps/mobile/app/index.ts"), "@src/auth/api"),
+      join(repoRoot, "apps/mobile/src/auth/api.ts"),
+    );
+    assert.equal(resolve("ignored-importer", "react-native"), undefined);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("createAuditedModuleResolver clears inherited aliases and survives a broken config", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-module-resolution-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "configs/aliases.json",
+      JSON.stringify({
+        compilerOptions: { paths: { "@old/*": ["src/old/*"] } },
+      }),
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/old/api.ts",
+      "export const value = 1;\n",
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/tsconfig.json",
+      JSON.stringify({
+        extends: "../../configs/aliases.json",
+        compilerOptions: { paths: {} },
+      }),
+    );
+    const withClearedAliases = createAuditedModuleResolver(repoRoot);
+    assert.equal(
+      withClearedAliases(
+        join(repoRoot, "apps/mobile/app/index.ts"),
+        "@old/api",
+      ),
+      undefined,
+    );
+    writeProjectFile(repoRoot, "apps/mobile/tsconfig.json", "{ not json");
+    const withBrokenConfig = createAuditedModuleResolver(repoRoot);
+    assert.equal(
+      withBrokenConfig(join(repoRoot, "apps/mobile/app/index.ts"), "@old/api"),
+      undefined,
+    );
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
 
 test("collectUnusedValueExports reports exported values with no importing call site", () => {
   const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));

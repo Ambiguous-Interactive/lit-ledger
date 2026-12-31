@@ -281,7 +281,6 @@ const examplesByGroup = {
     "@types/react",
     "react-native",
     "react-native-screens",
-    "typescript",
   ],
   "npm-root-all-updates": ["prettier", "vitest", "@babel/parser"],
 };
